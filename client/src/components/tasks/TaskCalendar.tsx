@@ -1,24 +1,30 @@
 /**
  * Tasks on a Month, Week or Day calendar, with the undated ones in a tray
- * beside it: drag one onto a day to give it a due date. The project's schedule
+ * beside it. Month scrolls on down through the weeks and Week on across the
+ * days; ‹ › and Today jump. In the tray: drag one onto a day to give it a due date. The project's schedule
  * and meetings can be laid underneath, and are only asked for when they are.
  */
-import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
-  DndContext, DragOverlay, MouseSensor, TouchSensor, pointerWithin, useDraggable, useDroppable, useSensor, useSensors,
+  DndContext, DragOverlay, MeasuringStrategy, MouseSensor, TouchSensor, pointerWithin, useDraggable, useDroppable, useSensor, useSensors,
   type DragEndEvent,
 } from "@dnd-kit/core";
-import { format, isSameMonth } from "date-fns";
-import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { addDays, format, isSameMonth, startOfMonth } from "date-fns";
+import { ChevronDown, ChevronLeft, ChevronRight, SlidersHorizontal } from "lucide-react";
 import type { Task } from "@shared/schema";
 import { auDate, auTime, dayKey, isTaskOverdue, toDate } from "@shared/auDate";
 import { taskStatusLabel } from "@shared/taskStatusLabel";
+import { ToolbarIconButton } from "@/components/layout/PageToolbar";
+import { ResponsivePanel } from "@/components/morada-data-table";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { useScrollTrack } from "@/hooks/useScrollTrack";
 import { apiRequest } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
-import { calendarDays, movedTimes, splitByDueDay, stepCalendar, type TaskCalendarMode } from "@/utils/taskCalendar";
+import {
+  CALENDAR_WEEKS, calendarDays, calendarOrigin, dayIndex, movedTimes, splitByDueDay, stepCalendar, weekIndex, type TaskCalendarMode,
+} from "@/utils/taskCalendar";
 import { Assignees, ProjectChip, TaskTick, TaskTitle } from "./taskBits";
 import { Segmented, ToolbarChip } from "./taskToolbar";
 import type { TaskListContext } from "./taskTableParts";
@@ -26,34 +32,64 @@ import type { TaskListContext } from "./taskTableParts";
 export interface CalendarLayers { tasks: boolean; schedule: boolean; meetings: boolean }
 
 export interface TaskCalendarState {
-  date: Date; setDate: (d: Date) => void;
+  /** The day the month in the title comes from. */
+  date: Date;
   mode: TaskCalendarMode; setMode: (m: TaskCalendarMode) => void;
   layers: CalendarLayers; setLayers: (l: CalendarLayers) => void;
+  /** The days to load: the month on screen and the ones either side. */
   days: Date[];
+  /** Scrolls to a day. */
+  goTo: (d: Date, mode?: TaskCalendarMode) => void;
+  step: (by: 1 | -1) => void;
+  /** Counts the jumps, so going back to the same day still scrolls. */
+  jump: number;
+  /** The day in hand: where ‹ › count from and a change of range opens. */
+  at: React.MutableRefObject<Date>;
+  /** Told by the calendar as it scrolls: the day in hand, and the one the title follows. */
+  moved: (at: Date, title: Date) => void;
 }
 
 export function useTaskCalendar(): TaskCalendarState {
-  const [date, setDate] = useState(() => new Date());
-  const [mode, setMode] = useState<TaskCalendarMode>("month");
+  const at = useRef(new Date());
+  const [date, setDate] = useState(() => at.current);
+  const [mode, setRange] = useState<TaskCalendarMode>("month");
+  const [jump, setJump] = useState(0);
   const [layers, setLayers] = useState<CalendarLayers>({ tasks: true, schedule: true, meetings: false });
-  const days = useMemo(() => calendarDays(date, mode), [date, mode]);
-  return { date, setDate, mode, setMode, layers, setLayers, days };
+  const month = format(date, "yyyy-MM");
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const days = useMemo(() => calendarDays(date), [month]);
+  const goTo = useCallback((d: Date, to?: TaskCalendarMode) => {
+    at.current = d;
+    setDate(d);
+    if (to) setRange(to);
+    setJump((n) => n + 1);
+  }, []);
+  const moved = useCallback((now: Date, title: Date) => {
+    at.current = now;
+    // Only a new month redraws the page; scrolling within one doesn't.
+    setDate((d) => (isSameMonth(d, title) ? d : title));
+  }, []);
+  return {
+    date, mode, layers, setLayers, days, jump, at, goTo, moved,
+    setMode: (m) => goTo(at.current, m),
+    step: (by) => goTo(stepCalendar(at.current, mode, by)),
+  };
 }
 
-/** ‹ › Today · December 2026 · Month / Week / Day, for the page's one toolbar. */
+/** Month / Week / Day · ‹ Today › · December 2026, for the page's one toolbar. */
 export function CalendarNav({ state }: { state: TaskCalendarState }) {
-  const { date, setDate, mode, setMode, days } = state;
+  const { date, goTo, step, mode, setMode } = state;
+  const isMobile = useIsMobile();
   const arrow = "h-6 w-6 flex items-center justify-center rounded-md border border-border bg-card hover:bg-[hsl(var(--mdt-hover))] flex-shrink-0";
-  const title =
-    mode === "month" ? format(date, "MMMM yyyy")
-    : mode === "day" ? format(date, "EEE dd MMM yyyy")
-    : `${auDate(days[0])} – ${auDate(days[days.length - 1])}`;
   return (
     <>
-      <button type="button" className={arrow} aria-label={`Previous ${mode}`} onClick={() => setDate(stepCalendar(date, mode, -1))} data-testid="button-calendar-prev"><ChevronLeft className="h-3.5 w-3.5" /></button>
-      <button type="button" className={arrow} aria-label={`Next ${mode}`} onClick={() => setDate(stepCalendar(date, mode, 1))} data-testid="button-calendar-next"><ChevronRight className="h-3.5 w-3.5" /></button>
-      <ToolbarChip className="rounded-md" onClick={() => setDate(new Date())} data-testid="button-calendar-today">Today</ToolbarChip>
-      <span className="text-sm font-semibold whitespace-nowrap px-1" data-testid="text-calendar-title">{title}</span>
+      {/* One width for every month, so the buttons hold still as it changes. */}
+      <span className="min-w-[68px] md:min-w-[116px] text-sm font-semibold whitespace-nowrap px-1 md:text-right" aria-live="polite" data-testid="text-calendar-title">
+        {format(date, mode === "day" ? "EEE dd MMM yyyy" : isMobile ? "MMM yyyy" : "MMMM yyyy")}
+      </span>
+      <button type="button" className={arrow} aria-label={`Previous ${mode}`} onClick={() => step(-1)} data-testid="button-calendar-prev"><ChevronLeft className="h-3.5 w-3.5" /></button>
+      <ToolbarChip className="rounded-md" onClick={() => goTo(new Date())} data-testid="button-calendar-today">Today</ToolbarChip>
+      <button type="button" className={arrow} aria-label={`Next ${mode}`} onClick={() => step(1)} data-testid="button-calendar-next"><ChevronRight className="h-3.5 w-3.5" /></button>
       <Segmented<TaskCalendarMode>
         label="Calendar range"
         value={mode}
@@ -65,17 +101,26 @@ export function CalendarNav({ state }: { state: TaskCalendarState }) {
   );
 }
 
-export function CalendarLayerToggles({ state }: { state: TaskCalendarState }) {
+/** What's laid on the calendar: tasks, the schedule, meetings. */
+export function CalendarDisplayButton({ state }: { state: TaskCalendarState }) {
   const { layers, setLayers } = state;
+  const [open, setOpen] = useState(false);
   return (
-    <>
+    <ResponsivePanel
+      open={open}
+      onOpenChange={setOpen}
+      title="Display"
+      testId="panel-calendar-display"
+      trigger={<ToolbarIconButton icon={SlidersHorizontal} label="Display" data-testid="button-calendar-display" />}
+    >
+      <div className="px-2 pt-3 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[hsl(var(--mdt-faint))]">On the calendar</div>
       {([["tasks", "Tasks"], ["schedule", "Schedule"], ["meetings", "Meetings"]] as const).map(([id, label]) => (
-        <label key={id} className="inline-flex items-center gap-1.5 h-6 px-1 text-xs font-normal text-muted-foreground cursor-pointer whitespace-nowrap flex-shrink-0">
-          <Checkbox className="h-3.5 w-3.5 [&_svg]:h-3 [&_svg]:w-3" checked={layers[id]} onCheckedChange={(on) => setLayers({ ...layers, [id]: !!on })} data-testid={`calendar-layer-${id}`} />
+        <label key={id} className="flex items-center gap-2.5 h-8 px-2 rounded-md text-[13px] font-normal cursor-pointer hover:bg-[hsl(var(--mdt-hover))]">
+          <Checkbox checked={layers[id]} onCheckedChange={(on) => setLayers({ ...layers, [id]: !!on })} data-testid={`calendar-layer-${id}`} />
           {label}
         </label>
       ))}
-    </>
+    </ResponsivePanel>
   );
 }
 
@@ -95,11 +140,13 @@ function useLayerEvents(state: TaskCalendarState, projectId: string | undefined)
     queryKey: ["/api/schedule-items/calendar", "tasks", from, to],
     queryFn: () => apiRequest(`/api/schedule-items/calendar?startDate=${from}&endDate=${to}&mode=business`, "GET"),
     enabled: layers.schedule && !projectId,
+    placeholderData: keepPreviousData,
   });
   const { data: meetings } = useQuery<any[]>({
     queryKey: ["/api/meetings", "tasks", from, to],
     queryFn: () => apiRequest(`/api/meetings?startDate=${from}&endDate=${to}`, "GET"),
     enabled: layers.meetings,
+    placeholderData: keepPreviousData,
   });
   return useMemo(() => {
     const out: LayerEvent[] = [];
@@ -126,7 +173,7 @@ function useLayerEvents(state: TaskCalendarState, projectId: string | undefined)
 }
 
 // ── pills ───────────────────────────────────────────────────────────────────
-function TaskPill({ task, ctx, onOpen, ghost, small }: { task: Task; ctx: TaskListContext; onOpen?: () => void; ghost?: boolean; small?: boolean }) {
+function TaskPill({ task, ctx, onOpen, ghost, small, oneLine }: { task: Task; ctx: TaskListContext; onOpen?: () => void; ghost?: boolean; small?: boolean; oneLine?: boolean }) {
   const done = ctx.isDone(task.status);
   const overdue = isTaskOverdue(task.dueDate, done);
   const who = ctx.assigneesOf(task).names;
@@ -140,7 +187,7 @@ function TaskPill({ task, ctx, onOpen, ghost, small }: { task: Task; ctx: TaskLi
       title={[task.title, project?.name, auDate(task.dueDate), overdue ? "Overdue" : "", who.join(", ")].filter(Boolean).join(" · ")}
       className={cn(
         "relative w-full min-w-0 text-left rounded font-medium break-words",
-        small ? "block px-1 py-px text-[10px] leading-[14px] truncate" : "px-1.5 py-1 text-[11.5px] leading-[15px] line-clamp-2",
+        small ? "block px-1 py-px text-[10px] leading-[14px] truncate" : cn("px-1.5 text-[11.5px] leading-[15px]", oneLine ? "block py-[3px] truncate" : "py-1 line-clamp-2"),
         done ? "bg-[hsl(var(--mdt-group))] text-muted-foreground line-through font-normal"
           : overdue ? "bg-[#FBEBEA] text-[#AE3737] dark:bg-[#4A2A2A] dark:text-[#E9A3A3]"
           : "bg-primary/10 text-[#5E4F70] dark:bg-primary/25 dark:text-[#D5CAE0]",
@@ -205,7 +252,6 @@ interface TaskCalendarProps {
   isLoading?: boolean;
 }
 
-const PER_DAY = 3;
 const HOURS = Array.from({ length: 18 }, (_, i) => i + 5); // 5 am – 10 pm
 const HOUR_PX = 44;
 /** The hour row a time sits in, or null without one. Early and late ones go in the end rows. */
@@ -214,9 +260,204 @@ const hourOf = (t?: string | null) => {
   return Number.isNaN(h) ? null : Math.min(Math.max(h, HOURS[0]), HOURS[HOURS.length - 1]);
 };
 
+const NO_SCROLLBAR = "[scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
+
+/** What the month and the week both draw from. */
+interface GridProps {
+  state: TaskCalendarState;
+  /** Where the scroll counts from. */
+  origin: Date;
+  today: string;
+  isMobile: boolean;
+  tasksOn: (key: string) => Task[];
+  eventsOn: (key: string) => LayerEvent[];
+  ctx: TaskListContext;
+  onOpenTask: (task: Task) => void;
+  dragging: boolean;
+}
+
+function DayNumber({ day, today, monthName, isMobile, onOpen }: { day: Date; today: boolean; monthName?: boolean; isMobile: boolean; onOpen: () => void }) {
+  return (
+    <button
+      type="button"
+      className="flex items-center gap-1.5 h-6 text-xs whitespace-nowrap"
+      onClick={onOpen}
+      aria-label={`Open ${auDate(day)}`}
+      data-testid={today ? "calendar-today" : undefined}
+    >
+      {today ? (
+        <>
+          <span className="h-[22px] min-w-[22px] px-1 rounded-full bg-primary text-primary-foreground font-semibold flex items-center justify-center tabular-nums">{day.getDate()}</span>
+          {!isMobile && <span className="text-[11px] text-primary">Today</span>}
+        </>
+      ) : (
+        // The months run on, so the 1st says which one starts.
+        <span className={cn("px-0.5 tabular-nums", monthName && day.getDate() === 1 && "font-semibold")}>
+          {monthName && day.getDate() === 1 ? format(day, isMobile ? "MMM" : "d MMM") : day.getDate()}
+        </span>
+      )}
+    </button>
+  );
+}
+
+/** Weeks, one under the other, for as far as you scroll. */
+function MonthGrid({ state, origin, today, isMobile, tasksOn, eventsOn, ctx, onOpenTask, dragging }: GridProps) {
+  const { at, jump, moved, goTo } = state;
+  // A month opens on the week its 1st is in; today's opens on the month too.
+  const opensOn = (d: Date) => weekIndex(origin, startOfMonth(d));
+  const track = useScrollTrack({
+    count: CALENDAR_WEEKS, perView: 5, minStep: isMobile ? 84 : 112, overscan: 3, start: opensOn(at.current), hold: dragging,
+    onMove: (first, shown) => {
+      // The title is the month that has the middle of the screen.
+      const middle = addDays(origin, Math.floor(first + shown * 0.45) * 7 + 3);
+      moved(isSameMonth(at.current, middle) ? at.current : startOfMonth(middle), middle);
+    },
+  });
+  const { scrollTo } = track;
+  const jumped = useRef(jump);
+  useEffect(() => {
+    if (jumped.current === jump) return;
+    jumped.current = jump;
+    scrollTo(opensOn(at.current));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jump, scrollTo]);
+
+  // What fits under the day's number, keeping a line for "+2 more".
+  const fits = Math.max(1, Math.floor((track.step - (isMobile ? 42 : 50)) / (isMobile ? 18 : 25)));
+  const weeks = track.step ? Array.from({ length: track.to - track.from + 1 }, (_, i) => track.from + i) : [];
+  return (
+    <div className="flex flex-col h-full min-w-0" data-testid="task-calendar-month">
+      <div className="grid grid-cols-7 border-b border-border flex-shrink-0">
+        {Array.from({ length: 7 }, (_, i) => addDays(origin, i)).map((day, i) => (
+          <div key={i} className="h-[30px] px-2 flex items-center text-[10.5px] font-semibold uppercase tracking-[0.06em] text-muted-foreground border-r border-border last:border-r-0 min-w-0">
+            {format(day, isMobile ? "EEEEE" : "EEE")}
+          </div>
+        ))}
+      </div>
+      <div ref={track.ref} className={cn("flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain", NO_SCROLLBAR)} tabIndex={0} aria-label="Calendar weeks" data-testid="calendar-scroll">
+        <div className="relative" style={{ height: CALENDAR_WEEKS * track.step }}>
+          {weeks.map((week) => (
+            <div key={week} className="absolute inset-x-0 grid grid-cols-7" style={{ top: week * track.step, height: track.step }}>
+              {Array.from({ length: 7 }, (_, i) => {
+                const day = addDays(origin, week * 7 + i);
+                const key = dayKey(day);
+                const due = tasksOn(key);
+                const also = eventsOn(key);
+                // With nothing left over there's no "+ more" line to keep room for.
+                const room = due.length + also.length <= fits + 1 ? fits + 1 : fits;
+                const shownTasks = due.slice(0, room);
+                const shownEvents = also.slice(0, room - shownTasks.length);
+                const more = due.length + also.length - shownTasks.length - shownEvents.length;
+                return (
+                  <DropCell
+                    key={key}
+                    id={`day:${key}`}
+                    day={key}
+                    className={cn("min-w-0 overflow-hidden p-0.5 md:px-1.5 md:py-1 space-y-0.5 md:space-y-1 border-b border-border", i !== 6 && "border-r")}
+                    testId={`calendar-day-${key}`}
+                  >
+                    <DayNumber day={day} today={key === today} monthName isMobile={isMobile} onOpen={() => goTo(day, "day")} />
+                    {shownTasks.map((t) => <DraggableTask key={t.id} task={t}><TaskPill task={t} ctx={ctx} onOpen={() => onOpenTask(t)} small={isMobile} oneLine /></DraggableTask>)}
+                    {shownEvents.map((e) => <LayerPill key={e.id} event={e} small={isMobile} />)}
+                    {more > 0 && (
+                      <button type="button" className="block text-[10px] leading-[14px] md:text-[11px] text-muted-foreground hover:text-foreground px-1" onClick={() => goTo(day, "day")}>
+                        +{more}{isMobile ? "" : " more"}
+                      </button>
+                    )}
+                  </DropCell>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Hours down, days across: a week that scrolls on sideways, or one day that doesn't. */
+function TimeGrid({ state, origin, today, isMobile, tasksOn, eventsOn, ctx, onOpenTask, dragging }: GridProps) {
+  const { at, date, jump, moved, goTo, mode } = state;
+  const week = mode === "week";
+  const gutter = isMobile ? 40 : 56;
+  const opensOn = (d: Date) => (week ? weekIndex(origin, d) * 7 : 0);
+  const track = useScrollTrack({
+    horizontal: true, count: week ? CALENDAR_WEEKS * 7 : 1, perView: week ? 7 : 1, minStep: 1, inset: gutter,
+    overscan: week ? 3 : 0, start: opensOn(at.current), hold: dragging,
+    onMove: (first, shown) => {
+      if (week) moved(addDays(origin, Math.round(first)), addDays(origin, Math.floor(first + shown / 2)));
+    },
+  });
+  const { scrollTo } = track;
+  const jumped = useRef(jump);
+  useEffect(() => {
+    if (jumped.current === jump) return;
+    jumped.current = jump;
+    scrollTo(opensOn(at.current));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jump, scrollTo]);
+
+  const days = !track.step ? [] : week
+    ? Array.from({ length: track.to - track.from + 1 }, (_, i) => addDays(origin, track.from + i))
+    : [date];
+  const narrow = isMobile && week;
+  const width = gutter + (week ? CALENDAR_WEEKS * 7 : 1) * track.step;
+  /** Holds the place of the days that aren't drawn. */
+  const row = { display: "grid", width, gridTemplateColumns: `${gutter}px ${track.from * track.step}px repeat(${days.length}, ${track.step}px)` };
+  const gutterCell = "sticky left-0 z-[5] bg-[hsl(var(--sheet))] border-r border-border";
+  /** What sits in one day at one hour, or without a time (null). */
+  const slot = (key: string, hour: number | null) => (
+    <>
+      {tasksOn(key).filter((t) => hourOf(t.startTime) === hour).map((t) => (
+        <DraggableTask key={t.id} task={t}><TaskPill task={t} ctx={ctx} onOpen={() => onOpenTask(t)} small={narrow} /></DraggableTask>
+      ))}
+      {eventsOn(key).filter((e) => hourOf(e.startTime) === hour).map((e) => <LayerPill key={e.id} event={e} small={narrow} />)}
+    </>
+  );
+  return (
+    <div ref={track.ref} className={cn("h-full overflow-auto overscroll-contain min-w-0", NO_SCROLLBAR)} tabIndex={0} aria-label="Calendar days" data-testid={`task-calendar-${mode}`}>
+      <div className="sticky top-0 z-10 bg-[hsl(var(--sheet))] border-b border-border" style={{ width }}>
+        <div style={row}>
+          <span className={gutterCell} /><span />
+          {days.map((day) => (
+            <div key={dayKey(day)} className="flex items-center gap-1 px-1 md:px-2 h-9 border-r border-border min-w-0 overflow-hidden">
+              <span className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">{format(day, narrow ? "EEEEE" : "EEE")}</span>
+              <DayNumber day={day} today={dayKey(day) === today} isMobile={isMobile} onOpen={() => goTo(day, "day")} />
+            </div>
+          ))}
+        </div>
+        <div className="border-t border-border" style={row}>
+          <span className={cn(gutterCell, "px-1 pt-1 text-[10px] text-[hsl(var(--mdt-faint))]")}>{isMobile ? "" : "No time"}</span><span />
+          {days.map((day) => {
+            const key = dayKey(day);
+            return (
+              <DropCell key={key} id={`all:${key}`} day={key} testId={`calendar-day-${key}`} className="relative min-h-12 max-h-56 overflow-y-auto p-1 space-y-1 border-r border-border min-w-0">
+                {slot(key, null)}
+              </DropCell>
+            );
+          })}
+        </div>
+      </div>
+      {HOURS.map((hour) => (
+        <div key={hour} style={{ ...row, minHeight: HOUR_PX }}>
+          <span className={cn(gutterCell, "px-1 text-[10px] text-right whitespace-nowrap tabular-nums text-[hsl(var(--mdt-faint))]")}>{hour % 12 === 0 ? 12 : hour % 12} {hour < 12 ? "am" : "pm"}</span><span />
+          {days.map((day) => {
+            const key = dayKey(day);
+            return (
+              <DropCell key={key} id={`hour:${key}:${hour}`} day={key} hour={hour} className="border-b border-r border-border p-0.5 space-y-0.5 min-w-0">
+                {slot(key, hour)}
+              </DropCell>
+            );
+          })}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function TaskCalendar({ state, tasks, undatedTotal, ctx, projectId, onOpenTask, isLoading }: TaskCalendarProps) {
   const isMobile = useIsMobile();
-  const { days, mode, date, layers } = state;
+  const { mode, layers } = state;
   const events = useLayerEvents(state, projectId);
   const { byDay, undated } = useMemo(() => splitByDueDay(tasks), [tasks]);
   const [dragging, setDragging] = useState<Task | null>(null);
@@ -225,10 +466,10 @@ export function TaskCalendar({ state, tasks, undatedTotal, ctx, projectId, onOpe
     useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 8 } }),
   );
   const today = dayKey(new Date());
+  const [origin] = useState(() => calendarOrigin(new Date()));
 
   const tasksOn = (key: string): Task[] => (layers.tasks ? byDay.get(key) ?? [] : []);
   const eventsOn = (key: string) => events.filter((e) => e.from <= key && key <= e.to);
-  const openDay = (day: Date) => { state.setDate(day); state.setMode("day"); };
 
   const drop = (e: DragEndEvent) => {
     const task = dragging;
@@ -243,132 +484,20 @@ export function TaskCalendar({ state, tasks, undatedTotal, ctx, projectId, onOpe
     if (Object.keys(patch).length) ctx.save(task, patch as Partial<Task>);
   };
 
-  const dayNumber = (day: Date, key: string) => (
-    <button
-      type="button"
-      className="flex items-center gap-1.5 h-6 text-xs"
-      onClick={() => openDay(day)}
-      aria-label={`Open ${auDate(day)}`}
-      data-testid={key === today ? "calendar-today" : undefined}
-    >
-      {key === today ? (
-        <>
-          <span className="h-[22px] min-w-[22px] px-1 rounded-full bg-primary text-primary-foreground font-semibold flex items-center justify-center tabular-nums">{day.getDate()}</span>
-          {!isMobile && <span className="text-[11px] text-primary">Today</span>}
-        </>
-      ) : (
-        <span className={cn("px-0.5 tabular-nums", mode === "month" && !isSameMonth(day, date) && "text-[hsl(var(--mdt-faint))]")}>{day.getDate()}</span>
-      )}
-    </button>
-  );
-
-  const month = (
-    <div className="flex flex-col min-h-full min-w-0" data-testid="task-calendar-month">
-      <div className="grid grid-cols-7 border-b border-border flex-shrink-0">
-        {days.slice(0, 7).map((day) => (
-          <div key={dayKey(day)} className="h-[30px] px-2 flex items-center text-[10.5px] font-semibold uppercase tracking-[0.06em] text-muted-foreground border-r border-border last:border-r-0 min-w-0">
-            {format(day, isMobile ? "EEEEE" : "EEE")}
-          </div>
-        ))}
-      </div>
-      <div className="grid grid-cols-7 flex-1 auto-rows-[minmax(92px,1fr)] md:auto-rows-[minmax(112px,1fr)]">
-        {days.map((day, i) => {
-          const key = dayKey(day);
-          const due = tasksOn(key);
-          const also = eventsOn(key);
-          const shownTasks = due.slice(0, PER_DAY);
-          const shownEvents = also.slice(0, Math.max(0, PER_DAY - shownTasks.length));
-          const more = due.length + also.length - shownTasks.length - shownEvents.length;
-          return (
-            <DropCell
-              key={key}
-              id={`day:${key}`}
-              day={key}
-              className={cn(
-                "min-w-0 overflow-hidden p-0.5 md:px-1.5 md:py-1 space-y-0.5 md:space-y-1 border-b border-border",
-                i % 7 !== 6 && "border-r",
-                !isSameMonth(day, date) && "bg-[hsl(var(--mdt-hover))]",
-              )}
-              testId={`calendar-day-${key}`}
-            >
-              {dayNumber(day, key)}
-              {shownTasks.map((t) => <DraggableTask key={t.id} task={t}><TaskPill task={t} ctx={ctx} onOpen={() => onOpenTask(t)} small={isMobile} /></DraggableTask>)}
-              {shownEvents.map((e) => <LayerPill key={e.id} event={e} small={isMobile} />)}
-              {more > 0 && (
-                <button type="button" className="block text-[10px] md:text-[11px] text-muted-foreground hover:text-foreground px-1" onClick={() => openDay(day)}>
-                  +{more}{isMobile ? "" : " more"}
-                </button>
-              )}
-            </DropCell>
-          );
-        })}
-      </div>
-    </div>
-  );
-
-  const narrow = isMobile && mode === "week";
-  const columns = { gridTemplateColumns: `${isMobile ? 34 : 56}px repeat(${days.length}, minmax(0, 1fr))` };
-  /** What sits in one day at one hour, or without a time (null). */
-  const slot = (key: string, hour: number | null) => (
-    <>
-      {tasksOn(key).filter((t) => hourOf(t.startTime) === hour).map((t) => (
-        <DraggableTask key={t.id} task={t}><TaskPill task={t} ctx={ctx} onOpen={() => onOpenTask(t)} small={narrow} /></DraggableTask>
-      ))}
-      {eventsOn(key).filter((e) => hourOf(e.startTime) === hour).map((e) => <LayerPill key={e.id} event={e} small={narrow} />)}
-    </>
-  );
-  const timeGrid = (
-    <div className="h-full overflow-y-auto min-w-0" data-testid={`task-calendar-${mode}`}>
-      <div className="sticky top-0 z-10 bg-[hsl(var(--sheet))] border-b border-border">
-        <div className="grid" style={columns}>
-          <span className="border-r border-border" />
-          {days.map((day) => (
-            <div key={dayKey(day)} className="flex items-center gap-1 px-1 md:px-2 h-9 border-r border-border last:border-r-0 min-w-0 overflow-hidden">
-              <span className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">{format(day, narrow ? "EEEEE" : "EEE")}</span>
-              {dayNumber(day, dayKey(day))}
-            </div>
-          ))}
-        </div>
-        <div className="grid border-t border-border" style={columns}>
-          <span className="border-r border-border px-1 pt-1 text-[10px] text-[hsl(var(--mdt-faint))]">{isMobile ? "" : "No time"}</span>
-          {days.map((day) => {
-            const key = dayKey(day);
-            return (
-              <DropCell key={key} id={`all:${key}`} day={key} testId={`calendar-day-${key}`} className="min-h-12 max-h-56 overflow-y-auto p-1 space-y-1 border-r border-border last:border-r-0 min-w-0">
-                {slot(key, null)}
-              </DropCell>
-            );
-          })}
-        </div>
-      </div>
-      {HOURS.map((hour) => (
-        <div key={hour} className="grid" style={{ ...columns, minHeight: HOUR_PX }}>
-          <span className="border-r border-border px-1 text-[10px] text-right tabular-nums text-[hsl(var(--mdt-faint))]">{hour % 12 === 0 ? 12 : hour % 12} {hour < 12 ? "am" : "pm"}</span>
-          {days.map((day) => {
-            const key = dayKey(day);
-            return (
-              <DropCell key={key} id={`hour:${key}:${hour}`} day={key} hour={hour} className="border-b border-r border-border last:border-r-0 p-0.5 space-y-0.5 min-w-0">
-                {slot(key, hour)}
-              </DropCell>
-            );
-          })}
-        </div>
-      ))}
-    </div>
-  );
-
+  const grid: GridProps = { state, origin, today, isMobile, tasksOn, eventsOn, ctx, onOpenTask, dragging: !!dragging };
   return (
     <DndContext
       sensors={sensors}
       collisionDetection={pointerWithin}
+      // Days come and go as a drag scrolls the calendar along.
+      measuring={{ droppable: { strategy: MeasuringStrategy.Always } }}
       onDragStart={(e) => setDragging((e.active.data.current?.task as Task) ?? null)}
       onDragEnd={drop}
       onDragCancel={() => setDragging(null)}
     >
-      {/* relative: keeps the pills' hidden (sr-only) text inside this scroller, not stretching the page. */}
-      <div className={cn("relative h-full w-full min-h-0 min-w-0", isMobile ? "overflow-y-auto overflow-x-hidden pb-24" : "flex")} data-testid="task-calendar">
-        <div className={cn("min-w-0", isMobile ? (mode === "month" ? "" : "h-[70vh]") : "flex-1 overflow-y-auto", isLoading && "opacity-60")}>
-          {mode === "month" ? month : timeGrid}
+      <div className={cn("relative h-full w-full min-h-0 min-w-0 flex overflow-hidden", isMobile && "flex-col")} data-testid="task-calendar">
+        <div className={cn("flex-1 min-w-0 min-h-0", isLoading && "opacity-60")}>
+          {mode === "month" ? <MonthGrid {...grid} /> : <TimeGrid key={mode} {...grid} />}
         </div>
         {layers.tasks && <UnscheduledTray tasks={undated} total={undatedTotal} ctx={ctx} onOpenTask={onOpenTask} phone={isMobile} />}
       </div>
@@ -407,7 +536,7 @@ function UnscheduledTray({ tasks, total, ctx, onOpenTask, phone }: {
     );
   }
   return (
-    <aside className={cn("bg-background", phone ? "border-t border-border" : "w-[280px] flex-shrink-0 border-l border-border overflow-y-auto")} data-testid="unscheduled-tray">
+    <aside className={cn("bg-background", phone ? "flex-shrink-0 max-h-[50%] overflow-y-auto border-t border-border" : "w-[280px] flex-shrink-0 border-l border-border overflow-y-auto")} data-testid="unscheduled-tray">
       <div className="px-3.5 pt-2.5 pb-3">
         <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="flex items-center gap-2 w-full h-8 text-left" data-testid="button-toggle-unscheduled">
           {open ? <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" /> : <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />}

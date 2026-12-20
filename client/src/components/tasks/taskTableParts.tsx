@@ -80,7 +80,7 @@ export function taskColumns(ctx: TaskListContext): MoradaColumn<Task>[] {
     cell: (t) => <span data-testid={`cell-status-${t.id}`}><StatusPill status={t.status} options={statusOptions} caps /></span>,
   };
   const dueDate: MoradaColumn<Task> = {
-    id: "dueDate", label: "Due date", icon: CalendarDays, width: 170,
+    id: "dueDate", label: "Due date", icon: CalendarDays, width: 130, minWidth: 116,
     sortValue: (t) => time(t.dueDate),
     cell: (t) => (
       <DueDateCell
@@ -186,7 +186,7 @@ export function taskMobileCard(ctx: TaskListContext, opts: { showStatus?: boolea
               </span>
             )}
             <span className="flex items-center gap-1.5 min-w-0 max-w-full">
-              {names.length > 0 && <InitialsAvatar name={names[0]} size={20} />}
+              {names.length > 0 && <InitialsAvatar name={names[0]} size={20} neutral />}
               <span className="truncate">{names.length ? names.join(", ") : "Unassigned"}</span>
               {t.dueDate && <span aria-hidden>·</span>}
             </span>

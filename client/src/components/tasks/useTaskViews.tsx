@@ -1,15 +1,15 @@
 /**
  * Saved task views (a name for a set of filters and a grouping), for project
- * and workspace tasks alike: the list, the Views menu and its dialogs.
+ * and workspace tasks alike: the toolbar's tabs, the menu behind them and its dialogs.
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent,
 } from "@dnd-kit/core";
 import { SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { Check, ChevronDown, GripVertical, Pencil, Plus, Save, Trash2 } from "lucide-react";
+import { Check, GripVertical, MoreHorizontal, Pencil, Plus, Save, Trash2 } from "lucide-react";
 import type { Project, TaskView } from "@shared/schema";
 import { matchTaskStatus } from "@shared/taskStatus";
 import { Button } from "@/components/ui/button";
@@ -20,13 +20,13 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
   AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { PageTabs, ToolbarIconButton } from "@/components/layout/PageToolbar";
 import { ResponsivePanel } from "@/components/morada-data-table";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { uniqueTaskViews, viewHints, viewNameTaken } from "@/utils/taskViews";
 import { useTaskFieldOptions } from "@/hooks/useTaskFieldOptions";
 import { cn } from "@/lib/utils";
-import { QuietButton } from "./taskToolbar";
 
 /** What a view remembers. A typed search is never part of it. */
 export interface TaskViewSnapshot { viewType: string; filters: object; groupBy: string; columnConfig: object }
@@ -95,7 +95,7 @@ export function useTaskViews({ selectedId, onSelect, snapshot }: {
       void refresh();
       setNaming(null);
       onSelect(view);
-      toast({ title: "View saved", description: `"${view.name}" is in your Views menu.` });
+      toast({ title: "View saved", description: `"${view.name}" is now a tab.` });
     },
     onError: failed("Couldn't save the view"),
   });
@@ -160,7 +160,7 @@ export function useTaskViews({ selectedId, onSelect, snapshot }: {
       width={272}
       testId="panel-task-views"
       trigger={
-        <QuietButton data-testid="button-views-menu">Views<ChevronDown className="h-3 w-3 -ml-0.5" /></QuietButton>
+        <ToolbarIconButton icon={MoreHorizontal} label="Manage views" data-testid="button-views-menu" />
       }
     >
       <button
@@ -203,6 +203,40 @@ export function useTaskViews({ selectedId, onSelect, snapshot }: {
         </button>
       </div>
     </ResponsivePanel>
+  );
+
+  // The picked tab stays in view, also when its filter chips take some of the row.
+  const strip = useRef<HTMLDivElement>(null);
+  const picked = selected?.id ?? "all";
+  useEffect(() => {
+    const list = strip.current?.querySelector<HTMLElement>('[role="tablist"]');
+    if (!list) return;
+    const show = () => {
+      const tab = list.querySelector<HTMLElement>('[aria-selected="true"]');
+      if (!tab) return;
+      const [box, at] = [list.getBoundingClientRect(), tab.getBoundingClientRect()];
+      // 24px clear of the faded edge.
+      if (at.right > box.right - 24) list.scrollLeft += at.right - box.right + 24;
+      else if (at.left < box.left + 24) list.scrollLeft += at.left - box.left - 24;
+    };
+    show();
+    const watch = new ResizeObserver(show);
+    watch.observe(list);
+    return () => watch.disconnect();
+  }, [picked, views.length]);
+
+  // Tabs scroll sideways when they don't fit; the menu keeps every one in reach.
+  const tabs = (
+    <div ref={strip} className="flex items-stretch min-w-0" data-testid="task-view-tabs">
+      <PageTabs
+        tabs={[{ id: "all", label: "All tasks" }, ...views.map(({ view }) => ({ id: view.id, label: view.name }))]}
+        active={picked}
+        onChange={(id) => onSelect(views.find((v) => v.view.id === id)?.view ?? null)}
+      />
+      <span className="flex items-center flex-shrink-0">
+        {views.length > 0 ? menu : <ToolbarIconButton icon={Plus} label="Save as a view" onClick={() => startNaming("new")} data-testid="button-add-view" />}
+      </span>
+    </div>
   );
 
   const busy = create.isPending || update.isPending;
@@ -250,5 +284,5 @@ export function useTaskViews({ selectedId, onSelect, snapshot }: {
     </>
   );
 
-  return { views: views.map((v) => v.view), selected, menu, dialogs, loaded: data !== undefined };
+  return { views: views.map((v) => v.view), selected, tabs, dialogs, loaded: data !== undefined };
 }

@@ -4,7 +4,7 @@
  * browser set to en-US can't turn a due date round (and Intl's own en-AU
  * shortens September to "Sept", which doesn't line up in a column).
  */
-import { addDays, format, startOfDay } from "date-fns";
+import { addDays, differenceInCalendarDays, format, startOfDay } from "date-fns";
 
 type DateLike = Date | string | number | null | undefined;
 
@@ -42,6 +42,14 @@ export function auTime(value: string | null | undefined): string {
 export function isTaskOverdue(due: DateLike, done: boolean, now: Date = new Date()): boolean {
   const d = toDate(due);
   return !done && !!d && startOfDay(d) < startOfDay(now);
+}
+
+/** "47 days overdue", or "" when it isn't. */
+export function overdueText(due: DateLike, done: boolean, now: Date = new Date()): string {
+  const d = toDate(due);
+  if (!d || !isTaskOverdue(d, done, now)) return "";
+  const days = differenceInCalendarDays(now, d);
+  return `${days} day${days === 1 ? "" : "s"} overdue`;
 }
 
 export const isDueOn = (due: DateLike, day: Date) => dayKey(due) === dayKey(day);

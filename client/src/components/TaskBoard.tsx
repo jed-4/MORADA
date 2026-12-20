@@ -116,7 +116,7 @@ function BoardColumn({ column, tasks, highlighted, widthClass, onAdd, renderCard
       ref={setNodeRef}
       aria-label={column.title}
       className={cn(
-        "flex flex-col max-h-full min-h-0 rounded-[10px] bg-[#F9F6F1] dark:bg-[hsl(var(--mdt-group))] ring-1 ring-transparent transition-shadow",
+        "flex flex-col h-full min-h-0 rounded-t-[10px] bg-[#F9F6F1] dark:bg-[hsl(var(--mdt-group))] ring-1 ring-transparent transition-shadow",
         "flex-shrink-0 w-[calc(100%-20px)] snap-center md:w-auto md:flex-1",
         widthClass,
         highlighted && "ring-2 ring-primary/50",
@@ -141,7 +141,8 @@ function BoardColumn({ column, tasks, highlighted, widthClass, onAdd, renderCard
           </DropdownMenuContent>
         </DropdownMenu>
       </header>
-      <div className="flex-1 min-h-0 overflow-y-auto px-2.5 pb-2 space-y-2">
+      {/* relative: the cards' hidden (sr-only) text scrolls here, instead of stretching the whole board. */}
+      <div className="relative flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-2.5 pb-3 space-y-2" data-testid={`board-cards-${column.value || "none"}`}>
         <SortableContext items={visible.map((t) => t.id)} strategy={verticalListSortingStrategy}>
           {visible.map((task) => <DraggableCard key={task.id} task={task}>{renderCard(task)}</DraggableCard>)}
         </SortableContext>
@@ -269,8 +270,8 @@ export default function TaskBoard({
     >
       <div
         className={cn(
-          // relative: keeps the cards' hidden (sr-only) text inside this scroller.
-          "relative h-full min-w-0 flex items-start gap-3 md:gap-4 overflow-x-auto overscroll-x-contain px-2.5 md:px-6 py-3 md:py-4",
+          // Sideways only: the columns run to the bottom of the sheet and scroll their own cards.
+          "relative h-full min-w-0 flex items-stretch gap-3 md:gap-4 overflow-x-auto overflow-y-hidden overscroll-x-contain px-2.5 md:px-6 pt-3 md:pt-4",
           isMobile && !dragging && "snap-x snap-mandatory",
         )}
         data-testid="task-board"

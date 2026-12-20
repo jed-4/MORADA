@@ -218,7 +218,7 @@ export default function TaskComments({ taskId, users, currentUserId }: TaskComme
         const isEditing = editingId === comment.id;
         return (
           <div key={comment.id} className="group/comment flex gap-2.5" data-testid={`comment-${comment.id}`}>
-            <InitialsAvatar name={comment.createdByName || "?"} size={26} />
+            <InitialsAvatar name={comment.createdByName || "?"} size={26} neutral />
             <div className="flex-1 min-w-0">
               <div className="flex items-baseline gap-2 min-h-5">
                 <span className="text-[13px] font-semibold truncate">{comment.createdByName}</span>
@@ -310,7 +310,7 @@ export default function TaskComments({ taskId, users, currentUserId }: TaskComme
 
       {/* The one place to write a comment */}
       <div className="relative flex items-end gap-2.5 rounded-lg border border-border bg-card p-2 focus-within:border-primary/50">
-        <span className="self-start pt-0.5"><InitialsAvatar name={me ? getUserDisplayName(me) : "Me"} size={24} /></span>
+        <span className="self-start pt-0.5"><InitialsAvatar name={me ? getUserDisplayName(me) : "Me"} size={24} neutral /></span>
         <Textarea
           ref={composer.textareaRef}
           value={composer.value}
@@ -350,7 +350,7 @@ export default function TaskComments({ taskId, users, currentUserId }: TaskComme
                 onClick={() => composer.selectUser(user)}
                 data-testid={`mention-option-${user.id}`}
               >
-                <InitialsAvatar name={getUserDisplayName(user)} size={22} />
+                <InitialsAvatar name={getUserDisplayName(user)} size={22} neutral />
                 <span>{getUserDisplayName(user)}</span>
               </button>
             ))}

@@ -8,11 +8,12 @@ import { CalendarDays, X } from "lucide-react";
 import { Calendar } from "@/components/ui/calendar";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { InitialsAvatar, TonePill } from "@/components/morada-data-table/bits";
 import { useWeekStartDay } from "@/hooks/useWeekStartDay";
 import { useTickPhase } from "@/lib/taskTickHold";
 import { cn } from "@/lib/utils";
-import { DUE_CHIPS, auDate, dayKey, dueChipDay, isTaskOverdue, toDate } from "@shared/auDate";
+import { DUE_CHIPS, auDate, dayKey, dueChipDay, isTaskOverdue, overdueText, toDate } from "@shared/auDate";
 import { companyTaskStatus } from "@shared/taskStatus";
 import { uniqueNames } from "@shared/taskAssignees";
 import { taskStatusLabel } from "@shared/taskStatusLabel";
@@ -86,7 +87,7 @@ export function Assignees({ names: given, size = 22, avatarsOnly }: { names: str
   return (
     <span className="inline-flex items-center gap-2 min-w-0" title={names.join(", ")}>
       <span className="flex -space-x-1.5 flex-shrink-0">
-        {names.slice(0, 3).map((name, i) => <InitialsAvatar key={`${name}-${i}`} name={name} size={size} />)}
+        {names.slice(0, 3).map((name, i) => <InitialsAvatar key={`${name}-${i}`} name={name} size={size} neutral />)}
       </span>
       <span className={avatarsOnly ? "sr-only" : "truncate"}>{names.join(", ")}</span>
     </span>
@@ -240,11 +241,18 @@ export function DueDateCell({ due, done, onChange, testId }: {
   onChange: (day: string) => void;
   testId?: string;
 }) {
+  // The red says it; the words are on hover, so the date keeps to one line.
+  const late = overdueText(due, done);
   return (
     <span onClick={(e) => e.stopPropagation()}>
       <DayPopover value={dayKey(due)} onChange={onChange} chips>
-        <button type="button" className="text-left rounded px-1 -mx-1 h-7 hover:bg-black/5 dark:hover:bg-white/5" data-testid={testId}>
-          {due ? <DueDateText due={due} done={done} /> : <span className={FAINT}>—</span>}
+        <button type="button" className="text-left whitespace-nowrap rounded px-1 -mx-1 h-7 hover:bg-black/5 dark:hover:bg-white/5" data-testid={testId}>
+          {!due ? <span className={FAINT}>—</span> : !late ? <DueDateText due={due} done={done} /> : (
+            <Tooltip delayDuration={200}>
+              <TooltipTrigger asChild><span><DueDateText due={due} done={done} label={false} /></span></TooltipTrigger>
+              <TooltipContent className="text-xs">{late}</TooltipContent>
+            </Tooltip>
+          )}
         </button>
       </DayPopover>
     </span>

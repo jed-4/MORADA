@@ -83,15 +83,18 @@ function hueFor(name: string) {
 export const initialsOf = (name: string) =>
   name.split(/\s+/).filter(Boolean).map((n) => n[0]).join("").toUpperCase().slice(0, 2) || "?";
 
-/** A 20px tinted initials circle. */
-export function InitialsAvatar({ name, size = 20 }: { name: string; size?: number }) {
+/** A 20px tinted initials circle; warm grey when `neutral` (Tasks, where colour means status or project). */
+export function InitialsAvatar({ name, size = 20, neutral }: { name: string; size?: number; neutral?: boolean }) {
   const hue = hueFor(name);
   return (
     <span
-      className="inline-flex items-center justify-center rounded-full flex-shrink-0 font-semibold"
+      className={cn(
+        "inline-flex items-center justify-center rounded-full flex-shrink-0 font-semibold",
+        neutral && "border border-[#E5E2DC] bg-[#F2EFE9] text-[#6B6561] dark:border-[#4A4540] dark:bg-[#38342F] dark:text-[#B5AFA8]",
+      )}
       style={{
         width: size, height: size, fontSize: Math.round(size * 0.42),
-        backgroundColor: `hsl(${hue} 40% 92%)`, color: `hsl(${hue} 35% 35%)`,
+        ...(neutral ? {} : { backgroundColor: `hsl(${hue} 40% 92%)`, color: `hsl(${hue} 35% 35%)` }),
       }}
       aria-hidden
     >

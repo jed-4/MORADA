@@ -9,15 +9,13 @@ import { EmptyState } from "@/components/EmptyState";
 import TaskBoard, { type BoardGroupByType } from "@/components/TaskBoard";
 import type { FilterState } from "@/components/FilterPanel";
 import { usePageCrumbs } from "@/components/layout/PageFrame";
-import { PageToolbar, ToolbarSearchToggle } from "@/components/layout/PageToolbar";
 import { MoradaDataTable, useMoradaTableState } from "@/components/morada-data-table";
 import { AddTaskButton } from "@/components/tasks/AddTaskButton";
-import { CalendarLayerToggles, CalendarNav, TaskCalendar, useTaskCalendar } from "@/components/tasks/TaskCalendar";
-import { ClearableChip } from "@/components/tasks/taskBits";
+import { TaskCalendar, useTaskCalendar } from "@/components/tasks/TaskCalendar";
+import { TasksPageToolbar } from "@/components/tasks/TasksPageToolbar";
 import { newTaskInGroup, taskColumns, taskGroups, taskMobileCard, taskSorts } from "@/components/tasks/taskTableParts";
 import {
-  ActiveQuickFilters, BoardDisplayButton, ChipRow, QUICK_FILTERS, SHOW_ALSO, TaskFilterButton, TaskViewSwitch, ToolbarDivider,
-  type CardDisplaySettings, type CardWidth, type TaskViewMode,
+  BoardDisplayButton, BoardGroupButton, TaskFilterButton, type CardDisplaySettings, type CardWidth, type TaskViewMode,
 } from "@/components/tasks/taskToolbar";
 import { TaskLayoutButtons } from "@/components/tasks/TaskLayoutButtons";
 import { useTaskDialogs } from "@/components/tasks/useTaskDialogs";
@@ -186,46 +184,32 @@ export default function Tasks() {
       }}
     />
   );
-  const searchBox = <ToolbarSearchToggle value={search} onChange={setSearch} open={searchOpen} onOpenChange={setSearchOpen} placeholder="Search tasks…" className={isMobile ? "w-full min-w-0 flex-shrink" : undefined} testId="input-search-tasks" />;
   const layoutButtons = mode === "list"
     ? <TaskLayoutButtons state={table} columns={columns} groups={groups} sorts={sorts} />
     : mode === "board" && (
-      <BoardDisplayButton
-        groupBy={boardGroup} groupOptions={GROUPS} onGroupBy={setBoardGroup} settings={cardSettings} onSettings={setCardSettings}
-        width={cardWidth} onWidth={setCardWidth} emptyColumns={emptyColumns} showEmpty={showEmptyColumns} onShowEmpty={setShowEmptyColumns}
-      />
+      <>
+        <BoardGroupButton groupBy={boardGroup} groupOptions={GROUPS} onGroupBy={setBoardGroup} />
+        <BoardDisplayButton
+          settings={cardSettings} onSettings={setCardSettings}
+          width={cardWidth} onWidth={setCardWidth} emptyColumns={emptyColumns} showEmpty={showEmptyColumns} onShowEmpty={setShowEmptyColumns}
+        />
+      </>
     );
-  const narrowed = !!views.selected || !!filters.search || [...QUICK_FILTERS, ...SHOW_ALSO].some((q) => q.on(filters));
-  const narrowing = (
-    <>
-      {views.selected && <ClearableChip onClear={() => pickView(null)} label="Leave this view" testId="chip-saved-view">{views.selected.name}</ClearableChip>}
-      {filters.search && <ClearableChip onClear={() => setFilters(withoutSearch(filters))} label="Clear the saved search" testId="chip-saved-search">Search: {filters.search}</ClearableChip>}
-      <ActiveQuickFilters filters={filters} onChange={setFilters} />
-    </>
-  );
   const isCalendar = mode === "calendar";
 
   return (
     <div className="mdt-scope h-full flex flex-col min-h-0 min-w-0" data-testid="project-tasks">
-      <PageToolbar
+      <TasksPageToolbar
         testId="toolbar-tasks"
-        // Phone: an open search has the row to itself.
-        search={isMobile && searchOpen ? searchBox : undefined}
-        filter={isMobile && searchOpen ? undefined : <><TaskViewSwitch value={mode} onChange={setMode} />{filterButton}</>}
-        tabs={(!isMobile || isCalendar || narrowed || views.views.length > 0) && (
-          <ChipRow>
-            {narrowing}
-            {isCalendar ? <CalendarNav state={calendar} /> : views.menu}
-            {isCalendar && isMobile && <CalendarLayerToggles state={calendar} />}
-          </ChipRow>
-        )}
-        right={isMobile && searchOpen ? undefined : (
-          <>
-            {isCalendar && !isMobile && <><CalendarLayerToggles state={calendar} /><ToolbarDivider /></>}
-            {searchBox}
-            {layoutButtons}
-          </>
-        )}
+        mode={mode}
+        onMode={setMode}
+        views={views}
+        filters={filters}
+        onFilters={setFilters}
+        filterButton={filterButton}
+        search={{ value: search, onChange: setSearch, open: searchOpen, onOpenChange: setSearchOpen }}
+        calendar={calendar}
+        layoutButtons={layoutButtons}
         action={<AddTaskButton projectId={projectId} onAddTask={() => dialogs.add()} onTaskCreated={dialogs.open} />}
       />
 
