@@ -39,6 +39,8 @@ import {
   eachWeekOfInterval,
   eachDayOfInterval,
 } from "date-fns";
+import { dayRange, fadeFill, inkOn } from "@/lib/scheduleLook";
+import { useIsMobile } from "@/hooks/use-mobile";
 
 const LEFT_PANEL_WIDTH = 240;
 const PROJECT_ROW_HEIGHT = 36;
@@ -189,8 +191,8 @@ function ProjectItems({ projectId, project, windowStart, windowEnd, totalWidth, 
         const isCompanyAssigned = !isUnassigned && !item.assignedToColor && !!item.assignedToName;
         // Solid fill for both; dim external slightly. Mirrors Week view treatment
         // so bars/text stay legible (previous 0.35 alpha was too washed out).
-        const barFill = color;
-        const barOpacity = isCompanyAssigned ? 1 : 0.85;
+        const barFill = isCompanyAssigned ? color : fadeFill(color, 0.85);
+        const ink = inkOn(barFill);
         const chipColor = darkenHex(color, 0.4);
 
         let barLeft = 0;
@@ -247,7 +249,7 @@ function ProjectItems({ projectId, project, windowStart, windowEnd, totalWidth, 
                     top: 4,
                     bottom: 4,
                     backgroundColor: barFill,
-                    opacity: barOpacity,
+                    color: ink,
                   }}
                 >
                   {isCompanyAssigned && (
@@ -258,13 +260,13 @@ function ProjectItems({ projectId, project, windowStart, windowEnd, totalWidth, 
                     />
                   )}
                   {showLeftArrow && (
-                    <span className="absolute left-0.5 top-1/2 -translate-y-1/2 text-2xs text-white font-bold">◀</span>
+                    <span className="absolute left-0.5 top-1/2 -translate-y-1/2 text-2xs font-bold">◀</span>
                   )}
                   {showRightArrow && (
-                    <span className="absolute right-0.5 top-1/2 -translate-y-1/2 text-2xs text-white font-bold">▶</span>
+                    <span className="absolute right-0.5 top-1/2 -translate-y-1/2 text-2xs font-bold">▶</span>
                   )}
                   <span
-                    className="flex-1 min-w-0 px-1.5 text-data font-medium whitespace-nowrap overflow-hidden text-ellipsis text-white"
+                    className="flex-1 min-w-0 px-1.5 text-data font-medium whitespace-nowrap overflow-hidden text-ellipsis"
                   >
                     {item.name}
                   </span>
@@ -395,6 +397,7 @@ function SortableProjectRow({
 }
 
 export default function MasterScheduleGantt({ className }: { className?: string }) {
+  const leftPanelWidth = useIsMobile() ? 140 : LEFT_PANEL_WIDTH;
   const [windowWeeks, setWindowWeeks] = useState<2 | 4 | 6>(4);
   // Open with a week of lead-in so today sits inside the view, not on its
   // left edge.
@@ -541,7 +544,7 @@ export default function MasterScheduleGantt({ className }: { className?: string 
   return (
     <div className={`flex flex-col overflow-hidden${className ? ` ${className}` : ' flex-1 min-h-0'}`}>
       {/* Toolbar — date controls hard left, then filter, then other toggles */}
-      <div className="h-10 flex items-center px-3 border-b border-border flex-shrink-0 gap-2">
+      <div className="h-10 max-sm:h-auto max-sm:flex-wrap max-sm:py-1 flex items-center px-2 sm:px-3 border-b border-border flex-shrink-0 gap-2 max-sm:gap-y-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:flex-shrink-0">
         <div className="flex items-center gap-1">
           <Button variant="ghost" size="icon" onClick={goPrev} title="Back one week" aria-label="Back one week">
             <ChevronLeft className="w-4 h-4" />
@@ -553,7 +556,7 @@ export default function MasterScheduleGantt({ className }: { className?: string 
             Today
           </button>
           <span className="text-xs font-medium px-1 min-w-[160px] text-center">
-            {format(windowStart, "d MMM")} – {format(addDays(windowEnd, -1), "d MMM yyyy")}
+            {dayRange(windowStart, addDays(windowEnd, -1))}
           </span>
           <Button variant="ghost" size="icon" onClick={goNext} title="Forward one week" aria-label="Forward one week">
             <ChevronRight className="w-4 h-4" />
@@ -623,7 +626,7 @@ export default function MasterScheduleGantt({ className }: { className?: string 
       <div className="flex flex-1 overflow-hidden">
         {/* Left panel */}
         <div
-          style={{ width: LEFT_PANEL_WIDTH, minWidth: LEFT_PANEL_WIDTH }}
+          style={{ width: leftPanelWidth, minWidth: leftPanelWidth }}
           className="flex flex-col border-r border-border overflow-hidden flex-shrink-0"
         >
           <div className="flex-shrink-0 border-b border-border" style={{ height: 52 }}>
@@ -808,18 +811,19 @@ export default function MasterScheduleGantt({ className }: { className?: string 
                             top: 6,
                             bottom: 6,
                             backgroundColor: color,
+                            color: inkOn(color),
                             border: project.category === 'offline' ? `2px dashed ${darkenHex(color, 0.4)}` : undefined,
                           }}
                         >
                           {showLeftArrow && (
-                            <span className="absolute left-0.5 top-1/2 -translate-y-1/2 text-2xs font-bold text-white">◀</span>
+                            <span className="absolute left-0.5 top-1/2 -translate-y-1/2 text-2xs font-bold">◀</span>
                           )}
                           {showRightArrow && (
-                            <span className="absolute right-0.5 top-1/2 -translate-y-1/2 text-2xs font-bold text-white">▶</span>
+                            <span className="absolute right-0.5 top-1/2 -translate-y-1/2 text-2xs font-bold">▶</span>
                           )}
                           {projectBarWidth > 80 && !showLeftArrow && (
                             <span
-                              className="absolute left-1.5 top-1/2 -translate-y-1/2 text-label font-semibold truncate pointer-events-none text-white"
+                              className="absolute left-1.5 top-1/2 -translate-y-1/2 text-label font-semibold truncate pointer-events-none"
                               style={{ maxWidth: projectBarWidth - 20 }}
                             >
                               {project.name}

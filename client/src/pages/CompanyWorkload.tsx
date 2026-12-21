@@ -1,6 +1,7 @@
 import { useState, useMemo, useRef, useCallback, useEffect, useLayoutEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -20,6 +21,7 @@ import {
   isWeekend,
   startOfDay,
 } from "date-fns";
+import { dayRange } from "@/lib/scheduleLook";
 
 interface WorkloadItem {
   id: string;
@@ -67,6 +69,9 @@ const ROW_PADDING = 4;
 const DAY_WIDTH = 44; // fallback only; runtime uses container/totalDays
 const MIN_PIXELS_PER_DAY = 8;
 const PANEL_WIDTH = 200;
+const PHONE_PANEL_WIDTH = 120;
+// Narrower than this and the day names run into each other, so a phone scrolls sideways instead.
+const PHONE_DAY_WIDTH = 28;
 const NAV_STEP_DAYS = 7;
 const MIN_ROW_HEIGHT = 32;
 const OVERLOAD_THRESHOLD = 3;
@@ -121,6 +126,7 @@ interface CompanyWorkloadProps {
 }
 
 export default function CompanyWorkload({ onSwitchView, className }: CompanyWorkloadProps) {
+  const isPhone = useIsMobile();
   const [, navigate] = useLocation();
   const [selectedItem, setSelectedItem] = useState<WorkloadItem | null>(null);
   const [weekStartDay] = useState<0 | 1 | 2 | 3 | 4 | 5 | 6>(1);
@@ -539,7 +545,7 @@ export default function CompanyWorkload({ onSwitchView, className }: CompanyWork
 
   return (
     <div ref={containerRef} className={`flex flex-col h-full${className ? ` ${className}` : ''}`}>
-      <div className="h-10 flex items-center px-3 border-b border-border flex-shrink-0 gap-2">
+      <div className="h-10 max-sm:h-auto max-sm:flex-wrap max-sm:py-1 flex items-center px-2 sm:px-3 border-b border-border flex-shrink-0 gap-2 max-sm:gap-y-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:flex-shrink-0">
         <div className="flex items-center gap-1">
           <Button variant="ghost" size="icon" onClick={() => navigateRange(-1)}>
             <ChevronLeft className="w-4 h-4" />
@@ -551,7 +557,7 @@ export default function CompanyWorkload({ onSwitchView, className }: CompanyWork
             Today
           </button>
           <span className="text-xs font-medium px-1 min-w-[160px] text-center">
-            {format(rangeStart, "d MMM")} – {format(addDays(rangeEnd, -1), "d MMM yyyy")}
+            {dayRange(rangeStart, addDays(rangeEnd, -1))}
           </span>
           <Button variant="ghost" size="icon" onClick={() => navigateRange(1)}>
             <ChevronRight className="w-4 h-4" />
@@ -728,8 +734,8 @@ export default function CompanyWorkload({ onSwitchView, className }: CompanyWork
       <div className="flex flex-1 overflow-x-auto overflow-y-hidden">
         <div
           ref={leftPanelRef}
-          className="flex-shrink-0 border-r border-border overflow-hidden"
-          style={{ width: PANEL_WIDTH }}
+          className="flex-shrink-0 border-r border-border overflow-hidden sticky left-0 z-10 bg-card"
+          style={{ width: isPhone ? PHONE_PANEL_WIDTH : PANEL_WIDTH }}
         >
           <div style={{ height: HEADER_HEIGHT }} className="border-b border-border flex items-end px-2 pb-1">
             <div className="flex items-center gap-1.5">
@@ -819,7 +825,7 @@ export default function CompanyWorkload({ onSwitchView, className }: CompanyWork
           )}
         </div>
 
-        <div ref={timelineAreaRef} className="flex-1 min-w-0 overflow-hidden flex flex-col">
+        <div ref={timelineAreaRef} className="flex-1 min-w-0 overflow-hidden flex flex-col" style={isPhone ? { minWidth: days.length * PHONE_DAY_WIDTH } : undefined}>
           <div ref={headerTimelineRef} style={{ height: HEADER_HEIGHT }} className="border-b border-border flex-shrink-0 overflow-hidden">
             <div className="h-full w-full flex flex-col">
               {/* Top tier: month labels */}

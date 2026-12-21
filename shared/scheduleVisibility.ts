@@ -232,3 +232,21 @@ export function computeProjectBands(items: BandableScheduleItem[]): ProjectBand[
     a.startDate < b.startDate ? -1 : a.startDate > b.startDate ? 1 : 0
   );
 }
+
+/**
+ * What a client may see of a schedule: not an item marked hidden, nor anything
+ * inside a phase that is.
+ */
+export function clientVisibleItems<T extends { id: string; parentItemId?: string | null; clientVisible?: boolean | null }>(items: T[]): T[] {
+  const byId = new Map(items.map((i) => [i.id, i]));
+  return items.filter((item) => {
+    const seen = new Set<string>();
+    let at: T | undefined = item;
+    while (at && !seen.has(at.id)) {
+      if (at.clientVisible === false) return false;
+      seen.add(at.id);
+      at = at.parentItemId ? byId.get(at.parentItemId) : undefined;
+    }
+    return true;
+  });
+}

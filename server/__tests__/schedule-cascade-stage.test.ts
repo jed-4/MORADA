@@ -5,7 +5,7 @@
 // Links can hang off the stage OR off a task inside it; both must follow, and a
 // stage that follows carries its own tasks (Jed, 10 Nov 2026).
 import assert from "node:assert";
-import { computeMoveCascade } from "../../client/src/lib/scheduleCascade";
+import { computeMoveCascade, outsidePhase } from "../../client/src/lib/scheduleCascade";
 
 const weekend = (d: Date) => d.getDay() === 0 || d.getDay() === 6;
 const d = (s: string) => new Date(s + "T00:00:00");
@@ -28,6 +28,19 @@ const items = [
 
 const byId = (out: Array<{ id: any; startDate: string; endDate: string }>) =>
   Object.fromEntries(out.map((u) => [String(u.id), `${u.startDate}→${u.endDate}`]));
+
+check("a task that stretches its stage: what follows the stage moves, the stage's own tasks stay out of it", () => {
+  const cascade = computeMoveCascade({
+    movedItemId: "s1",
+    originalStart: d("2027-02-01"), originalEnd: d("2027-02-05"),
+    newStart: d("2027-02-01"), newEnd: d("2027-02-12"),
+    allItems: items, isNonWorking: weekend,
+  });
+  assert.ok("a" in byId(cascade), "the raw cascade re-places the stage's own task");
+  const out = byId(outsidePhase(cascade, "s1", items));
+  assert.ok(!("a" in out), "the dragged task must not be put back");
+  assert.equal(out.s2, "2027-02-15→2027-02-19");
+});
 
 check("stage drag a week later: following stage, its task, and a task-level follower all move", () => {
   const out = byId(computeMoveCascade({

@@ -1,6 +1,7 @@
 import { createContext, useContext } from "react";
 import type { Schedule, Contact, ScheduleItem } from "@shared/schema";
 import type { UseMutationResult } from "@tanstack/react-query";
+import type { ScheduleZoom } from "@/lib/scheduleLook";
 
 interface ScheduleFilters {
   status: string;
@@ -20,11 +21,17 @@ interface ScheduleViewContextType {
   contacts: Contact[];
   updateStatusMutation: UseMutationResult<void, Error, "offline" | "online" | "locked", unknown>;
   updateItemStatusMutation: UseMutationResult<ScheduleItem, Error, { itemId: string; status: string }, unknown>;
-  setShowItemDialog: (show: boolean) => void;
-  setEditingItem: (item: ScheduleItem | null) => void;
-  setPendingAutoLink?: (link: { successorId?: string; predecessorId?: string; insertAfterItemId?: string; lag?: number } | null) => void;
+  /** Opens the drawer on a new item, optionally filled in and tied to a neighbour once it's saved. */
+  openNewItem: (prefill?: Partial<ScheduleItem>, link?: { successorId?: string; predecessorId?: string; insertAfterItemId?: string; lag?: number } | null) => void;
   insertAfterItemRef?: React.MutableRefObject<((newItemId: string, afterItemId: string) => void) | null>;
   scrollToTodayRef?: React.MutableRefObject<(() => void) | null>;
+  /** The timeline's scale. The toolbar sets it and the Gantt draws to it. */
+  zoom: ScheduleZoom;
+  setZoom: (zoom: ScheduleZoom) => void;
+  /** Collapse or expand every phase. `key` changes on each press, so pressing twice works. */
+  collapseAll: { collapsed: boolean; key: number };
+  /** The item open in the drawer, highlighted in its row and bar. */
+  openItemId: string | null;
 }
 
 const ScheduleViewContext = createContext<ScheduleViewContextType | undefined>(undefined);

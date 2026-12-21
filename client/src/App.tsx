@@ -324,7 +324,7 @@ function Router() {
       <Route path="/proposals" component={Proposals} />
       <Route path="/proposals/new" component={ProposalDetail} />
       <Route path="/proposals/:id" component={ProposalDetail} />
-      <Route path="/schedule">{() => <ComingSoonPage section="schedule" />}</Route>
+      <Route path="/schedule">{() => <Redirect to="/business/schedule" />}</Route>
       <Route path="/selections" component={Selections} />
       <Route path="/selections/:id" component={SelectionDetail} />
       <Route path="/allowances">{() => <ComingSoonPage section="allowances" />}</Route>

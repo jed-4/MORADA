@@ -23,6 +23,9 @@ import MasterScheduleGantt from "@/components/schedule/MasterScheduleGantt";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { format, differenceInDays, addDays, startOfWeek, startOfMonth, eachWeekOfInterval, eachMonthOfInterval, eachDayOfInterval, getISOWeek, endOfWeek, addWeeks } from "date-fns";
 import { useLocation } from "wouter";
+import { auDate } from "@shared/auDate";
+import { dayRange, fadeFill, inkOn } from "@/lib/scheduleLook";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useToast } from "@/hooks/use-toast";
 import CompanyWorkload from "./CompanyWorkload";
 
@@ -262,7 +265,7 @@ function ProjectWeekRow({ project, weekDays, todayStr, companyOnly, hideParents,
     <div className="flex flex-shrink-0" style={{ minHeight: rowH }}>
       {/* Sticky left — project name with drag handle */}
       <div
-        className="w-52 flex-shrink-0 border-r border-b-2 border-border flex items-start pt-1.5 px-1 gap-1.5 cursor-pointer hover-elevate group/row"
+        className="w-32 sm:w-52 flex-shrink-0 border-r border-b-2 border-border flex items-start pt-1.5 px-1 gap-1.5 cursor-pointer hover-elevate group/row"
         style={{ position: 'sticky', left: 0, zIndex: 10, background: 'var(--background)', minHeight: rowH }}
         onClick={() => onNavigate(project.id)}
       >
@@ -308,7 +311,9 @@ function ProjectWeekRow({ project, weekDays, todayStr, companyOnly, hideParents,
         {spans.map(({ item, colStart, colEnd, clippedLeft, clippedRight, lane }) => {
           const isUnassigned = isUnassignedItem(item);
           const isCompany = !isUnassigned && isCompanyItem(item);
-          const fill = project.color || TYPE_COLORS_HEX.task;
+          // Subbies' work is the project colour faded, as a solid, so its name stays readable.
+          const base = project.color || TYPE_COLORS_HEX.task;
+          const fill = isCompany ? base : fadeFill(base, 0.62);
 
           const leftPct = (colStart / 7) * 100;
           const widthPct = ((colEnd - colStart + 1) / 7) * 100;
@@ -336,7 +341,6 @@ function ProjectWeekRow({ project, weekDays, todayStr, companyOnly, hideParents,
                         }
                       : {
                           backgroundColor: fill,
-                          opacity: isCompany ? 1 : 0.62,
                         }),
                   }}
                   data-testid={`week-item-${item.id}`}
@@ -351,9 +355,10 @@ function ProjectWeekRow({ project, weekDays, todayStr, companyOnly, hideParents,
                   )}
                   <span
                     className={cn(
-                      "text-table font-medium truncate leading-none",
-                      isUnassigned ? "text-muted-foreground px-1.5" : "text-white px-1.5"
+                      "text-table font-medium truncate leading-none px-1.5",
+                      isUnassigned && "text-muted-foreground"
                     )}
+                    style={isUnassigned ? undefined : { color: inkOn(fill) }}
                   >
                     {item.name}
                   </span>
@@ -858,7 +863,8 @@ export default function BusinessSchedule() {
     };
   };
 
-  const panelWidth = 220;
+  const isMobile = useIsMobile();
+  const panelWidth = isMobile ? 132 : 220;
 
   const ViewModeTabs = ({ active }: { active: "schedule" | "workload" | "schedules" | "week" }) => {
     const tabs: { id: "week" | "schedules" | "schedule" | "workload"; label: string }[] = [
@@ -868,7 +874,7 @@ export default function BusinessSchedule() {
       { id: "workload", label: "Workload" },
     ];
     return (
-      <div className="flex items-center gap-1 -mb-1" data-testid="business-schedule-tabs">
+      <div className="flex items-stretch gap-0.5 sm:gap-1" data-testid="business-schedule-tabs">
         {tabs.map((t) => {
           const isActive = active === t.id;
           return (
@@ -877,8 +883,8 @@ export default function BusinessSchedule() {
               type="button"
               onClick={() => !isActive && setViewMode(t.id)}
               className={cn(
-                "px-4 py-2 text-sm font-medium transition-colors relative",
-                isActive ? "text-primary" : "text-muted-foreground hover:text-foreground",
+                "px-2 sm:px-3 text-[13px] whitespace-nowrap flex-shrink-0 transition-colors relative",
+                isActive ? "text-foreground font-medium" : "text-muted-foreground hover:text-foreground",
               )}
               data-testid={`tab-${t.id}`}
             >
@@ -896,7 +902,7 @@ export default function BusinessSchedule() {
   if (viewMode === "workload") {
     return (
       <div className="flex flex-col h-full bg-background" data-testid="business-schedule-page">
-        <div className="h-10 flex items-center px-3 border-b border-border flex-shrink-0">
+        <div className="h-[34px] flex items-stretch px-2 border-b border-[hsl(var(--sheet-border))] flex-shrink-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <ViewModeTabs active="workload" />
         </div>
         <CompanyWorkload className="flex-1 min-h-0" />
@@ -907,7 +913,7 @@ export default function BusinessSchedule() {
   if (viewMode === "schedules") {
     return (
       <div className="flex flex-col h-full bg-background" data-testid="business-schedule-page">
-        <div className="h-10 flex items-center px-3 border-b border-border flex-shrink-0">
+        <div className="h-[34px] flex items-stretch px-2 border-b border-[hsl(var(--sheet-border))] flex-shrink-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <ViewModeTabs active="schedules" />
         </div>
         <MasterScheduleGantt className="flex-1 min-h-0" />
@@ -950,11 +956,11 @@ export default function BusinessSchedule() {
     return (
       <div className="flex flex-col h-full bg-background" data-testid="business-schedule-page">
         {/* Tabs row */}
-        <div className="h-10 flex items-center px-3 border-b border-border flex-shrink-0">
+        <div className="h-[34px] flex items-stretch px-2 border-b border-[hsl(var(--sheet-border))] flex-shrink-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <ViewModeTabs active="week" />
         </div>
         {/* Toolbar — date nav (hard left), filter, then other toggles */}
-        <div className="h-10 flex items-center px-3 border-b border-border flex-shrink-0 gap-2">
+        <div className="h-10 max-sm:h-auto max-sm:flex-wrap max-sm:py-1 flex items-center px-2 sm:px-3 border-b border-border flex-shrink-0 gap-2 max-sm:gap-y-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:flex-shrink-0">
           <div className="flex items-center gap-1">
             <Button variant="ghost" size="icon" onClick={() => setWeekViewDate(addDays(weekViewDate, -7))}>
               <ChevronLeft className="w-4 h-4" />
@@ -966,7 +972,7 @@ export default function BusinessSchedule() {
               Today
             </button>
             <span className="text-xs font-medium px-1 min-w-[160px] text-center">
-              {format(weekStart, 'MMM d')} – {format(weekEnd, 'MMM d, yyyy')}
+              {dayRange(weekStart, weekEnd)}
             </span>
             <Button variant="ghost" size="icon" onClick={() => setWeekViewDate(addDays(weekViewDate, 7))}>
               <ChevronRight className="w-4 h-4" />
@@ -1166,7 +1172,7 @@ export default function BusinessSchedule() {
             {/* Sticky header row */}
             <div className="flex sticky top-0 z-20 bg-background border-b border-border flex-shrink-0">
               {/* Corner spacer — matches sticky-left width */}
-              <div className="w-52 flex-shrink-0 border-r border-border bg-muted/20 h-9 shrink-0" style={{ position: 'sticky', left: 0, zIndex: 21 }} />
+              <div className="w-32 sm:w-52 flex-shrink-0 border-r border-border bg-muted h-9 shrink-0" style={{ position: 'sticky', left: 0, zIndex: 21 }} />
               {weekDays.map((day, colIdx) => {
                 const dayStr = format(day, 'yyyy-MM-dd');
                 const isToday = dayStr === todayStr;
@@ -1174,10 +1180,10 @@ export default function BusinessSchedule() {
                 return (
                   <div key={colIdx} className={cn(
                     "flex-1 min-w-[80px] border-r border-border/30 h-9 flex flex-col items-center justify-center text-data font-medium",
-                    isToday ? "bg-primary/20 text-[#7c5cbf]" : isWeekend ? "bg-muted/30 text-muted-foreground/50" : "bg-muted/10 text-muted-foreground"
+                    isToday ? "bg-primary/20 text-primary" : isWeekend ? "bg-muted/30 text-muted-foreground/50" : "bg-muted/10 text-muted-foreground"
                   )}>
                     <span className="text-label">{format(day, 'EEE')}</span>
-                    <span className={cn("text-table font-medium", isToday ? "text-[#7c5cbf]" : "")}>{format(day, 'd')}</span>
+                    <span className={cn("text-table font-medium", isToday ? "text-primary" : "")}>{format(day, 'd')}</span>
                   </div>
                 );
               })}
@@ -1258,13 +1264,13 @@ export default function BusinessSchedule() {
   return (
     <div className="flex flex-col h-full bg-background" data-testid="business-schedule-page">
       {/* Tabs row */}
-      <div className="h-10 flex items-center px-3 border-b border-border flex-shrink-0">
+      <div className="h-[34px] flex items-stretch px-2 border-b border-[hsl(var(--sheet-border))] flex-shrink-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <ViewModeTabs active="schedule" />
       </div>
       {/* Toolbar — Filter icon (hard left), zoom toggle next. Projects view
           is a continuous gantt so there's no date range; zoom acts as the
           equivalent left-hand control. Legend stays right. */}
-      <div className="h-10 flex items-center px-3 border-b border-border flex-shrink-0 gap-2">
+      <div className="h-10 max-sm:h-auto max-sm:flex-wrap max-sm:py-1 flex items-center px-2 sm:px-3 border-b border-border flex-shrink-0 gap-2 max-sm:gap-y-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:flex-shrink-0">
         <CalendarViewBar
           calendarType="schedule"
           views={scheduleViews}
@@ -1675,7 +1681,7 @@ export default function BusinessSchedule() {
                       {project.category === "online" && (
                         <div className="absolute inset-0 flex items-center px-2 overflow-hidden">
                           {nameFitsInBar && (
-                            <span className="text-data font-medium text-white truncate drop-shadow-sm">
+                            <span className="text-data font-medium truncate" style={{ color: inkOn(project.color || TYPE_COLORS_HEX.task) }}>
                               {project.name}
                             </span>
                           )}
@@ -1684,7 +1690,7 @@ export default function BusinessSchedule() {
                       {project.category !== "online" && (
                         <div className="absolute inset-0 flex items-center px-2 overflow-hidden">
                           {nameFitsInBar && (
-                            <span className="text-data font-medium text-muted-foreground truncate">
+                            <span className="text-data font-medium text-foreground truncate">
                               {project.name}
                             </span>
                           )}
@@ -1796,13 +1802,13 @@ export default function BusinessSchedule() {
 
               <div className="text-data text-muted-foreground space-y-1 mt-2">
                 {settingsProject.milestoneStartDate && (
-                  <div className="text-status-success">Build Start: {format(new Date(settingsProject.milestoneStartDate), 'MMM d, yyyy')}{settingsProject.milestoneEndDate ? ` — Build End: ${format(new Date(settingsProject.milestoneEndDate), 'MMM d, yyyy')}` : ''}</div>
+                  <div className="text-status-success">Build Start: {auDate(settingsProject.milestoneStartDate)}{settingsProject.milestoneEndDate ? ` — Build End: ${auDate(settingsProject.milestoneEndDate)}` : ''}</div>
                 )}
                 {settingsProject.projectStartDate && (
-                  <div>Project dates: {format(new Date(settingsProject.projectStartDate), 'MMM d, yyyy')} - {settingsProject.projectEndDate ? format(new Date(settingsProject.projectEndDate), 'MMM d, yyyy') : 'not set'}</div>
+                  <div>Project dates: {auDate(settingsProject.projectStartDate)} - {settingsProject.projectEndDate ? auDate(settingsProject.projectEndDate) : 'not set'}</div>
                 )}
                 {settingsProject.itemStartDate && (
-                  <div>Schedule items: {format(new Date(settingsProject.itemStartDate), 'MMM d, yyyy')} - {format(new Date(settingsProject.itemEndDate!), 'MMM d, yyyy')}</div>
+                  <div>Schedule items: {auDate(settingsProject.itemStartDate)} - {auDate(settingsProject.itemEndDate)}</div>
                 )}
                 {settingsProject.dateMode === "milestone" && !settingsProject.milestoneStartDate && (
                   <div className="text-status-warning">No Build Start marker set. Right-click a task in the schedule to set one.</div>

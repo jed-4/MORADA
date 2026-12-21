@@ -1,107 +1,94 @@
-import type { DayCalendar } from "@shared/scheduleTemplateDates";
-import { templateDayRange } from "@/components/schedule/TemplateDayInput";
-import { ScheduleItem } from "@shared/schema";
-import { MoradaScheduleRow } from "./MoradaScheduleRow";
-import { Table, TableHeader, TableRow, TableHead, TableBody } from "@/components/ui/table";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { ChevronRight, ChevronDown, Pencil, Copy, Trash2, MoreVertical } from "lucide-react";
-import { useState, Fragment, useEffect, useRef, useCallback } from "react";
+/**
+ * The schedule as a list: phases with their items under them. One box per row,
+ * and it ticks the item done; pressing the row opens it. Selecting several
+ * rows (the row menu, or ⌘-click) turns the boxes into selection boxes until
+ * the selection is cleared.
+ *
+ * Desktop rows drag to reorder, and held over a phase they go inside it.
+ */
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-
-interface StatusOption {
-  id: string;
-  value: string;
-  label: string;
-  color?: string;
-}
-
-interface VisibleColumns {
-  item: boolean;
-  assignee: boolean;
-  type: boolean;
-  dueDate: boolean;
-  status: boolean;
-  completion: boolean;
-}
+import { Link } from "wouter";
+import { CheckSquare, ChevronDown, ChevronRight, Copy, FileText, GripVertical, ListPlus, MoreHorizontal, PanelRight, Receipt, Trash2 } from "lucide-react";
+import type { ScheduleItem } from "@shared/schema";
+import type { DayCalendar } from "@shared/scheduleTemplateDates";
+import { ActivityNotesPopover } from "@/components/ActivityNotesPopover";
+import { invoiceLinkText, useScheduleInvoiceLinks } from "@/components/schedule/ScheduleInvoiceBadge";
+import { useSchedulePOs } from "@/components/schedule/ScheduleLinks";
+import { DoneBox, ScheduleStatusPill, TradeAvatar } from "@/components/schedule/scheduleBits";
+import { templateDayRange } from "@/components/schedule/TemplateDayInput";
+import { Checkbox } from "@/components/ui/checkbox";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { isItemDone, scheduleRange, scheduleStatusLook, type ScheduleStatusOption } from "@/lib/scheduleLook";
+import { cn } from "@/lib/utils";
 
 export interface MoradaScheduleListProps {
   items: ScheduleItem[];
+  projectId?: string;
   noteCounts?: Record<string, number>;
+  statuses: ScheduleStatusOption[];
+  inHouseStatus?: string | null;
+  workingDaysOf: (item: ScheduleItem) => number;
+  openItemId: string | null;
   onEditItem: (item: ScheduleItem) => void;
   onStatusChange?: (itemId: string, newStatus: string) => void;
-  onCompletionToggle?: (itemId: string, currentPercent: number) => void;
-  statusOptions?: StatusOption[];
-  maxHeight?: string;
-  visibleColumns?: VisibleColumns;
-  selectedItems?: Set<string>;
+  onCompletionToggle?: (item: ScheduleItem, done: boolean) => void;
+  selectedItems: Set<string>;
+  /** The boxes pick rows instead of ticking them done. */
+  selecting: boolean;
   onSelectionChange?: (selectedIds: Set<string>) => void;
   onNestItem?: (itemId: string, newParentId: string | null) => void;
   onReorderItem?: (itemId: string, afterItemId: string | null, newParentId: string | null) => void;
   onDuplicateItem?: (item: ScheduleItem) => void;
   onDeleteItem?: (itemId: string) => void;
   onAddSubItem?: (item: ScheduleItem) => void;
-  allCollapsed?: boolean;
+  collapseAll: { collapsed: boolean; key: number };
   locked?: boolean;
   isTemplate?: boolean;
   /** A template's working week, for "Day N" labels. */
   templateCalendar?: DayCalendar;
 }
 
+function Grip({ onMouseDown, className }: { onMouseDown: (e: React.MouseEvent) => void; className?: string }) {
+  return (
+    <span onMouseDown={onMouseDown} onClick={(e) => e.stopPropagation()} className={cn("invisible flex-shrink-0 cursor-grab active:cursor-grabbing group-hover:visible", className)} data-testid="drag-handle">
+      <GripVertical className="h-3 w-3 text-muted-foreground" />
+    </span>
+  );
+}
+
 interface FlatRow {
   id: string;
   parentId: string | null;
   isParent: boolean;
-  depth: 0 | 1 | 2;
+  depth: number;
 }
 
-export function MoradaScheduleList({ 
-  items, 
-  noteCounts = {},
-  onEditItem,
-  onStatusChange,
-  onCompletionToggle,
-  statusOptions = [],
-  maxHeight = "calc(100vh - 280px)",
-  visibleColumns = { item: true, assignee: true, type: true, dueDate: true, status: true, completion: true },
-  selectedItems = new Set(),
-  onSelectionChange,
-  onNestItem,
-  onReorderItem,
-  onDuplicateItem,
-  onDeleteItem,
-  onAddSubItem,
-  allCollapsed,
-  locked = false,
-  isTemplate = false,
-  templateCalendar,
+export function MoradaScheduleList({
+  items, projectId, noteCounts = {}, statuses, inHouseStatus, workingDaysOf, openItemId,
+  onEditItem, onStatusChange, onCompletionToggle, selectedItems, selecting, onSelectionChange,
+  onNestItem, onReorderItem, onDuplicateItem, onDeleteItem, onAddSubItem,
+  collapseAll, locked = false, isTemplate = false, templateCalendar,
 }: MoradaScheduleListProps) {
+  const isMobile = useIsMobile();
+  const invoices = useScheduleInvoiceLinks(projectId);
+  const purchaseOrders = useSchedulePOs(isTemplate ? undefined : projectId);
   const [collapsedItems, setCollapsedItems] = useState<Set<string>>(new Set());
 
+  // On each press of Expand or Collapse all, not on every change to the items:
+  // that reopened whatever had been folded away.
+  const itemsNow = useRef(items);
+  itemsNow.current = items;
   useEffect(() => {
-    if (allCollapsed) {
-      const parentIds = items.filter(item => !item.parentItemId && items.some(sub => sub.parentItemId === item.id)).map(item => item.id);
-      setCollapsedItems(new Set(parentIds));
-    } else {
-      setCollapsedItems(new Set());
-    }
-  }, [allCollapsed, items]);
-
-  const [touchStartX, setTouchStartX] = useState<number | null>(null);
-  const [touchStartY, setTouchStartY] = useState<number | null>(null);
+    if (!collapseAll.key) return;
+    setCollapsedItems(new Set(collapseAll.collapsed ? itemsNow.current.flatMap((i) => i.parentItemId ?? []) : []));
+  }, [collapseAll]);
 
   const [draggingItemId, setDraggingItemId] = useState<string | null>(null);
   const [indicatorLine, setIndicatorLine] = useState<{ top: number; left: number; width: number } | null>(null);
 
-  const tableContainerRef = useRef<HTMLDivElement>(null);
-  const rowRefsMap = useRef<Map<string, HTMLTableRowElement>>(new Map());
+  const rowRefsMap = useRef<Map<string, HTMLElement>>(new Map());
   const ghostElRef = useRef<HTMLDivElement | null>(null);
   const dragStartedRef = useRef(false);
   const startMouseYRef = useRef(0);
@@ -160,7 +147,7 @@ export function MoradaScheduleList({
     .filter(item => !item.parentItemId)
     .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
 
-  const subtasksByParent = items.reduce((acc, item) => {
+  const subtasksByParent: Record<string, ScheduleItem[]> = items.reduce((acc, item) => {
     if (item.parentItemId) {
       if (!acc[item.parentItemId]) acc[item.parentItemId] = [];
       acc[item.parentItemId].push(item);
@@ -179,20 +166,12 @@ export function MoradaScheduleList({
 
   const buildFlatRows = useCallback((): FlatRow[] => {
     const rows: FlatRow[] = [];
-    for (const parent of parentItemsList) {
-      const children = subtasksByParent[parent.id] || [];
-      const hasChildren = children.length > 0;
-      rows.push({ id: parent.id, parentId: null, isParent: hasChildren, depth: 0 });
-      if (!collapsedItems.has(parent.id)) {
-        for (const child of children) {
-          const grandchildren = subtasksByParent[child.id] || [];
-          rows.push({ id: child.id, parentId: parent.id, isParent: grandchildren.length > 0, depth: 1 });
-          for (const grandchild of grandchildren) {
-            rows.push({ id: grandchild.id, parentId: child.id, isParent: false, depth: 2 });
-          }
-        }
-      }
-    }
+    const add = (item: ScheduleItem, parentId: string | null, depth: number) => {
+      const children = subtasksByParent[item.id] || [];
+      rows.push({ id: item.id, parentId, isParent: children.length > 0, depth });
+      if (!collapsedItems.has(item.id)) for (const child of children) add(child, item.id, depth + 1);
+    };
+    for (const parent of parentItemsList) add(parent, null, 0);
     return rows;
   }, [parentItemsList, subtasksByParent, collapsedItems]);
 
@@ -339,7 +318,7 @@ export function MoradaScheduleList({
     return null;
   }, [items, buildFlatRows, parentItemsList]);
 
-  const createGhostElement = useCallback((rowEl: HTMLTableRowElement) => {
+  const createGhostElement = useCallback((rowEl: HTMLElement) => {
     const rect = rowEl.getBoundingClientRect();
     const ghost = document.createElement('div');
     ghost.style.position = 'fixed';
@@ -351,21 +330,13 @@ export function MoradaScheduleList({
     ghost.style.boxShadow = '0 10px 25px -5px rgba(0,0,0,0.15), 0 8px 10px -6px rgba(0,0,0,0.1)';
     ghost.style.borderRadius = '4px';
     ghost.style.overflow = 'hidden';
-    ghost.style.background = 'var(--card)';
+    ghost.style.background = 'hsl(var(--card))';
     ghost.style.border = '1px solid hsl(var(--primary))';
     ghost.style.transition = 'none';
 
-    const table = document.createElement('table');
-    table.style.width = '100%';
-    table.style.height = '100%';
-    table.style.borderCollapse = 'collapse';
-    table.style.tableLayout = 'fixed';
-    
     const clonedRow = rowEl.cloneNode(true) as HTMLElement;
     clonedRow.style.opacity = '1';
-    clonedRow.style.background = 'var(--card)';
-    table.appendChild(clonedRow);
-    ghost.appendChild(table);
+    ghost.appendChild(clonedRow);
 
     document.body.appendChild(ghost);
     return ghost;
@@ -550,57 +521,13 @@ export function MoradaScheduleList({
     });
   };
 
-  const handleRowClick = (e: React.MouseEvent, itemId: string) => {
-    if (dragStartedRef.current) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-    
-  };
-
-  const handleTouchStart = (e: React.TouchEvent, item: ScheduleItem) => {
-    const touch = e.touches[0];
-    setTouchStartX(touch.clientX);
-    setTouchStartY(touch.clientY);
-  };
-
-  const handleTouchMove = (e: React.TouchEvent) => {
-    if (touchStartX === null || touchStartY === null) return;
-    
-    const touch = e.touches[0];
-    const deltaX = touch.clientX - touchStartX;
-    const deltaY = touch.clientY - touchStartY;
-    
-    if (Math.abs(deltaX) > Math.abs(deltaY) && Math.abs(deltaX) > 50) {
-      e.preventDefault();
-    }
-  };
-
-  const handleTouchEnd = (e: React.TouchEvent, item: ScheduleItem) => {
-    if (touchStartX === null || touchStartY === null) return;
-    
-    const touch = e.changedTouches[0];
-    const deltaX = touch.clientX - touchStartX;
-    const deltaY = touch.clientY - touchStartY;
-    
-    if (Math.abs(deltaX) > Math.abs(deltaY) && deltaX < -100) {
-      onEditItem(item);
-    }
-    
-    setTouchStartX(null);
-    setTouchStartY(null);
-  };
-
   if (items.length === 0) {
     return (
-      <div className="flex items-center justify-center h-64 text-muted-foreground">
+      <div className="flex items-center justify-center h-64 text-sm text-muted-foreground">
         <p>No schedule items found</p>
       </div>
     );
   }
-
-  const isAllSelected = items.length > 0 && selectedItems.size === items.length;
-  const isSomeSelected = selectedItems.size > 0 && selectedItems.size < items.length;
 
   const willUnparent = (() => {
     if (!draggingItemId || !dropTargetIdRef.current || nestHighlightId) return false;
@@ -610,306 +537,253 @@ export function MoradaScheduleList({
     return params?.newParentId === null;
   })();
 
+  const rangeOf = (a: ScheduleItem["startDate"] | null, b: ScheduleItem["endDate"] | null) =>
+    isTemplate && templateCalendar && a && b ? templateDayRange(a, b, templateCalendar) : scheduleRange(a, b);
+  const draggable = !locked && !selecting && !isMobile && !!(onReorderItem || onNestItem);
+  const byId = new Map(items.map((i) => [i.id, i]));
+
+  const boxFor = (item: ScheduleItem, isPhase: boolean) => {
+    if (selecting) {
+      return (
+        <Checkbox
+          checked={selectedItems.has(item.id)}
+          onCheckedChange={() => toggleSelection(item.id)}
+          onClick={(e) => e.stopPropagation()}
+          aria-label={`Select ${item.name}`}
+          className="h-[15px] w-[15px]"
+          data-testid={`checkbox-${item.id}`}
+        />
+      );
+    }
+    if (isPhase) return null;
+    const done = isItemDone(item, statuses);
+    return (
+      <DoneBox
+        done={done}
+        onToggle={onCompletionToggle ? () => onCompletionToggle(item, !done) : undefined}
+        disabled={!onCompletionToggle}
+        label={done ? `${item.name}, done` : `Mark ${item.name} done`}
+        testId={`completion-toggle-${item.id}`}
+      />
+    );
+  };
+
+  const statusFor = (item: ScheduleItem) => {
+    const pill = <ScheduleStatusPill status={item.status} options={statuses} inHouseStatus={inHouseStatus} />;
+    if (!onStatusChange || locked || !statuses.length) return pill;
+    return (
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
+          <button type="button" className="inline-flex min-h-[22px] min-w-[28px] max-w-full items-center justify-center rounded" data-testid={`status-dropdown-${item.id}`}>{pill}</button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="center" className="min-w-[140px]" onClick={(e) => e.stopPropagation()}>
+          {statuses.map((o) => (
+            <DropdownMenuItem key={o.key} onClick={() => o.key !== item.status && onStatusChange(item.id, o.key)} className="text-xs" data-testid={`status-option-${o.key}`}>
+              <ScheduleStatusPill status={o.key} options={statuses} inHouseStatus={inHouseStatus} />
+              {!scheduleStatusLook(o.key, statuses, inHouseStatus).label && <span className="ml-2">{o.name}</span>}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  };
+
+  const linksFor = (item: ScheduleItem) => {
+    if (isTemplate) return null;
+    const claims = invoices.byItem.get(item.id) ?? [];
+    const orders = purchaseOrders.byItem.get(item.id) ?? [];
+    if (!claims.length && !orders.length) return null;
+    const chip = "inline-flex h-[18px] max-w-full items-center gap-1 rounded border px-1.5 text-[10.5px] hover:underline";
+    return (
+      <span className="flex min-w-0 flex-wrap gap-1">
+        {claims.map((l) => (
+          <Link key={l.invoiceId} href={`/projects/${invoices.projectId}/client-invoices/${l.invoiceId}`} onClick={(e) => e.stopPropagation()} className={cn(chip, "border-[#E2D9EB] bg-[#F5F2F8] text-[#5E4479] dark:border-primary/40 dark:bg-primary/20 dark:text-[#D5CAE0]")} data-testid={`badge-schedule-invoice-${l.invoiceId}`}>
+            <Receipt className="h-2.5 w-2.5 flex-shrink-0" /><span className="truncate">{invoiceLinkText(l)}</span>
+          </Link>
+        ))}
+        {orders.map((po) => (
+          <Link key={po.id} href={`/projects/${invoices.projectId}/purchase-orders/${po.id}`} onClick={(e) => e.stopPropagation()} className={cn(chip, "border-[#E5E2DC] bg-[#FAF8F5] text-[#2C2825] dark:border-border dark:bg-muted/30 dark:text-foreground")} data-testid={`badge-schedule-po-${po.id}`}>
+            <FileText className="h-2.5 w-2.5 flex-shrink-0" /><span className="truncate">{po.poNumber}</span>
+          </Link>
+        ))}
+      </span>
+    );
+  };
+
+  const durationOf = (item: ScheduleItem) => {
+    const n = workingDaysOf(item);
+    if ((item.type === "milestone" || item.type === "invoice") && n <= 1) return "Milestone";
+    return n > 0 ? `${n}d` : "";
+  };
+
+  const menuFor = (item: ScheduleItem, depth: number) => (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
+        <button type="button" aria-label={`More for ${item.name}`} className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground opacity-0 hover:bg-[hsl(var(--mdt-group))] focus-visible:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100" data-testid={`button-actions-${item.id}`}>
+          <MoreHorizontal className="h-3.5 w-3.5" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
+        <DropdownMenuItem onClick={() => onEditItem(item)}><PanelRight className="mr-2 h-3.5 w-3.5" />Open</DropdownMenuItem>
+        {onSelectionChange && <DropdownMenuItem onClick={() => toggleSelection(item.id)} data-testid={`menu-select-${item.id}`}><CheckSquare className="mr-2 h-3.5 w-3.5" />Select</DropdownMenuItem>}
+        {onAddSubItem && depth < 2 && <DropdownMenuItem onClick={() => onAddSubItem(item)} disabled={locked}><ListPlus className="mr-2 h-3.5 w-3.5" />Add item inside</DropdownMenuItem>}
+        {onDuplicateItem && <DropdownMenuItem onClick={() => onDuplicateItem(item)} disabled={locked}><Copy className="mr-2 h-3.5 w-3.5" />Duplicate</DropdownMenuItem>}
+        {onDeleteItem && <DropdownMenuItem onClick={() => onDeleteItem(item.id)} disabled={locked} className="text-destructive"><Trash2 className="mr-2 h-3.5 w-3.5" />Delete</DropdownMenuItem>}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
+  const rowProps = (item: ScheduleItem) => ({
+    ref: (el: HTMLDivElement | null) => { if (el) rowRefsMap.current.set(item.id, el); else rowRefsMap.current.delete(item.id); },
+    onClick: (e: React.MouseEvent) => {
+      if (selecting || e.metaKey || e.ctrlKey) toggleSelection(item.id);
+      else onEditItem(item);
+    },
+    style: nestHighlightId === item.id
+      ? { outline: "2px solid hsl(var(--primary))", outlineOffset: "-2px" }
+      : nestBlockedId === item.id ? { outline: "2px solid hsl(var(--destructive))", outlineOffset: "-2px" } : undefined,
+    "data-testid": `schedule-row-${item.id}`,
+    "aria-selected": openItemId === item.id || undefined,
+  });
+  const picked = (item: ScheduleItem) => cn(
+    (openItemId === item.id || selectedItems.has(item.id)) && "bg-primary/10 shadow-[inset_3px_0_0_hsl(var(--primary))]",
+    draggingItemId === item.id && "opacity-30",
+  );
+
+  const phaseOf = (item: ScheduleItem) => {
+    const kids = subtasksByParent[item.id] ?? [];
+    const starts = kids.map((k) => k.startDate).filter(Boolean).map((d) => new Date(d).getTime());
+    const ends = kids.map((k) => k.endDate).filter(Boolean).map((d) => new Date(d).getTime());
+    return {
+      count: kids.length,
+      range: starts.length && ends.length ? rangeOf(new Date(Math.min(...starts)), new Date(Math.max(...ends))) : "",
+      progress: kids.length ? Math.round(kids.reduce((n, k) => n + (isItemDone(k, statuses) ? 100 : k.progressPercent || 0), 0) / kids.length) : 0,
+    };
+  };
+
+  const chevron = (item: ScheduleItem) => (
+    <button
+      type="button"
+      onClick={(e) => { e.stopPropagation(); toggleCollapse(item.id); }}
+      aria-label={collapsedItems.has(item.id) ? `Expand ${item.name}` : `Collapse ${item.name}`}
+      aria-expanded={!collapsedItems.has(item.id)}
+      className="flex h-5 w-5 flex-shrink-0 items-center justify-center text-muted-foreground hover:text-foreground"
+      data-testid={`button-toggle-collapse-${item.id}`}
+    >
+      {collapsedItems.has(item.id) ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+    </button>
+  );
+
+  const columns = "grid grid-cols-[34px_minmax(220px,1fr)_120px_185px_80px_185px_210px_56px] items-center";
+  const head = "text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground";
+  const hairline = "border-b border-[hsl(var(--sheet-border))]";
+
+  const renderRow = ({ id, isParent, depth }: FlatRow) => {
+    const item = byId.get(id);
+    if (!item) return null;
+
+    if (isParent && depth === 0) {
+      const phase = phaseOf(item);
+      return (
+        <div key={id} {...rowProps(item)} className={cn("group flex h-[34px] cursor-pointer items-center gap-2 bg-[#FAF8F5] pl-2.5 pr-3.5 text-xs dark:bg-muted/30", hairline, picked(item))}>
+          {selecting && boxFor(item, true)}
+          {draggable && <Grip onMouseDown={(e) => handleMouseDown(e, id)} />}
+          {chevron(item)}
+          <span className="truncate font-medium uppercase tracking-[0.04em] text-[#4A4440] dark:text-foreground" data-testid="schedule-item-title">{item.name}</span>
+          {!isMobile && <span className="flex-shrink-0 text-[11.5px] text-muted-foreground">{phase.count} item{phase.count === 1 ? "" : "s"}</span>}
+          <div className="flex-1" />
+          <span className="flex-shrink-0 text-[11.5px] text-foreground/80">{phase.range}</span>
+          {isMobile ? <span className="flex-shrink-0 text-[11.5px] text-muted-foreground">· {phase.progress}%</span> : (
+            <>
+              <span className="h-1 w-[76px] flex-shrink-0 overflow-hidden rounded-full bg-[#E5E2DC] dark:bg-muted"><span className="block h-full rounded-full" style={{ width: `${phase.progress}%`, backgroundColor: phase.progress === 100 ? "#3B8160" : "#87749A" }} /></span>
+              <span className="w-9 flex-shrink-0 text-right text-[11.5px] tabular-nums text-muted-foreground">{phase.progress}%</span>
+              {menuFor(item, depth)}
+            </>
+          )}
+        </div>
+      );
+    }
+
+    const done = isItemDone(item, statuses);
+    const name = (
+      <span className={cn("truncate font-medium", done && "font-normal text-muted-foreground line-through")} data-testid="schedule-item-title">{item.name}</span>
+    );
+    const part = item.progressPercent > 0 && item.progressPercent < 100 && !done ? <span className="flex-shrink-0 text-[11px] text-muted-foreground">{item.progressPercent}%</span> : null;
+    const dates = rangeOf(item.startDate, item.endDate) || "No dates";
+
+    if (isMobile) {
+      return (
+        <div key={id} {...rowProps(item)} className={cn("flex cursor-pointer gap-2.5 px-3 py-2.5 active:bg-[hsl(var(--mdt-hover))]", hairline, picked(item))}>
+          <span className="pt-0.5">{boxFor(item, isParent)}</span>
+          <div className="min-w-0 flex-1" style={{ paddingLeft: Math.max(0, depth - 1) * 14 }}>
+            <div className="flex items-center gap-1.5 text-[13px]">
+              {isParent && chevron(item)}{name}{part}<div className="flex-1" />
+              <ScheduleStatusPill status={item.status} options={statuses} inHouseStatus={inHouseStatus} className="flex-shrink-0" />
+            </div>
+            <div className="mt-1.5 flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
+              <span className="flex-shrink-0">{dates} · {durationOf(item)}</span>
+              <div className="flex-1" />
+              {item.assignedToName && <><TradeAvatar name={item.assignedToName} size={18} /><span className="truncate">{item.assignedToName}</span></>}
+            </div>
+            <div className="mt-1.5 empty:hidden">{linksFor(item)}</div>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div key={id} {...rowProps(item)} className={cn("group h-[42px] cursor-pointer pl-3.5 pr-3 text-[12.5px] hover:bg-[hsl(var(--mdt-hover))]", columns, hairline, picked(item))}>
+        <div className="relative flex items-center">
+          {draggable && depth < 2 && <Grip className="absolute -left-3" onMouseDown={(e) => handleMouseDown(e, id)} />}
+          {boxFor(item, false)}
+        </div>
+        <div className="flex min-w-0 items-center gap-1.5 pr-3" style={{ paddingLeft: Math.max(0, depth - 1) * 18 }}>
+          {isParent && chevron(item)}
+          {name}{part}
+        </div>
+        <div className="flex justify-center px-1">{statusFor(item)}</div>
+        <div className="truncate pl-3 text-xs text-muted-foreground" data-testid="schedule-item-date-range">{dates}</div>
+        <div className="text-xs text-muted-foreground">{durationOf(item)}</div>
+        <div className="flex min-w-0 items-center gap-2 pr-2 text-xs" data-testid="schedule-item-assignee">
+          {item.assignedToName ? <><TradeAvatar name={item.assignedToName} /><span className="truncate">{item.assignedToName}</span></> : <span className="text-muted-foreground/70">—</span>}
+        </div>
+        <div className="min-w-0 pr-2">{linksFor(item) ?? <span className="text-xs text-muted-foreground/70">—</span>}</div>
+        <div className="flex items-center justify-end" onClick={(e) => e.stopPropagation()}>
+          <span className={cn(!noteCounts[id] && "opacity-0 focus-within:opacity-100 group-hover:opacity-100")}><ActivityNotesPopover scheduleItemId={id} noteCount={noteCounts[id] || 0} /></span>
+          {menuFor(item, depth)}
+        </div>
+      </div>
+    );
+  };
+
   return (
-    <div className="border rounded-lg bg-card overflow-hidden relative" style={{ height: maxHeight }} ref={tableContainerRef}>
-      <ScrollArea className="w-full h-full">
-        <Table>
-          <TableHeader className="sticky top-0 bg-background z-10">
-            <TableRow className="hover:bg-transparent border-b h-8">
-              {onSelectionChange && (
-                <TableHead className="w-8 h-8 py-0 pl-2">
+    <div className="relative flex h-full min-h-0 flex-col" data-testid="schedule-list">
+      <div className="min-h-0 flex-1 overflow-auto [scrollbar-width:thin]">
+        <div className="md:min-w-[1090px]">
+          {!isMobile && (
+            <div className={cn("sticky top-0 z-10 h-[30px] bg-[#FAF8F5] pl-3.5 pr-3 dark:bg-card", columns, hairline)}>
+              <div>
+                {selecting && (
                   <Checkbox
-                    checked={isAllSelected}
-                    ref={(el) => {
-                      if (el) (el as any).indeterminate = isSomeSelected;
-                    }}
+                    checked={selectedItems.size === items.length ? true : selectedItems.size > 0 ? "indeterminate" : false}
                     onCheckedChange={toggleSelectAll}
-                    className="h-3.5 w-3.5"
+                    aria-label="Select all"
+                    className="h-[15px] w-[15px]"
                     data-testid="checkbox-select-all"
                   />
-                </TableHead>
-              )}
-              {visibleColumns.item && <TableHead className="font-semibold h-8 py-0 text-xs pl-0">Item</TableHead>}
-              {visibleColumns.assignee && <TableHead className="font-semibold w-32 h-8 py-0 text-xs">Assignee</TableHead>}
-              {visibleColumns.type && <TableHead className="font-semibold w-24 h-8 py-0 text-xs">Type</TableHead>}
-              {visibleColumns.dueDate && <TableHead className="font-semibold w-36 h-8 py-0 text-xs">{isTemplate ? 'Start Day' : 'Due Date & Duration'}</TableHead>}
-              {visibleColumns.status && <TableHead className="font-semibold w-32 h-8 py-0 text-xs">Status</TableHead>}
-              <TableHead className="w-8 h-8 py-0 text-xs"></TableHead>
-              {visibleColumns.completion && <TableHead className="font-semibold w-28 h-8 py-0 text-xs text-center">Completion %</TableHead>}
-              <TableHead className="w-12 h-8 py-0"></TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {parentItemsList.map((item) => {
-              const subtasks = subtasksByParent[item.id] || [];
-              const isCollapsed = collapsedItems.has(item.id);
-              const hasSubtasks = subtasks.length > 0;
-
-              // Compute date range and progress roll-up for section headers
-              const childDates = subtasks.flatMap(s => {
-                const res: Date[] = [];
-                if (s.startDate) res.push(new Date(s.startDate as string));
-                if (s.endDate) res.push(new Date(s.endDate as string));
-                return res;
-              });
-              const childMinDate = childDates.length > 0 ? new Date(Math.min(...childDates.map(d => d.getTime()))) : null;
-              const childMaxDate = childDates.length > 0 ? new Date(Math.max(...childDates.map(d => d.getTime()))) : null;
-              const childProgress = hasSubtasks
-                ? Math.round(subtasks.reduce((sum, s) => sum + (s.progressPercent || 0), 0) / subtasks.length)
-                : (item.progressPercent || 0);
-
-              return (
-                <Fragment key={item.id}>
-                  <TableRow 
-                    ref={(el) => { if (el) rowRefsMap.current.set(item.id, el); }}
-                    className={`group border-b cursor-pointer relative overflow-visible transition-colors ${
-                      hasSubtasks ? 'h-9 bg-muted/40 hover:bg-muted/60' : 'h-8 hover-elevate'
-                    } ${selectedItems.has(item.id) ? 'bg-accent/30' : ''
-                    } ${draggingItemId === item.id ? 'opacity-30' : ''}`}
-                    style={nestHighlightId === item.id ? {
-                      outline: '2px solid hsl(var(--primary))',
-                      outlineOffset: '-2px',
-                      backgroundColor: 'rgba(168, 144, 212, 0.12)',
-                      borderRadius: '4px',
-                    } : nestBlockedId === item.id ? {
-                      outline: '2px solid hsl(var(--destructive))',
-                      outlineOffset: '-2px',
-                      backgroundColor: 'rgba(239, 68, 68, 0.08)',
-                      borderRadius: '4px',
-                    } : undefined}
-                    data-testid={`schedule-row-${item.id}`}
-                    draggable={false}
-                    onDragStart={(e) => e.preventDefault()}
-                    onClick={(e) => handleRowClick(e, item.id)}
-                    onTouchStart={(e) => handleTouchStart(e, item)}
-                    onTouchMove={handleTouchMove}
-                    onTouchEnd={(e) => handleTouchEnd(e, item)}
-                  >
-                    {onSelectionChange && (
-                      <td className="w-8 h-8 py-0 pl-2">
-                        <Checkbox
-                          checked={selectedItems.has(item.id)}
-                          onCheckedChange={() => toggleSelection(item.id)}
-                          onClick={(e) => e.stopPropagation()}
-                          className="h-3.5 w-3.5"
-                          data-testid={`checkbox-${item.id}`}
-                        />
-                      </td>
-                    )}
-                    {hasSubtasks ? (
-                      // Section header rendering for depth-0 with children
-                      <>
-                        {visibleColumns.item && (
-                          <td className="py-0 pl-0" colSpan={1}>
-                            <div className="flex items-center gap-1.5 px-1">
-                              <button
-                                onClick={(e) => { e.stopPropagation(); toggleCollapse(item.id); }}
-                                className="p-0.5 rounded flex-shrink-0 w-4 h-4 flex items-center justify-center text-muted-foreground hover:text-foreground"
-                                data-testid="button-toggle-collapse"
-                              >
-                                {isCollapsed
-                                  ? <ChevronRight className="w-3 h-3" />
-                                  : <ChevronDown className="w-3 h-3" />}
-                              </button>
-                              <span className="font-semibold text-xs truncate" data-testid="schedule-item-title">{item.name}</span>
-                              <span className="text-[10px] text-muted-foreground shrink-0 ml-1">{subtasks.length} item{subtasks.length !== 1 ? 's' : ''}</span>
-                              {childMinDate && childMaxDate && (
-                                <span className="text-[10px] text-muted-foreground shrink-0">
-                                  · {isTemplate && templateCalendar
-                                    ? templateDayRange(childMinDate, childMaxDate, templateCalendar)
-                                    : <>{childMinDate.toLocaleDateString('en-AU', { day: 'numeric', month: 'short' })}–{childMaxDate.toLocaleDateString('en-AU', { day: 'numeric', month: 'short' })}</>}
-                                </span>
-                              )}
-                            </div>
-                          </td>
-                        )}
-                        {visibleColumns.assignee && <td className="w-32 py-0" />}
-                        {visibleColumns.type && <td className="w-24 py-0" />}
-                        {visibleColumns.dueDate && <td className="w-36 py-0" />}
-                        {visibleColumns.status && <td className="w-32 py-0" />}
-                        <td className="w-8 py-0" />
-                        {visibleColumns.completion && (
-                          <td className="w-28 py-0">
-                            <div className="flex items-center justify-center gap-1.5 px-2">
-                              <div className="flex-1 h-1.5 rounded-full bg-muted overflow-hidden">
-                                <div
-                                  className="h-full rounded-full bg-primary transition-all"
-                                  style={{ width: `${childProgress}%` }}
-                                />
-                              </div>
-                              <span className="text-[10px] text-muted-foreground shrink-0">{childProgress}%</span>
-                            </div>
-                          </td>
-                        )}
-                        <td className="w-12 py-0">
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="h-6 w-6 opacity-0 group-hover:opacity-100 transition-opacity"
-                                data-testid={`button-actions-${item.id}`}
-                              >
-                                <MoreVertical className="h-3 w-3" />
-                              </Button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end">
-                              <DropdownMenuItem onClick={() => onEditItem(item)}>
-                                <Pencil className="h-3.5 w-3.5 mr-2" />
-                                Edit
-                              </DropdownMenuItem>
-                              {onDuplicateItem && (
-                                <DropdownMenuItem onClick={() => onDuplicateItem(item)}>
-                                  <Copy className="h-3.5 w-3.5 mr-2" />
-                                  Duplicate
-                                </DropdownMenuItem>
-                              )}
-                              {onDeleteItem && (
-                                <DropdownMenuItem onClick={() => onDeleteItem(item.id)} className="text-destructive">
-                                  <Trash2 className="h-3.5 w-3.5 mr-2" />
-                                  Delete
-                                </DropdownMenuItem>
-                              )}
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </td>
-                      </>
-                    ) : (
-                      <MoradaScheduleRow
-                        item={item}
-                        noteCount={noteCounts[item.id] || 0}
-                        onEdit={() => onEditItem(item)}
-                        onStatusChange={onStatusChange ? (status) => onStatusChange(item.id, status) : undefined}
-                        onDuplicate={onDuplicateItem ? () => onDuplicateItem(item) : undefined}
-                        onDelete={onDeleteItem ? () => onDeleteItem(item.id) : undefined}
-                        onCompletionToggle={onCompletionToggle ? () => onCompletionToggle(item.id, item.progressPercent || 0) : undefined}
-                        statusOptions={statusOptions}
-                        visibleColumns={visibleColumns}
-                        isDraggable={!!(onReorderItem || onNestItem)}
-                        onDragHandleMouseDown={(e) => handleMouseDown(e, item.id)}
-                        isParent={false}
-                        isCollapsed={false}
-                        locked={locked}
-                        isTemplate={isTemplate}
-                        templateCalendar={templateCalendar}
-                      />
-                    )}
-                    
-                  </TableRow>
-
-                  {!isCollapsed && subtasks.map((subtask) => {
-                    const grandchildren = subtasksByParent[subtask.id] || [];
-                    return (
-                      <Fragment key={subtask.id}>
-                        <TableRow 
-                          ref={(el) => { if (el) rowRefsMap.current.set(subtask.id, el); }}
-                          className={`group h-8 border-b cursor-pointer relative overflow-visible transition-colors hover-elevate bg-muted/30 ${
-                            selectedItems.has(subtask.id) ? 'bg-accent/30' : ''
-                          } ${draggingItemId === subtask.id ? 'opacity-30' : ''}`}
-                          data-testid={`schedule-subtask-row-${subtask.id}`}
-                          draggable={false}
-                          onDragStart={(e) => e.preventDefault()}
-                          onClick={(e) => handleRowClick(e, subtask.id)}
-                          onTouchStart={(e) => handleTouchStart(e, subtask)}
-                          onTouchMove={handleTouchMove}
-                          onTouchEnd={(e) => handleTouchEnd(e, subtask)}
-                        >
-                          {onSelectionChange && (
-                            <td className="w-8 h-8 py-0 pl-2">
-                              <Checkbox
-                                checked={selectedItems.has(subtask.id)}
-                                onCheckedChange={() => toggleSelection(subtask.id)}
-                                onClick={(e) => e.stopPropagation()}
-                                className="h-3.5 w-3.5"
-                                data-testid={`checkbox-${subtask.id}`}
-                              />
-                            </td>
-                          )}
-                          <MoradaScheduleRow
-                            item={subtask}
-                            noteCount={noteCounts[subtask.id] || 0}
-                            onEdit={() => onEditItem(subtask)}
-                            onStatusChange={onStatusChange ? (status) => onStatusChange(subtask.id, status) : undefined}
-                            onDuplicate={onDuplicateItem ? () => onDuplicateItem(subtask) : undefined}
-                            onDelete={onDeleteItem ? () => onDeleteItem(subtask.id) : undefined}
-                            onCompletionToggle={onCompletionToggle ? () => onCompletionToggle(subtask.id, subtask.progressPercent || 0) : undefined}
-                            statusOptions={statusOptions}
-                            visibleColumns={visibleColumns}
-                            isDraggable={!!(onReorderItem || onNestItem)}
-                            onDragHandleMouseDown={(e) => handleMouseDown(e, subtask.id)}
-                            isSubtask={true}
-                            indentLevel={1}
-                            onAddSubItem={onAddSubItem ? () => onAddSubItem(subtask) : undefined}
-                            locked={locked}
-                            isTemplate={isTemplate}
-                            templateCalendar={templateCalendar}
-                          />
-                          
-                        </TableRow>
-
-                        {grandchildren.map((grandchild) => (
-                          <TableRow
-                            key={grandchild.id}
-                            ref={(el) => { if (el) rowRefsMap.current.set(grandchild.id, el); }}
-                            className={`group h-8 border-b cursor-pointer relative overflow-visible transition-colors hover-elevate bg-muted/50 ${
-                              selectedItems.has(grandchild.id) ? 'bg-accent/30' : ''
-                            } ${draggingItemId === grandchild.id ? 'opacity-30' : ''}`}
-                            data-testid={`schedule-subsubtask-row-${grandchild.id}`}
-                            draggable={false}
-                            onDragStart={(e) => e.preventDefault()}
-                            onClick={(e) => handleRowClick(e, grandchild.id)}
-                            onTouchStart={(e) => handleTouchStart(e, grandchild)}
-                            onTouchMove={handleTouchMove}
-                            onTouchEnd={(e) => handleTouchEnd(e, grandchild)}
-                          >
-                            {onSelectionChange && (
-                              <td className="w-8 h-8 py-0 pl-2">
-                                <Checkbox
-                                  checked={selectedItems.has(grandchild.id)}
-                                  onCheckedChange={() => toggleSelection(grandchild.id)}
-                                  onClick={(e) => e.stopPropagation()}
-                                  className="h-3.5 w-3.5"
-                                  data-testid={`checkbox-${grandchild.id}`}
-                                />
-                              </td>
-                            )}
-                            <MoradaScheduleRow
-                              item={grandchild}
-                              noteCount={noteCounts[grandchild.id] || 0}
-                              onEdit={() => onEditItem(grandchild)}
-                              onStatusChange={onStatusChange ? (status) => onStatusChange(grandchild.id, status) : undefined}
-                              onDuplicate={onDuplicateItem ? () => onDuplicateItem(grandchild) : undefined}
-                              onDelete={onDeleteItem ? () => onDeleteItem(grandchild.id) : undefined}
-                              onCompletionToggle={onCompletionToggle ? () => onCompletionToggle(grandchild.id, grandchild.progressPercent || 0) : undefined}
-                              statusOptions={statusOptions}
-                              visibleColumns={visibleColumns}
-                              isDraggable={false}
-                              isSubtask={true}
-                              indentLevel={2}
-                              locked={locked}
-                              isTemplate={isTemplate}
-                              templateCalendar={templateCalendar}
-                            />
-                          </TableRow>
-                        ))}
-                      </Fragment>
-                    );
-                  })}
-
-                </Fragment>
-              );
-            })}
-          </TableBody>
-        </Table>
-      </ScrollArea>
-      
-      <div className="px-2 h-8 border-t bg-background text-data text-muted-foreground flex items-center justify-between">
-        <span>
-          {selectedItems.size > 0 
-            ? `${selectedItems.size} of ${items.length} selected`
-            : `${items.length} ${items.length === 1 ? 'item' : 'items'}`
-          }
-        </span>
+                )}
+              </div>
+              <div className={head}>Task / Phase</div>
+              <div className={cn(head, "text-center")}>Status</div>
+              <div className={cn(head, "pl-3")}>{isTemplate ? "Days" : "Dates"}</div>
+              <div className={head}>Duration</div>
+              <div className={head}>Trade / Assignee</div>
+              <div className={head}>{isTemplate ? "" : "Linked"}</div>
+              <div />
+            </div>
+          )}
+          {buildFlatRows().map(renderRow)}
+        </div>
       </div>
 
       {draggingItemId && (nestHighlightId || nestBlockedId) && createPortal(

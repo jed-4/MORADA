@@ -14,6 +14,8 @@ interface ContactSelectProps {
   allowUsers?: boolean;
   contactType?: "client" | "subcontractor" | "supplier" | "consultant" | "other";
   className?: string;
+  /** Classes for the button itself; className goes to the list it opens. */
+  triggerClassName?: string;
   "data-testid"?: string;
 }
 
@@ -28,6 +30,7 @@ export function ContactSelect({
   allowUsers = false,
   contactType,
   className,
+  triggerClassName,
   "data-testid": testId,
 }: ContactSelectProps) {
   const { data: allContacts = [], isLoading: contactsLoading } = useQuery<Contact[]>({
@@ -126,6 +129,7 @@ export function ContactSelect({
       disabled={disabled || isLoading}
       allowClear={allowClear}
       className={className}
+      triggerClassName={triggerClassName}
       data-testid={testId}
     />
   );
