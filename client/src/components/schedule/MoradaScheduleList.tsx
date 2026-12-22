@@ -4,27 +4,30 @@
  * rows (the row menu, or ⌘-click) turns the boxes into selection boxes until
  * the selection is cleared.
  *
- * Desktop rows drag to reorder, and held over a phase they go inside it.
+ * Desktop rows drag by the grip: between rows to reorder, onto one to go inside it.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "wouter";
-import { CheckSquare, ChevronDown, ChevronRight, Copy, FileText, GripVertical, ListPlus, MoreHorizontal, PanelRight, Receipt, Trash2 } from "lucide-react";
+import { CheckSquare, ChevronDown, ChevronRight, Copy, FileText, ListPlus, MoreHorizontal, PanelRight, Receipt, Trash2 } from "lucide-react";
 import type { ScheduleItem } from "@shared/schema";
+import { buildNormalizedOrder, bySortOrder, resolveDisplayParents, type RowPlace } from "@shared/scheduleNesting";
 import type { DayCalendar } from "@shared/scheduleTemplateDates";
 import { ActivityNotesPopover } from "@/components/ActivityNotesPopover";
 import { invoiceLinkText, useScheduleInvoiceLinks } from "@/components/schedule/ScheduleInvoiceBadge";
 import { useSchedulePOs } from "@/components/schedule/ScheduleLinks";
-import { DoneBox, ScheduleStatusPill, TradeAvatar } from "@/components/schedule/scheduleBits";
+import { DoneBox, ProgressRing, RowGrip, ScheduleStatusPill, StatusPicker, TradeAvatar } from "@/components/schedule/scheduleBits";
 import { templateDayRange } from "@/components/schedule/TemplateDayInput";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { isItemDone, scheduleRange, scheduleStatusLook, type ScheduleStatusOption } from "@/lib/scheduleLook";
+import { useRowDrag } from "@/hooks/use-row-drag";
+import { isItemDone, scheduleRange, type ScheduleStatusOption } from "@/lib/scheduleLook";
 import { cn } from "@/lib/utils";
 
 export interface MoradaScheduleListProps {
   items: ScheduleItem[];
+  /** The whole schedule, whatever is filtered out of `items`: a move is worked out against all of it. */
+  allItems: ScheduleItem[];
   projectId?: string;
   noteCounts?: Record<string, number>;
   statuses: ScheduleStatusOption[];
@@ -32,44 +35,39 @@ export interface MoradaScheduleListProps {
   workingDaysOf: (item: ScheduleItem) => number;
   openItemId: string | null;
   onEditItem: (item: ScheduleItem) => void;
-  onStatusChange?: (itemId: string, newStatus: string) => void;
+  onStatusChange?: (item: ScheduleItem, status: string) => void;
   onCompletionToggle?: (item: ScheduleItem, done: boolean) => void;
   selectedItems: Set<string>;
   /** The boxes pick rows instead of ticking them done. */
   selecting: boolean;
   onSelectionChange?: (selectedIds: Set<string>) => void;
-  onNestItem?: (itemId: string, newParentId: string | null) => void;
-  onReorderItem?: (itemId: string, afterItemId: string | null, newParentId: string | null) => void;
+  onMoveItem?: (itemId: string, place: RowPlace) => void;
   onDuplicateItem?: (item: ScheduleItem) => void;
   onDeleteItem?: (itemId: string) => void;
   onAddSubItem?: (item: ScheduleItem) => void;
   collapseAll: { collapsed: boolean; key: number };
   locked?: boolean;
+  /** Claim chips among the linked records. */
+  showInvoices?: boolean;
   isTemplate?: boolean;
   /** A template's working week, for "Day N" labels. */
   templateCalendar?: DayCalendar;
 }
 
-function Grip({ onMouseDown, className }: { onMouseDown: (e: React.MouseEvent) => void; className?: string }) {
-  return (
-    <span onMouseDown={onMouseDown} onClick={(e) => e.stopPropagation()} className={cn("invisible flex-shrink-0 cursor-grab active:cursor-grabbing group-hover:visible", className)} data-testid="drag-handle">
-      <GripVertical className="h-3 w-3 text-muted-foreground" />
-    </span>
-  );
-}
+/** How far each level steps in. */
+const INDENT = 20;
 
 interface FlatRow {
   id: string;
-  parentId: string | null;
   isParent: boolean;
   depth: number;
 }
 
 export function MoradaScheduleList({
-  items, projectId, noteCounts = {}, statuses, inHouseStatus, workingDaysOf, openItemId,
+  items, allItems, projectId, noteCounts = {}, statuses, inHouseStatus, workingDaysOf, openItemId,
   onEditItem, onStatusChange, onCompletionToggle, selectedItems, selecting, onSelectionChange,
-  onNestItem, onReorderItem, onDuplicateItem, onDeleteItem, onAddSubItem,
-  collapseAll, locked = false, isTemplate = false, templateCalendar,
+  onMoveItem, onDuplicateItem, onDeleteItem, onAddSubItem,
+  collapseAll, locked = false, showInvoices = true, isTemplate = false, templateCalendar,
 }: MoradaScheduleListProps) {
   const isMobile = useIsMobile();
   const invoices = useScheduleInvoiceLinks(projectId);
@@ -84,43 +82,6 @@ export function MoradaScheduleList({
     if (!collapseAll.key) return;
     setCollapsedItems(new Set(collapseAll.collapsed ? itemsNow.current.flatMap((i) => i.parentItemId ?? []) : []));
   }, [collapseAll]);
-
-  const [draggingItemId, setDraggingItemId] = useState<string | null>(null);
-  const [indicatorLine, setIndicatorLine] = useState<{ top: number; left: number; width: number } | null>(null);
-
-  const rowRefsMap = useRef<Map<string, HTMLElement>>(new Map());
-  const ghostElRef = useRef<HTMLDivElement | null>(null);
-  const dragStartedRef = useRef(false);
-  const startMouseYRef = useRef(0);
-  const startMouseXRef = useRef(0);
-  const currentMouseYRef = useRef(0);
-  const activeListenersRef = useRef<{ move: (e: MouseEvent) => void; up: () => void } | null>(null);
-
-  const dropTargetIdRef = useRef<string | null>(null);
-  const dropPositionRef = useRef<'above' | 'below'>('below');
-  const nestTargetIdRef = useRef<string | null>(null);
-  const nestHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingNestIdRef = useRef<string | null>(null);
-  const [nestHighlightId, setNestHighlightId] = useState<string | null>(null);
-  const [nestBlockedId, setNestBlockedId] = useState<string | null>(null);
-  const nestIsBlockedRef = useRef(false);
-  const itemsRef = useRef(items);
-  itemsRef.current = items;
-
-  const getDescendantIds = useCallback((rootId: string): Set<string> => {
-    const descendants = new Set<string>();
-    const queue = [rootId];
-    while (queue.length > 0) {
-      const current = queue.shift()!;
-      for (const it of itemsRef.current) {
-        if (it.parentItemId === current && !descendants.has(it.id)) {
-          descendants.add(it.id);
-          queue.push(it.id);
-        }
-      }
-    }
-    return descendants;
-  }, []);
 
   const toggleSelection = (itemId: string, e?: React.MouseEvent) => {
     if (!onSelectionChange) return;
@@ -143,371 +104,32 @@ export function MoradaScheduleList({
     }
   };
 
-  const parentItemsList = items
-    .filter(item => !item.parentItemId)
-    .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
-
-  const subtasksByParent: Record<string, ScheduleItem[]> = items.reduce((acc, item) => {
-    if (item.parentItemId) {
-      if (!acc[item.parentItemId]) acc[item.parentItemId] = [];
-      acc[item.parentItemId].push(item);
+  // The Gantt orders its rows the same way: as placed, three levels at most.
+  const { rows, kidsOf } = useMemo(() => {
+    const sorted = [...items].sort(bySortOrder);
+    const ids = sorted.map((i) => i.id);
+    const parents = new Map(items.map((i) => [i.id, i.parentItemId]));
+    const { displayParentOf, depthOf } = resolveDisplayParents(ids, parents);
+    const kidsOf = new Map<string, ScheduleItem[]>();
+    for (const i of sorted) {
+      const parent = displayParentOf.get(i.id);
+      if (parent) kidsOf.set(parent, [...(kidsOf.get(parent) ?? []), i]);
     }
-    return acc;
-  }, {} as Record<string, ScheduleItem[]>);
+    const rows: FlatRow[] = buildNormalizedOrder(ids, parents, collapsedItems)
+      .map((id) => ({ id, isParent: kidsOf.has(id), depth: depthOf.get(id) ?? 0 }));
+    return { rows, kidsOf };
+  }, [items, collapsedItems]);
 
-  for (const key of Object.keys(subtasksByParent)) {
-    subtasksByParent[key].sort((a, b) => {
-      const aDate = a.startDate ? new Date(a.startDate as string).getTime() : Infinity;
-      const bDate = b.startDate ? new Date(b.startDate as string).getTime() : Infinity;
-      if (aDate !== bDate) return aDate - bDate;
-      return (a.sortOrder || 0) - (b.sortOrder || 0);
-    });
-  }
-
-  const buildFlatRows = useCallback((): FlatRow[] => {
-    const rows: FlatRow[] = [];
-    const add = (item: ScheduleItem, parentId: string | null, depth: number) => {
-      const children = subtasksByParent[item.id] || [];
-      rows.push({ id: item.id, parentId, isParent: children.length > 0, depth });
-      if (!collapsedItems.has(item.id)) for (const child of children) add(child, item.id, depth + 1);
-    };
-    for (const parent of parentItemsList) add(parent, null, 0);
-    return rows;
-  }, [parentItemsList, subtasksByParent, collapsedItems]);
-
-  const findDropTarget = useCallback((mouseY: number, draggingId: string): { targetId: string | null; position: 'above' | 'below'; nestInto: string | null } => {
-    const flatRows = buildFlatRows();
-    const draggingItem = items.find(i => i.id === draggingId);
-    let closest: { id: string; dist: number; position: 'above' | 'below' } | null = null;
-    let nestCandidate: string | null = null;
-
-    const draggingParentId = draggingItem?.parentItemId || null;
-    let isOutsideParentGroup = false;
-
-    if (draggingParentId) {
-      const parentEl = rowRefsMap.current.get(draggingParentId);
-      if (parentEl) {
-        const parentRect = parentEl.getBoundingClientRect();
-        const groupChildren = flatRows.filter(r => r.parentId === draggingParentId && r.id !== draggingId);
-        const lastChild = groupChildren[groupChildren.length - 1];
-        const lastChildEl = lastChild ? rowRefsMap.current.get(lastChild.id) : null;
-        const groupBottom = lastChildEl ? lastChildEl.getBoundingClientRect().bottom : parentRect.bottom;
-        isOutsideParentGroup = mouseY <= parentRect.top || mouseY >= groupBottom;
-      }
-    }
-
-    for (const row of flatRows) {
-      if (row.id === draggingId) continue;
-      const el = rowRefsMap.current.get(row.id);
-      if (!el) continue;
-      const rect = el.getBoundingClientRect();
-      const midY = rect.top + rect.height / 2;
-
-      if (!row.parentId && row.id !== draggingId && !isOutsideParentGroup) {
-        const nestZoneTop = rect.top + rect.height * 0.25;
-        const nestZoneBottom = rect.top + rect.height * 0.75;
-        const alreadyChild = draggingItem?.parentItemId === row.id;
-        const isOverThisRow = mouseY >= rect.top && mouseY <= rect.bottom;
-        if (isOverThisRow && mouseY >= nestZoneTop && mouseY <= nestZoneBottom && !alreadyChild) {
-          nestCandidate = row.id;
-        }
-      }
-
-      const position: 'above' | 'below' = mouseY < midY ? 'above' : 'below';
-      const dist = Math.abs(mouseY - midY);
-
-      if (!closest || dist < closest.dist) {
-        closest = { id: row.id, dist, position };
-      }
-    }
-
-    if (nestCandidate) {
-      return { targetId: closest?.id || null, position: closest?.position || 'below', nestInto: nestCandidate };
-    }
-
-    return closest ? { targetId: closest.id, position: closest.position, nestInto: null } : { targetId: null, position: 'below', nestInto: null };
-  }, [buildFlatRows, items]);
-
-  const computeReorderParams = useCallback((draggingId: string, targetId: string, position: 'above' | 'below'): { afterItemId: string | null; newParentId: string | null } | null => {
-    const draggingItem = items.find(i => i.id === draggingId);
-    if (!draggingItem) return null;
-
-    const flatRows = buildFlatRows();
-    const targetRow = flatRows.find(r => r.id === targetId);
-    if (!targetRow) return null;
-
-    const targetItem = items.find(i => i.id === targetId);
-    if (!targetItem) return null;
-
-    const draggingParentId = draggingItem.parentItemId || null;
-
-    if (draggingParentId) {
-      const parentEl = rowRefsMap.current.get(draggingParentId);
-      if (!parentEl) return null;
-      const parentRect = parentEl.getBoundingClientRect();
-
-      const siblings = flatRows.filter(r => r.parentId === draggingParentId && r.id !== draggingId);
-      const lastSibling = siblings[siblings.length - 1];
-      const lastSiblingEl = lastSibling ? rowRefsMap.current.get(lastSibling.id) : null;
-      const groupBottom = lastSiblingEl ? lastSiblingEl.getBoundingClientRect().bottom : parentRect.bottom;
-
-      const mouseY = currentMouseYRef.current;
-
-      const isAboveParent = mouseY <= parentRect.top;
-      const isBelowGroup = mouseY >= groupBottom;
-
-      if (isAboveParent || isBelowGroup) {
-        if (isAboveParent) {
-          const targetIdx = flatRows.findIndex(r => r.id === targetId);
-          const prevTopLevel = [...parentItemsList].reverse().find(p => {
-            const pIdx = flatRows.findIndex(r => r.id === p.id);
-            return pIdx < targetIdx;
-          });
-          return { afterItemId: prevTopLevel?.id || null, newParentId: null };
-        } else {
-          return { afterItemId: draggingParentId, newParentId: null };
-        }
-      }
-
-      if (targetRow.parentId === draggingParentId) {
-        if (position === 'above') {
-          const sibIdx = siblings.findIndex(s => s.id === targetId);
-          const prevSib = sibIdx > 0 ? siblings[sibIdx - 1] : null;
-          if (prevSib && prevSib.id === draggingId) return null;
-          return { afterItemId: prevSib?.id || null, newParentId: draggingParentId };
-        } else {
-          if (targetId === draggingId) return null;
-          return { afterItemId: targetId, newParentId: draggingParentId };
-        }
-      }
-
-      return { afterItemId: draggingParentId, newParentId: null };
-    }
-
-    if (!draggingParentId) {
-      let effectiveTargetId = targetId;
-      let effectivePosition = position;
-
-      if (targetRow.parentId) {
-        effectiveTargetId = targetRow.parentId;
-        const parentChildren = flatRows.filter(r => r.parentId === targetRow.parentId);
-        const lastChild = parentChildren[parentChildren.length - 1];
-        const targetIdx = flatRows.findIndex(r => r.id === targetId);
-        const parentIdx = flatRows.findIndex(r => r.id === targetRow.parentId);
-
-        if (targetIdx <= parentIdx || position === 'above') {
-          effectivePosition = 'above';
-        } else if (lastChild && targetId === lastChild.id && position === 'below') {
-          effectivePosition = 'below';
-        } else {
-          effectivePosition = 'below';
-        }
-      }
-
-      if (effectivePosition === 'above') {
-        const idx = parentItemsList.findIndex(p => p.id === effectiveTargetId);
-        const prevParent = idx > 0 ? parentItemsList[idx - 1] : null;
-        if (prevParent && prevParent.id === draggingId) return null;
-        return { afterItemId: prevParent?.id || null, newParentId: null };
-      } else {
-        if (effectiveTargetId === draggingId) return null;
-        return { afterItemId: effectiveTargetId, newParentId: null };
-      }
-    }
-
-    return null;
-  }, [items, buildFlatRows, parentItemsList]);
-
-  const createGhostElement = useCallback((rowEl: HTMLElement) => {
-    const rect = rowEl.getBoundingClientRect();
-    const ghost = document.createElement('div');
-    ghost.style.position = 'fixed';
-    ghost.style.zIndex = '99999';
-    ghost.style.pointerEvents = 'none';
-    ghost.style.opacity = '0.7';
-    ghost.style.width = `${rect.width}px`;
-    ghost.style.height = `${rect.height}px`;
-    ghost.style.boxShadow = '0 10px 25px -5px rgba(0,0,0,0.15), 0 8px 10px -6px rgba(0,0,0,0.1)';
-    ghost.style.borderRadius = '4px';
-    ghost.style.overflow = 'hidden';
-    ghost.style.background = 'hsl(var(--card))';
-    ghost.style.border = '1px solid hsl(var(--primary))';
-    ghost.style.transition = 'none';
-
-    const clonedRow = rowEl.cloneNode(true) as HTMLElement;
-    clonedRow.style.opacity = '1';
-    ghost.appendChild(clonedRow);
-
-    document.body.appendChild(ghost);
-    return ghost;
-  }, []);
-
-  const removeGhostElement = useCallback(() => {
-    if (ghostElRef.current) {
-      document.body.removeChild(ghostElRef.current);
-      ghostElRef.current = null;
-    }
-  }, []);
-
-  const handleMouseDown = useCallback((e: React.MouseEvent, itemId: string) => {
-    if (!onReorderItem && !onNestItem) return;
-    e.preventDefault();
-    e.stopPropagation();
-    dragStartedRef.current = false;
-    startMouseYRef.current = e.clientY;
-    startMouseXRef.current = e.clientX;
-    dropTargetIdRef.current = null;
-    dropPositionRef.current = 'below';
-
-    const onMouseMove = (moveEvent: MouseEvent) => {
-      moveEvent.preventDefault();
-      const deltaY = Math.abs(moveEvent.clientY - startMouseYRef.current);
-      const deltaX = Math.abs(moveEvent.clientX - startMouseXRef.current);
-      if (!dragStartedRef.current && deltaY < 4 && deltaX < 4) return;
-
-      if (!dragStartedRef.current) {
-        dragStartedRef.current = true;
-        setDraggingItemId(itemId);
-
-        const rowEl = rowRefsMap.current.get(itemId);
-        if (rowEl) {
-          ghostElRef.current = createGhostElement(rowEl);
-          const rect = rowEl.getBoundingClientRect();
-          ghostElRef.current.style.left = `${rect.left}px`;
-          ghostElRef.current.style.top = `${moveEvent.clientY - rect.height / 2}px`;
-        }
-      }
-
-      currentMouseYRef.current = moveEvent.clientY;
-
-      if (ghostElRef.current) {
-        const rowEl = rowRefsMap.current.get(itemId);
-        if (rowEl) {
-          const rect = rowEl.getBoundingClientRect();
-          ghostElRef.current.style.left = `${rect.left}px`;
-          ghostElRef.current.style.top = `${moveEvent.clientY - rect.height / 2}px`;
-        }
-      }
-
-      const { targetId, position, nestInto } = findDropTarget(moveEvent.clientY, itemId);
-      dropTargetIdRef.current = targetId;
-      dropPositionRef.current = position;
-
-      if (nestInto) {
-        if (pendingNestIdRef.current !== nestInto) {
-          if (nestHoldTimerRef.current) clearTimeout(nestHoldTimerRef.current);
-          pendingNestIdRef.current = nestInto;
-          nestTargetIdRef.current = null;
-          setNestHighlightId(null);
-          nestHoldTimerRef.current = setTimeout(() => {
-            const descendants = getDescendantIds(itemId);
-            if (nestInto === itemId || descendants.has(nestInto)) {
-              // Invalid: would create a cycle — show red block state
-              nestTargetIdRef.current = null;
-              nestIsBlockedRef.current = true;
-              dropTargetIdRef.current = null;
-              setNestBlockedId(nestInto);
-              setNestHighlightId(null);
-            } else {
-              nestTargetIdRef.current = nestInto;
-              nestIsBlockedRef.current = false;
-              setNestHighlightId(nestInto);
-              setNestBlockedId(null);
-            }
-            setIndicatorLine(null);
-          }, 750);
-        }
-        if (!nestTargetIdRef.current) {
-          if (targetId) {
-            const targetEl2 = rowRefsMap.current.get(targetId);
-            if (targetEl2) {
-              const rect2 = targetEl2.getBoundingClientRect();
-              setIndicatorLine({
-                top: position === 'above' ? rect2.top : rect2.bottom,
-                left: rect2.left,
-                width: rect2.width,
-              });
-            }
-          }
-        } else {
-          setIndicatorLine(null);
-        }
-      } else if (targetId) {
-        if (nestHoldTimerRef.current) { clearTimeout(nestHoldTimerRef.current); nestHoldTimerRef.current = null; }
-        pendingNestIdRef.current = null;
-        nestTargetIdRef.current = null;
-        setNestHighlightId(null);
-        // Clear any previous blocked-nest state so a normal reorder isn't suppressed
-        setNestBlockedId(null);
-        nestIsBlockedRef.current = false;
-        const targetEl = rowRefsMap.current.get(targetId);
-        if (targetEl) {
-          const rect = targetEl.getBoundingClientRect();
-          setIndicatorLine({
-            top: position === 'above' ? rect.top : rect.bottom,
-            left: rect.left,
-            width: rect.width,
-          });
-        }
-      } else {
-        if (nestHoldTimerRef.current) { clearTimeout(nestHoldTimerRef.current); nestHoldTimerRef.current = null; }
-        pendingNestIdRef.current = null;
-        nestTargetIdRef.current = null;
-        setIndicatorLine(null);
-        setNestHighlightId(null);
-      }
-    };
-
-    const onMouseUp = () => {
-      document.removeEventListener('mousemove', onMouseMove);
-      document.removeEventListener('mouseup', onMouseUp);
-      activeListenersRef.current = null;
-      document.body.style.userSelect = '';
-      document.body.style.cursor = '';
-      if (nestHoldTimerRef.current) { clearTimeout(nestHoldTimerRef.current); nestHoldTimerRef.current = null; }
-
-      if (dragStartedRef.current) {
-        if (nestTargetIdRef.current && onNestItem) {
-          onNestItem(itemId, nestTargetIdRef.current);
-        } else if (dropTargetIdRef.current && onReorderItem && !nestIsBlockedRef.current) {
-          const params = computeReorderParams(itemId, dropTargetIdRef.current, dropPositionRef.current);
-          if (params) {
-            onReorderItem(itemId, params.afterItemId, params.newParentId);
-          }
-        }
-      }
-
-      removeGhostElement();
-      setDraggingItemId(null);
-      setIndicatorLine(null);
-      setNestHighlightId(null);
-      setNestBlockedId(null);
-      nestIsBlockedRef.current = false;
-      dropTargetIdRef.current = null;
-      nestTargetIdRef.current = null;
-      pendingNestIdRef.current = null;
-      dragStartedRef.current = false;
-    };
-
-    document.body.style.userSelect = 'none';
-    document.body.style.cursor = 'grabbing';
-    activeListenersRef.current = { move: onMouseMove, up: onMouseUp };
-    document.addEventListener('mousemove', onMouseMove);
-    document.addEventListener('mouseup', onMouseUp);
-  }, [onReorderItem, onNestItem, findDropTarget, computeReorderParams, createGhostElement, removeGhostElement]);
-
-  useEffect(() => {
-    return () => {
-      if (activeListenersRef.current) {
-        document.removeEventListener('mousemove', activeListenersRef.current.move);
-        document.removeEventListener('mouseup', activeListenersRef.current.up);
-        activeListenersRef.current = null;
-      }
-      document.body.style.userSelect = '';
-      document.body.style.cursor = '';
-      removeGhostElement();
-    };
-  }, [removeGhostElement]);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const drag = useRowDrag({
+    rows, items: allItems, scrollRef,
+    indentOf: (depth) => 48 + depth * INDENT,
+    onMove: (id, place) => {
+      // Somewhere it can be seen having landed.
+      if (place.parentId) setCollapsedItems((was) => new Set(Array.from(was).filter((c) => c !== place.parentId)));
+      onMoveItem?.(id, place);
+    },
+  });
 
   const toggleCollapse = (itemId: string) => {
     setCollapsedItems(prev => {
@@ -529,17 +151,9 @@ export function MoradaScheduleList({
     );
   }
 
-  const willUnparent = (() => {
-    if (!draggingItemId || !dropTargetIdRef.current || nestHighlightId) return false;
-    const draggingItem = items.find(i => i.id === draggingItemId);
-    if (!draggingItem?.parentItemId) return false;
-    const params = computeReorderParams(draggingItemId, dropTargetIdRef.current, dropPositionRef.current);
-    return params?.newParentId === null;
-  })();
-
   const rangeOf = (a: ScheduleItem["startDate"] | null, b: ScheduleItem["endDate"] | null) =>
     isTemplate && templateCalendar && a && b ? templateDayRange(a, b, templateCalendar) : scheduleRange(a, b);
-  const draggable = !locked && !selecting && !isMobile && !!(onReorderItem || onNestItem);
+  const draggable = !locked && !selecting && !isMobile && !!onMoveItem;
   const byId = new Map(items.map((i) => [i.id, i]));
 
   const boxFor = (item: ScheduleItem, isPhase: boolean) => {
@@ -568,29 +182,13 @@ export function MoradaScheduleList({
     );
   };
 
-  const statusFor = (item: ScheduleItem) => {
-    const pill = <ScheduleStatusPill status={item.status} options={statuses} inHouseStatus={inHouseStatus} />;
-    if (!onStatusChange || locked || !statuses.length) return pill;
-    return (
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
-          <button type="button" className="inline-flex min-h-[22px] min-w-[28px] max-w-full items-center justify-center rounded" data-testid={`status-dropdown-${item.id}`}>{pill}</button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="center" className="min-w-[140px]" onClick={(e) => e.stopPropagation()}>
-          {statuses.map((o) => (
-            <DropdownMenuItem key={o.key} onClick={() => o.key !== item.status && onStatusChange(item.id, o.key)} className="text-xs" data-testid={`status-option-${o.key}`}>
-              <ScheduleStatusPill status={o.key} options={statuses} inHouseStatus={inHouseStatus} />
-              {!scheduleStatusLook(o.key, statuses, inHouseStatus).label && <span className="ml-2">{o.name}</span>}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    );
-  };
+  const statusFor = (item: ScheduleItem) => (onStatusChange
+    ? <StatusPicker status={item.status} options={statuses} inHouseStatus={inHouseStatus} name={item.name} onPick={(status) => onStatusChange(item, status)} testId={`status-dropdown-${item.id}`} />
+    : <ScheduleStatusPill status={item.status} options={statuses} inHouseStatus={inHouseStatus} />);
 
   const linksFor = (item: ScheduleItem) => {
     if (isTemplate) return null;
-    const claims = invoices.byItem.get(item.id) ?? [];
+    const claims = showInvoices ? invoices.byItem.get(item.id) ?? [] : [];
     const orders = purchaseOrders.byItem.get(item.id) ?? [];
     if (!claims.length && !orders.length) return null;
     const chip = "inline-flex h-[18px] max-w-full items-center gap-1 rounded border px-1.5 text-[10.5px] hover:underline";
@@ -634,30 +232,39 @@ export function MoradaScheduleList({
   );
 
   const rowProps = (item: ScheduleItem) => ({
-    ref: (el: HTMLDivElement | null) => { if (el) rowRefsMap.current.set(item.id, el); else rowRefsMap.current.delete(item.id); },
+    ref: (el: HTMLDivElement | null) => drag.registerRow(item.id, el),
     onClick: (e: React.MouseEvent) => {
       if (selecting || e.metaKey || e.ctrlKey) toggleSelection(item.id);
       else onEditItem(item);
     },
-    style: nestHighlightId === item.id
-      ? { outline: "2px solid hsl(var(--primary))", outlineOffset: "-2px" }
-      : nestBlockedId === item.id ? { outline: "2px solid hsl(var(--destructive))", outlineOffset: "-2px" } : undefined,
     "data-testid": `schedule-row-${item.id}`,
     "aria-selected": openItemId === item.id || undefined,
   });
   const picked = (item: ScheduleItem) => cn(
     (openItemId === item.id || selectedItems.has(item.id)) && "bg-primary/10 shadow-[inset_3px_0_0_hsl(var(--primary))]",
-    draggingItemId === item.id && "opacity-30",
+    drag.draggingId === item.id && "opacity-30",
+    drag.insideId === item.id && "bg-primary/10 ring-2 ring-inset ring-primary",
+    drag.blockedId === item.id && "ring-2 ring-inset ring-destructive",
   );
 
-  const phaseOf = (item: ScheduleItem) => {
-    const kids = subtasksByParent[item.id] ?? [];
-    const starts = kids.map((k) => k.startDate).filter(Boolean).map((d) => new Date(d).getTime());
-    const ends = kids.map((k) => k.endDate).filter(Boolean).map((d) => new Date(d).getTime());
+  /** Everything inside a group that isn't itself a group: the work it's made of. */
+  const workIn = (id: string): ScheduleItem[] => (kidsOf.get(id) ?? []).flatMap((k) => (kidsOf.has(k.id) ? workIn(k.id) : [k]));
+  const groupOf = (item: ScheduleItem) => {
+    const work = workIn(item.id);
+    const starts = work.map((k) => k.startDate).filter(Boolean).map((d) => new Date(d).getTime());
+    const ends = work.map((k) => k.endDate).filter(Boolean).map((d) => new Date(d).getTime());
+    const span = starts.length && ends.length ? { startDate: new Date(Math.min(...starts)), endDate: new Date(Math.max(...ends)) } : null;
     return {
-      count: kids.length,
-      range: starts.length && ends.length ? rangeOf(new Date(Math.min(...starts)), new Date(Math.max(...ends))) : "",
-      progress: kids.length ? Math.round(kids.reduce((n, k) => n + (isItemDone(k, statuses) ? 100 : k.progressPercent || 0), 0) / kids.length) : 0,
+      count: work.length,
+      span,
+      range: span ? rangeOf(span.startDate, span.endDate) : "",
+      ring: (
+        <ProgressRing
+          percent={work.length ? Math.round(work.reduce((n, k) => n + (isItemDone(k, statuses) ? 100 : k.progressPercent || 0), 0) / work.length) : 0}
+          done={work.filter((k) => isItemDone(k, statuses)).length}
+          total={work.length}
+        />
+      ),
     };
   };
 
@@ -676,30 +283,24 @@ export function MoradaScheduleList({
 
   const columns = "grid grid-cols-[34px_minmax(220px,1fr)_120px_185px_80px_185px_210px_56px] items-center";
   const head = "text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground";
-  const hairline = "border-b border-[hsl(var(--sheet-border))]";
 
   const renderRow = ({ id, isParent, depth }: FlatRow) => {
     const item = byId.get(id);
     if (!item) return null;
 
     if (isParent && depth === 0) {
-      const phase = phaseOf(item);
+      const phase = groupOf(item);
       return (
-        <div key={id} {...rowProps(item)} className={cn("group flex h-[34px] cursor-pointer items-center gap-2 bg-[#FAF8F5] pl-2.5 pr-3.5 text-xs dark:bg-muted/30", hairline, picked(item))}>
+        <div key={id} {...rowProps(item)} className={cn("group relative flex h-[34px] cursor-pointer items-center gap-2 bg-[#FAF8F5] pl-3.5 pr-3.5 text-xs hover:bg-[hsl(var(--mdt-hover))] dark:bg-muted/30", id !== rows[0].id && "border-t border-[#EFECE7] dark:border-border/50", picked(item))}>
           {selecting && boxFor(item, true)}
-          {draggable && <Grip onMouseDown={(e) => handleMouseDown(e, id)} />}
+          {draggable && <RowGrip className="absolute left-0.5" onMouseDown={(e) => drag.startDrag(e, id)} testId={`drag-handle-${id}`} />}
           {chevron(item)}
           <span className="truncate font-medium uppercase tracking-[0.04em] text-[#4A4440] dark:text-foreground" data-testid="schedule-item-title">{item.name}</span>
           {!isMobile && <span className="flex-shrink-0 text-[11.5px] text-muted-foreground">{phase.count} item{phase.count === 1 ? "" : "s"}</span>}
           <div className="flex-1" />
           <span className="flex-shrink-0 text-[11.5px] text-foreground/80">{phase.range}</span>
-          {isMobile ? <span className="flex-shrink-0 text-[11.5px] text-muted-foreground">· {phase.progress}%</span> : (
-            <>
-              <span className="h-1 w-[76px] flex-shrink-0 overflow-hidden rounded-full bg-[#E5E2DC] dark:bg-muted"><span className="block h-full rounded-full" style={{ width: `${phase.progress}%`, backgroundColor: phase.progress === 100 ? "#3B8160" : "#87749A" }} /></span>
-              <span className="w-9 flex-shrink-0 text-right text-[11.5px] tabular-nums text-muted-foreground">{phase.progress}%</span>
-              {menuFor(item, depth)}
-            </>
-          )}
+          {phase.ring}
+          {!isMobile && menuFor(item, depth)}
         </div>
       );
     }
@@ -708,20 +309,23 @@ export function MoradaScheduleList({
     const name = (
       <span className={cn("truncate font-medium", done && "font-normal text-muted-foreground line-through")} data-testid="schedule-item-title">{item.name}</span>
     );
-    const part = item.progressPercent > 0 && item.progressPercent < 100 && !done ? <span className="flex-shrink-0 text-[11px] text-muted-foreground">{item.progressPercent}%</span> : null;
-    const dates = rangeOf(item.startDate, item.endDate) || "No dates";
+    const group = isParent ? groupOf(item) : null;
+    // One with sub-items runs from the first of them to the last, as the Gantt draws it.
+    const timed = group?.span ? { ...item, ...group.span } : item;
+    const part = group ? group.ring : item.progressPercent > 0 && item.progressPercent < 100 && !done ? <span className="flex-shrink-0 text-[11px] text-muted-foreground">{item.progressPercent}%</span> : null;
+    const dates = rangeOf(timed.startDate, timed.endDate) || "No dates";
 
     if (isMobile) {
       return (
-        <div key={id} {...rowProps(item)} className={cn("flex cursor-pointer gap-2.5 px-3 py-2.5 active:bg-[hsl(var(--mdt-hover))]", hairline, picked(item))}>
+        <div key={id} {...rowProps(item)} className={cn("flex cursor-pointer gap-2.5 px-3 py-2.5 active:bg-[hsl(var(--mdt-hover))]", picked(item))}>
           <span className="pt-0.5">{boxFor(item, isParent)}</span>
-          <div className="min-w-0 flex-1" style={{ paddingLeft: Math.max(0, depth - 1) * 14 }}>
+          <div className="min-w-0 flex-1" style={{ paddingLeft: depth * 12 }}>
             <div className="flex items-center gap-1.5 text-[13px]">
               {isParent && chevron(item)}{name}{part}<div className="flex-1" />
-              <ScheduleStatusPill status={item.status} options={statuses} inHouseStatus={inHouseStatus} className="flex-shrink-0" />
+              <span className="flex-shrink-0">{statusFor(item)}</span>
             </div>
             <div className="mt-1.5 flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
-              <span className="flex-shrink-0">{dates} · {durationOf(item)}</span>
+              <span className="flex-shrink-0">{dates} · {durationOf(timed)}</span>
               <div className="flex-1" />
               {item.assignedToName && <><TradeAvatar name={item.assignedToName} size={18} /><span className="truncate">{item.assignedToName}</span></>}
             </div>
@@ -732,18 +336,19 @@ export function MoradaScheduleList({
     }
 
     return (
-      <div key={id} {...rowProps(item)} className={cn("group h-[42px] cursor-pointer pl-3.5 pr-3 text-[12.5px] hover:bg-[hsl(var(--mdt-hover))]", columns, hairline, picked(item))}>
+      <div key={id} {...rowProps(item)} className={cn("group h-[42px] cursor-pointer pl-3.5 pr-3 text-[12.5px] hover:bg-[hsl(var(--mdt-hover))]", columns, picked(item))}>
         <div className="relative flex items-center">
-          {draggable && depth < 2 && <Grip className="absolute -left-3" onMouseDown={(e) => handleMouseDown(e, id)} />}
+          {draggable && <RowGrip className="absolute -left-3" onMouseDown={(e) => drag.startDrag(e, id)} testId={`drag-handle-${id}`} />}
           {boxFor(item, false)}
         </div>
-        <div className="flex min-w-0 items-center gap-1.5 pr-3" style={{ paddingLeft: Math.max(0, depth - 1) * 18 }}>
-          {isParent && chevron(item)}
+        <div className="flex min-w-0 items-center gap-1.5 pr-3" style={{ paddingLeft: depth * INDENT }}>
+          {/* Hung to the left, so names line up by level. */}
+          {isParent && <span className="-ml-[26px] flex flex-shrink-0">{chevron(item)}</span>}
           {name}{part}
         </div>
         <div className="flex justify-center px-1">{statusFor(item)}</div>
         <div className="truncate pl-3 text-xs text-muted-foreground" data-testid="schedule-item-date-range">{dates}</div>
-        <div className="text-xs text-muted-foreground">{durationOf(item)}</div>
+        <div className="text-xs text-muted-foreground">{durationOf(timed)}</div>
         <div className="flex min-w-0 items-center gap-2 pr-2 text-xs" data-testid="schedule-item-assignee">
           {item.assignedToName ? <><TradeAvatar name={item.assignedToName} /><span className="truncate">{item.assignedToName}</span></> : <span className="text-muted-foreground/70">—</span>}
         </div>
@@ -758,10 +363,10 @@ export function MoradaScheduleList({
 
   return (
     <div className="relative flex h-full min-h-0 flex-col" data-testid="schedule-list">
-      <div className="min-h-0 flex-1 overflow-auto [scrollbar-width:thin]">
+      <div className="min-h-0 flex-1 overflow-auto [scrollbar-width:thin]" ref={scrollRef}>
         <div className="md:min-w-[1090px]">
           {!isMobile && (
-            <div className={cn("sticky top-0 z-10 h-[30px] bg-[#FAF8F5] pl-3.5 pr-3 dark:bg-card", columns, hairline)}>
+            <div className={cn("sticky top-0 z-10 h-[30px] bg-[#FAF8F5] pl-3.5 pr-3 dark:bg-card border-b border-[hsl(var(--sheet-border))]", columns)}>
               <div>
                 {selecting && (
                   <Checkbox
@@ -782,94 +387,11 @@ export function MoradaScheduleList({
               <div />
             </div>
           )}
-          {buildFlatRows().map(renderRow)}
+          {rows.map(renderRow)}
         </div>
       </div>
 
-      {draggingItemId && (nestHighlightId || nestBlockedId) && createPortal(
-        (() => {
-          const activeId = nestHighlightId || nestBlockedId;
-          const isBlocked = !!nestBlockedId;
-          const el = rowRefsMap.current.get(activeId!);
-          if (!el) return null;
-          const rect = el.getBoundingClientRect();
-          return (
-            <div
-              style={{
-                position: 'fixed',
-                top: rect.bottom + 2,
-                left: rect.left + 12,
-                fontSize: '9px',
-                color: isBlocked ? 'hsl(var(--destructive))' : 'hsl(var(--primary))',
-                fontWeight: 600,
-                whiteSpace: 'nowrap',
-                zIndex: 99998,
-                pointerEvents: 'none',
-              }}
-            >
-              {isBlocked ? 'Cannot nest here — would create a cycle' : 'Drop to nest inside this item'}
-            </div>
-          );
-        })(),
-        document.body
-      )}
-
-      {draggingItemId && indicatorLine && createPortal(
-        <div
-          style={{
-            position: 'fixed',
-            top: indicatorLine.top - 1,
-            left: indicatorLine.left,
-            width: indicatorLine.width,
-            height: '2px',
-            backgroundColor: willUnparent ? '#f97316' : 'hsl(var(--primary))',
-            zIndex: 99998,
-            pointerEvents: 'none',
-            boxShadow: willUnparent 
-              ? '0 0 4px rgba(249, 115, 22, 0.5)' 
-              : '0 0 4px rgba(168, 144, 212, 0.5)',
-          }}
-        >
-          <div
-            style={{
-              position: 'absolute',
-              left: -4,
-              top: -3,
-              width: 8,
-              height: 8,
-              borderRadius: '50%',
-              backgroundColor: willUnparent ? '#f97316' : 'hsl(var(--primary))',
-            }}
-          />
-          <div
-            style={{
-              position: 'absolute',
-              right: -4,
-              top: -3,
-              width: 8,
-              height: 8,
-              borderRadius: '50%',
-              backgroundColor: willUnparent ? '#f97316' : 'hsl(var(--primary))',
-            }}
-          />
-          {willUnparent && (
-            <div
-              style={{
-                position: 'absolute',
-                left: 12,
-                top: 6,
-                fontSize: '9px',
-                color: '#f97316',
-                fontWeight: 600,
-                whiteSpace: 'nowrap',
-              }}
-            >
-              Will become top-level item
-            </div>
-          )}
-        </div>,
-        document.body
-      )}
+      {drag.overlay}
     </div>
   );
 }

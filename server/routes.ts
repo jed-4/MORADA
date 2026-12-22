@@ -431,7 +431,8 @@ import {
 } from "./services/quantityFormulas";
 import { linkTemplateFormula } from "@shared/quantityFormula";
 import { compareNumberedNames } from "@shared/utils";
-import { scheduleItemTier, computeProjectBands, clientVisibleItems } from "@shared/scheduleVisibility";
+import { scheduleItemTier, computeProjectBands, clientVisibleItems, withoutInvoiceItems } from "@shared/scheduleVisibility";
+import { placeItem } from "@shared/scheduleNesting";
 import {
   validateCostEstimate, isTerminalReviewStatus, costImpactBannerText,
   requiresVariationAcknowledgement, statusAfterDecision,
@@ -9094,12 +9095,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return enforceProjectCompany(req, res, schedule?.projectId as string, notFound);
   };
 
+  /**
+   * Whether this person's role includes client invoices, and so the claims on
+   * a schedule.
+   */
+  const seesScheduleInvoices = async (req: any): Promise<boolean> => {
+    const client = getClientUser(req);
+    return client
+      ? storage.checkUserPermission(client.id, PORTAL_KEYS.invoices, "view")
+      : userHasPermission(req.user, "projects.invoices", "view");
+  };
+  /** Every list of schedule items leaves through here. Costs nothing on a schedule without claims. */
+  const scheduleItemsFor = async <T extends { id: string; type?: string | null }>(req: any, items: T[]): Promise<T[]> =>
+    (items.some((i) => i.type === "invoice") && !(await seesScheduleInvoices(req)) ? withoutInvoiceItems(items) : items);
+
   const getOwnedScheduleItem = async (
     req: any, res: any, itemId: string, notFound = "Schedule item not found",
   ): Promise<any | null> => {
     if (!itemId) { res.status(404).json({ error: notFound }); return null; }
     const item = await storage.getScheduleItem(itemId);
     if (!item) { res.status(404).json({ error: notFound }); return null; }
+    if (item.type === "invoice" && !(await seesScheduleInvoices(req))) { res.status(404).json({ error: notFound }); return null; }
     const schedule = await storage.getScheduleById((item as any).scheduleId);
     if (!schedule) { res.status(404).json({ error: notFound }); return null; }
     if (!(await enforceScheduleCompany(req, res, schedule as any, notFound))) return null;
@@ -43471,7 +43487,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           (id) => items.some((i) => i.scheduleId === id),
         );
         if (!picked) return res.status(404).json({ error: "Schedule not found" });
-        return res.json({ ...picked, items: items.filter((i) => i.scheduleId === picked.id) });
+        return res.json({ ...picked, items: await scheduleItemsFor(req, items.filter((i) => i.scheduleId === picked.id)) });
       }
       const schedule = await storage.getSchedule(req.params.projectId, category);
       if (!schedule) {
@@ -43733,7 +43749,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Restored dates skip storage — bring linked draft invoices back in step
       // once the transaction has committed.
       if (Array.isArray(snapshot)) syncInvoicesForItemsQuietly(snapshot.map((r: any) => r?.id).filter(Boolean));
-      res.json(schedule);
+      // A schedule that was unlocked without Edit has no copy to go back to.
+      res.json({ ...schedule, reverted: Array.isArray(snapshot) });
     } catch (error: any) {
       res.status(500).json({ error: "Failed to discard changes", details: error.message });
     }
@@ -43789,7 +43806,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       if (!getClientUser(req) && !(await getOwnedSchedule(req, res, req.params.scheduleId))) return;
       const items = await storage.getScheduleItems(req.params.scheduleId);
-      res.json(getClientUser(req) ? clientVisibleItems(items) : items);
+      res.json(await scheduleItemsFor(req, getClientUser(req) ? clientVisibleItems(items) : items));
     } catch (error: any) {
       res.status(500).json({ 
         error: "Failed to fetch schedule items",
@@ -43836,9 +43853,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Always return array for backwards compatibility
       // Pagination metadata can be added via headers if needed in future
-      res.json(items);
+      res.json(await scheduleItemsFor(req, items));
     } catch (error: any) {
-      res.status(500).json({ 
+      res.status(500).json({
         error: "Failed to fetch schedule items",
         details: error.message 
       });
@@ -43905,9 +43922,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return item;
       });
 
-      res.json(normalised);
+      res.json(await scheduleItemsFor(req, normalised));
     } catch (error: any) {
-      res.status(500).json({ 
+      res.status(500).json({
         error: "Failed to fetch workload items",
         details: error.message 
       });
@@ -43947,7 +43964,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         );
       }
 
-      res.json(items);
+      res.json(await scheduleItemsFor(req, items));
     } catch (error: any) {
       res.status(500).json({
         error: "Failed to fetch all schedule items",
@@ -44000,6 +44017,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           accessibleProjectIds.has(item.projectId) || ownedProjectIds.has(item.projectId)
         );
       }
+
+      items = await scheduleItemsFor(req, items);
 
       const optedInProjects = new Set(
         String(fullScheduleProjects ?? "")
@@ -45607,7 +45626,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // applies `cascadedItems` straight to its cache: it used to PATCH those
       // rows itself, in parallel with this request, so each one had two writers
       // racing and a refetch that could read either.
-      res.json({ ...item, cascadedItems });
+      res.json({ ...item, cascadedItems: await scheduleItemsFor(req, cascadedItems) });
     } catch (error: any) {
       res.status(500).json({ 
         error: "Failed to update schedule item",
@@ -45780,8 +45799,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       } catch (activityError) {
         console.error("Failed to log bulk schedule item update activity:", activityError);
       }
-      
-      res.json(updatedItems);
+
+      res.json(await scheduleItemsFor(req, updatedItems));
     } catch (error: any) {
       res.status(500).json({ 
         error: "Failed to bulk update schedule items",
@@ -45851,12 +45870,97 @@ export async function registerRoutes(app: Express): Promise<Server> {
           })
       );
 
-      res.json(updatedItems.filter(Boolean));
+      res.json(await scheduleItemsFor(req, updatedItems.filter((i): i is NonNullable<typeof i> => !!i)));
     } catch (error: any) {
       res.status(500).json({
         error: "Failed to batch update sort order",
         details: error.message,
       });
+    }
+  });
+
+  /** Pulls a group, and each group above it, onto the dates of what's inside it. */
+  const settleGroupDates = async (groupId: string | null | undefined) => {
+    for (let at = groupId ?? null, depth = 0; at && depth < 10; depth++) {
+      const inside = await db.select({ start: scheduleItems.startDate, end: scheduleItems.endDate })
+        .from(scheduleItems).where(eq(scheduleItems.parentItemId, at));
+      if (!inside.length) return;
+      const group = await storage.updateScheduleItem(at, {
+        startDate: scheduleDayUTC(new Date(Math.min(...inside.map((i) => i.start.getTime())))),
+        endDate: scheduleDayUTC(new Date(Math.max(...inside.map((i) => i.end.getTime())))),
+      } as any);
+      at = group?.parentItemId ?? null;
+    }
+  };
+
+  /**
+   * Moves one item: into a phase or an item, out of one, or up and down among
+   * its siblings (after or before one of them, or first). The new order is
+   * worked out here from every item on the schedule, claims included, so
+   * someone who can't see the claims doesn't shuffle them.
+   */
+  app.post("/api/schedule-items/:id/move", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const where = z.object({
+        parentId: z.string().nullable(),
+        afterId: z.string().nullable().default(null),
+        beforeId: z.string().nullable().default(null),
+      }).safeParse(req.body);
+      if (!where.success) return res.status(400).json({ error: "Validation failed", details: fromZodError(where.error).toString() });
+
+      const item = await getOwnedScheduleItem(req, res, req.params.id);
+      if (!item) return;
+      const all = await storage.getScheduleItems(item.scheduleId);
+      let updates: ReturnType<typeof placeItem>;
+      try {
+        updates = placeItem(all, item.id, where.data);
+      } catch (refused: any) {
+        return res.status(400).json({ error: refused.message });
+      }
+
+      if (updates.length) {
+        const order = sql.join(updates.map((u) => sql`when ${scheduleItems.id} = ${u.id} then ${u.sortOrder}::integer`), sql` `);
+        // Order and parent in one statement: half a move is a row in the wrong place.
+        await db.update(scheduleItems)
+          .set({
+            sortOrder: sql`case ${order} else ${scheduleItems.sortOrder} end`,
+            parentItemId: sql`case when ${scheduleItems.id} = ${item.id} then ${where.data.parentId}::varchar else ${scheduleItems.parentItemId} end`,
+            updatedAt: new Date(),
+          })
+          .where(inArray(scheduleItems.id, updates.map((u) => u.id)));
+      }
+
+      if ((item.parentItemId ?? null) !== where.data.parentId) {
+        // An item taking in its first sub-item keeps its own dates and progress
+        // for now, so pulling that row straight back out loses nothing. (The
+        // schedule draws it from what's inside it either way.)
+        const wasGroup = all.some((i) => i.parentItemId === where.data.parentId);
+        for (const group of [item.parentItemId, wasGroup ? where.data.parentId : null]) {
+          if (!group) continue;
+          await recalculateParentProgress(group);
+          await settleGroupDates(group);
+        }
+        const schedule = await storage.getScheduleById(item.scheduleId);
+        const into = all.find((i) => i.id === where.data.parentId)?.name;
+        const mover = req.user as any;
+        if (schedule?.projectId && mover) {
+          const by = [mover.firstName, mover.lastName].filter(Boolean).join(" ") || "User";
+          await storage.createActivity({
+            projectId: schedule.projectId,
+            userId: mover.id,
+            userName: by,
+            activityType: "schedule",
+            action: "updated",
+            description: "moved schedule item",
+            entityId: item.id,
+            entityName: null,
+            metadata: { scheduleId: schedule.id, changes: [{ name: item.name, change: into ? `moved into ${into}` : "moved out of its phase", itemId: item.id }] },
+          }).catch((e: unknown) => console.error("Failed to log schedule item move:", e));
+        }
+      }
+      res.json({ moved: updates.length });
+    } catch (error: any) {
+      res.status(500).json({ error: "Failed to move schedule item", details: error.message });
     }
   });
 
@@ -46238,7 +46342,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
     if (!(await getOwnedBaseline(req, res, req.params.baselineId))) return;
     const items = await db.select().from(scheduleBaselineItems)
       .where(eq(scheduleBaselineItems.baselineId, req.params.baselineId));
-    res.json(items);
+    if (!items.length || (await seesScheduleInvoices(req))) return res.json(items);
+    const claims = await db.select({ id: scheduleItems.id }).from(scheduleItems)
+      .where(and(inArray(scheduleItems.id, items.map((i) => i.scheduleItemId).filter((id): id is string => !!id)), eq(scheduleItems.type, "invoice")));
+    const hidden = new Set(claims.map((c) => c.id));
+    res.json(items.filter((i) => !i.scheduleItemId || !hidden.has(i.scheduleItemId)));
   });
 
   app.delete("/api/baselines/:id", async (req, res) => {
@@ -46780,7 +46888,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Authorize: the schedule's project (or template) is the caller's company's
       if (!(await enforceScheduleCompany(req, res, schedule as any))) return;
 
-      const items = await storage.getScheduleItems(scheduleId);
+      const allItems = await storage.getScheduleItems(scheduleId);
+      const items = await scheduleItemsFor(req, allItems);
+      const shown = new Set(items.map((i) => i.id));
+      // Claims this person's role can't see: nothing said about them either.
+      const hidden = new Set(allItems.filter((i) => !shown.has(i.id)).map((i) => i.id));
       // `itemId` narrows the feed to one item, for the item drawer.
       const onlyItemId = (req.query.itemId as string) || null;
       const itemIds = items.map(i => i.id).filter(id => !onlyItemId || id === onlyItemId);
@@ -46924,7 +47036,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       // Sort all entries by createdAt desc, then paginate
-      const wanted = onlyItemId ? entries.filter(e => e.scheduleItemId === onlyItemId) : entries;
+      const wanted = entries.filter(e => !hidden.has(e.scheduleItemId ?? "") && (!onlyItemId || e.scheduleItemId === onlyItemId));
       wanted.sort((x, y) => y.createdAt.localeCompare(x.createdAt));
       const total = wanted.length;
       const page = wanted.slice(offset, offset + limit);
@@ -46956,7 +47068,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!schedule) return res.status(404).json({ error: "Schedule not found" });
       if (!(await enforceScheduleCompany(req, res, schedule as any))) return;
 
-      const items = await storage.getScheduleItems(scheduleId);
+      const items = await scheduleItemsFor(req, await storage.getScheduleItems(scheduleId));
       const itemIds = items.map(i => i.id);
       const sinceDate = since ? new Date(since) : null;
       const sinceConditionNote = sinceDate ? gt(activityNotes.createdAt, sinceDate) : undefined;
@@ -52167,7 +52279,7 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
 
       // Filter schedule items to accessible projects only
       const visibleProjectIds = new Set(visibleProjects.map((p: any) => p.id));
-      let scheduleItems = (scheduleItemsRaw as any[]).filter(item => visibleProjectIds.has(item.projectId));
+      let scheduleItems: any[] = await scheduleItemsFor(req, (scheduleItemsRaw as any[]).filter(item => visibleProjectIds.has(item.projectId)));
 
       // Apply workspace schedule view preference
       const scheduleViewPref = (companySettings as any)?.workspaceScheduleView ?? "all";
@@ -52257,7 +52369,7 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
         );
       }
       const visibleProjectIds = new Set(visibleProjects.map((p: any) => p.id));
-      let scheduleItems = (scheduleItemsRaw as any[]).filter(item => visibleProjectIds.has(item.projectId));
+      let scheduleItems: any[] = await scheduleItemsFor(req, (scheduleItemsRaw as any[]).filter(item => visibleProjectIds.has(item.projectId)));
       const scheduleViewPref = (companySettings as any)?.workspaceScheduleView ?? "all";
       if (scheduleViewPref === "parents") {
         scheduleItems = scheduleItems.filter(item => !item.parentItemId);
@@ -52654,7 +52766,7 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
         .where(eq(scheduleItems.scheduleId, schedule.id))
         .orderBy(scheduleItems.sortOrder);
 
-      res.json(items);
+      res.json(await scheduleItemsFor(req, items));
     } catch (error: any) {
       console.error("Error fetching schedule items:", error);
       res.status(500).json({ error: "Failed to fetch schedule items" });

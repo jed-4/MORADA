@@ -1328,6 +1328,7 @@
     "server/routes.ts POST /api/schedule-items/:id/book-time",
     "server/routes.ts POST /api/schedule-items/:id/dependencies",
     "server/routes.ts POST /api/schedule-items/:id/duplicate",
+    "server/routes.ts POST /api/schedule-items/:id/move",
     "server/routes.ts POST /api/schedule-items/:itemId/steps",
     "server/routes.ts POST /api/schedule-items/:scheduleItemId/activity-notes",
     "server/routes.ts POST /api/schedule-items/batch-sort",

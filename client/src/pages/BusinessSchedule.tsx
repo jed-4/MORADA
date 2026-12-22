@@ -283,7 +283,7 @@ function ProjectWeekRow({ project, weekDays, todayStr, companyOnly, hideParents,
           </button>
         )}
         <div className="w-3 h-3 rounded-sm shrink-0 mt-0.5" style={{ backgroundColor: project.color || '#6b7280' }} />
-        <span className="text-xs font-medium truncate flex-1">{project.name}</span>
+        <span className="text-xs font-medium flex-1 truncate max-md:line-clamp-2 max-md:whitespace-normal max-md:leading-tight">{project.name}</span>
         <ExternalLink className="w-3 h-3 text-muted-foreground/0 group-hover/row:text-muted-foreground/60 shrink-0 mt-0.5 transition-colors" />
       </div>
 
