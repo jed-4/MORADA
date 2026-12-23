@@ -2,6 +2,8 @@ import { createContext, useContext } from "react";
 import type { Schedule, Contact, ScheduleItem } from "@shared/schema";
 import type { UseMutationResult } from "@tanstack/react-query";
 import type { RowPlace } from "@shared/scheduleNesting";
+import type { CriticalPath, DragKind, DragPlan, MoveContext, Variance } from "@shared/scheduleEngine";
+import { isBlankStatus, type StatusOption } from "@shared/scheduleStatus";
 import type { ScheduleZoom } from "@/lib/scheduleLook";
 
 interface ScheduleFilters {
@@ -37,6 +39,17 @@ interface ScheduleViewContextType {
   collapseAll: { collapsed: boolean; key: number };
   /** The item open in the drawer, highlighted in its row and bar. */
   openItemId: string | null;
+  /** The item last clicked, highlighted the same way. */
+  pickedId: string | null;
+  setPickedId: (id: string | null) => void;
+  /** The whole schedule and its working days: what a move is worked out from. */
+  moves: MoveContext;
+  /** Drops a dragged bar's edge on a day: shows where everything lands at once, then saves it. */
+  reschedule: (id: string, kind: DragKind, day: number) => DragPlan | null;
+  /** The critical path, while it's switched on. */
+  critical: CriticalPath | null;
+  /** Each item against the baseline being compared with, while there is one. */
+  variance: Map<string, Variance> | null;
 }
 
 const ScheduleViewContext = createContext<ScheduleViewContextType | undefined>(undefined);
@@ -76,4 +89,10 @@ export function matchesAssigneeFilter(
   }
 
   return item.assignedToId === assignee;
+}
+
+/** A status, or for the one that says nothing, every item without a real one. Also shared by both views. */
+export function matchesStatusFilter(item: Pick<ScheduleItem, "status">, status: string, options: readonly StatusOption[]): boolean {
+  if (!status || status === "all") return true;
+  return isBlankStatus(status, options) ? isBlankStatus(item.status, options) : item.status === status;
 }

@@ -2,7 +2,7 @@ import { storage } from "../storage";
 import { userHasPermission } from "../middleware/auth";
 import { db } from "../db";
 import * as schema from "@shared/schema";
-import { withoutInvoiceItems } from "@shared/scheduleVisibility";
+import { withoutInvoiceItems, SCHEDULE_INVOICES_KEY } from "@shared/scheduleVisibility";
 import { eq, and, not, isNull, desc, asc } from "drizzle-orm";
 
 export interface ToolResult {
@@ -11,10 +11,10 @@ export interface ToolResult {
   error?: string;
 }
 
-async function canSeeInvoices(userId: string, companyId: string): Promise<boolean> {
+async function canSeeInvoices(userId: string, companyId: string, key = "projects.invoices"): Promise<boolean> {
   const user = await storage.getUser(userId);
   if (!user || user.companyId !== companyId) return false;
-  return userHasPermission(user, "projects.invoices", "view");
+  return userHasPermission(user, key, "view");
 }
 
 export async function executeTool(
@@ -194,7 +194,7 @@ export async function executeTool(
           .limit(1);
         if (!proj.length) return { success: false, error: "Project not found" };
         const rows = await storage.getScheduleItemsByProject(input.project_id, { limit });
-        const items = rows.some((i) => i.type === "invoice") && !(await canSeeInvoices(userId, companyId)) ? withoutInvoiceItems(rows) : rows;
+        const items = rows.some((i) => i.type === "invoice") && !(await canSeeInvoices(userId, companyId, SCHEDULE_INVOICES_KEY)) ? withoutInvoiceItems(rows) : rows;
         return {
           success: true,
           data: (items as any[]).map((item: any) => ({

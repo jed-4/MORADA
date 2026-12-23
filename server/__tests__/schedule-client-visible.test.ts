@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { clientVisibleItems, withoutInvoiceItems } from "../../shared/scheduleVisibility";
-import { clearedStatus, scheduleRange, scheduleStatusLook, SCHEDULE_PALETTE, statusChange } from "../../client/src/lib/scheduleLook";
+import { clearedStatus, scheduleRange, scheduleItemLook, scheduleStatusLook, statusChange } from "../../client/src/lib/scheduleLook";
 
 let passed = 0;
 function test(name: string, fn: () => void) {
@@ -47,28 +47,23 @@ test("without the invoice permission, claims go and nothing left names one", () 
 
 const options = [
   { key: "s1", name: "Booked", color: "#111111" },
-  { key: "s2", name: "Requested" },
+  { key: "s2", name: "Requested", color: "#E8C170" },
   { key: "s3", name: "Pencilled" },
-  { key: "not_started", name: "Not Started" },
-  { key: "ours", name: "Smith & Co" },
+  { key: "not_started", name: "Unknown", color: "#FF0000" },
+  { key: "completed", name: "Complete", color: "#83C9A2" },
 ];
-test("a status takes the colour of what it means", () => {
-  assert.equal(scheduleStatusLook("s1", options).bar, SCHEDULE_PALETTE.booked.bar);
-  assert.equal(scheduleStatusLook("s2", options).bar, SCHEDULE_PALETTE.requested.bar);
-  assert.equal(scheduleStatusLook("s3", options).bar, SCHEDULE_PALETTE.pencilled.bar);
-  assert.equal(scheduleStatusLook("ours", options, "ours").bar, SCHEDULE_PALETTE.inHouse.bar);
-  assert.equal(scheduleStatusLook("completed", options).label, "Complete");
+test("a status is the colour Field Settings gives it, bar and chip alike", () => {
+  const look = scheduleStatusLook("s1", options);
+  assert.equal(look.bar, "#111111");
+  assert.notEqual(look.chipBg, scheduleStatusLook("s2", options).chipBg);
+  assert.equal(scheduleStatusLook("s1", [{ key: "s1", name: "Booked", color: "#222222" }]).bar, "#222222");
+  // Two with no colour set look the same, whatever they're called.
+  assert.equal(scheduleStatusLook("s3", options).bar, scheduleStatusLook("b", [{ key: "b", name: "Booked" }]).bar);
 });
-test("a renamed status goes by its name, not the key it was made with", () => {
-  const renamed = [
-    { key: "in_progress", name: "Booked" }, { key: "scheduled", name: "Pencilled" }, { key: "on_hold", name: "Requested" },
-    { key: "confirmed", name: "Lighthouse" }, { key: "completed", name: "Handed over" }, { key: "in_house", name: "Smith & Co", color: "#112233" },
-  ];
-  const bars = renamed.map((o) => scheduleStatusLook(o.key, renamed).bar);
-  assert.deepEqual(bars, [...(["booked", "pencilled", "requested", "inHouse", "complete"] as const).map((k) => SCHEDULE_PALETTE[k].bar), "#112233"]);
-  // The schedule's own-crew status is plum only when its name doesn't say otherwise.
-  assert.equal(scheduleStatusLook("in_progress", renamed, "in_progress").bar, SCHEDULE_PALETTE.booked.bar);
-  assert.equal(scheduleStatusLook("in_house", renamed, "in_house").bar, SCHEDULE_PALETTE.inHouse.bar);
+test("a colour picked for one item wins on its bar, not its chip", () => {
+  const look = scheduleItemLook({ status: "s1", color: "#ABCDEF" }, options);
+  assert.equal(look.bar, "#ABCDEF");
+  assert.equal(look.chipBg, scheduleStatusLook("s1", options).chipBg);
 });
 test("Complete ticks an item off, and leaving Complete unticks it", () => {
   assert.deepEqual(statusChange({ status: "s1", progressPercent: 40 }, "completed", options), { status: "completed", progressPercent: 100 });

@@ -10,19 +10,19 @@ import { usePageTitle } from "@/hooks/usePageTitle";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { usePermission } from "@/hooks/use-permission";
 import { dateOrder, placeItem, type RowPlace } from "@shared/scheduleNesting";
-import { withoutInvoiceItems } from "@shared/scheduleVisibility";
-import { computeMoveCascade } from "@/lib/scheduleCascade";
+import { SCHEDULE_INVOICES_KEY, withoutInvoiceItems } from "@shared/scheduleVisibility";
+import { addWorkingDays as addDaysOfWork, baselineVariances, criticalPath, dayNumber, dayString, makeCalendar, planDrag, snapDay, workingLength, type DragKind, type MoveContext } from "@shared/scheduleEngine";
 import { fetchProjectSchedule, projectScheduleKey } from "@/lib/scheduleWarmup";
-import * as workingDaysLib from "@/lib/workingDays";
-import { ScheduleViewProvider, matchesAssigneeFilter, BUSINESS_ASSIGNEE_PREFIX } from "@/contexts/ScheduleViewContext";
-import { type Schedule as ScheduleType, type ScheduleItem, type Contact, type CompanySettings } from "@shared/schema";
+import { ScheduleViewProvider, matchesAssigneeFilter, matchesStatusFilter, BUSINESS_ASSIGNEE_PREFIX } from "@/contexts/ScheduleViewContext";
+import { type Schedule as ScheduleType, type NonWorkingDay, type ScheduleBaseline, type ScheduleBaselineItem, type ScheduleItem, type Contact, type CompanySettings } from "@shared/schema";
 import { DatePicker } from "@/components/DatePicker";
+import { BaselineManager, baselinesKey } from "@/components/schedule/BaselineManager";
 import { ScheduleCalendar } from "@/components/schedule/ScheduleCalendar";
-import { ScheduleItemDrawer, Section, type ItemDependency, type ScheduleItemForm } from "@/components/schedule/ScheduleItemDrawer";
+import { ScheduleItemDrawer, Section, type FormErrors, type ItemDependency, type ScheduleItemForm } from "@/components/schedule/ScheduleItemDrawer";
 import { linkRecord, type PendingLink } from "@/components/schedule/ScheduleLinks";
 import { ScheduleSkeleton } from "@/components/schedule/ScheduleSkeleton";
 import { ScheduleToolbar } from "@/components/schedule/ScheduleToolbar";
-import { clearedStatus, isCompleteStatus, statusChange, type CalendarScale, type ScheduleStatusOption, type ScheduleView, type ScheduleZoom } from "@/lib/scheduleLook";
+import { clearedStatus, isBlankStatus, isCompleteStatus, isItemDone, statusChange, type CalendarScale, type ScheduleStatusOption, type ScheduleView, type ScheduleZoom } from "@/lib/scheduleLook";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
@@ -139,6 +139,8 @@ function installScheduleHistoryGuard(guard: ScheduleHistoryGuard): () => void {
   };
 }
 
+interface ComparePrefs { baselineId?: string | null; critical?: boolean }
+const NO_DAYS: NonWorkingDay[] = [];
 const ymd = (v: unknown) => (v ? new Date(v as string).toISOString().split("T")[0] : "");
 
 /** An item as the drawer's form holds it. Also what "has anything changed?" compares with. */
@@ -260,8 +262,10 @@ export default function Schedule({ templateId, templateName, templateLead, templ
   
   const [newStepName, setNewStepName] = useState("");
   const [showBaselineDialog, setShowBaselineDialog] = useState(false);
-  const [activeBaselineId, setActiveBaselineId] = useState<string | null>(null);
-  const [baselineName, setBaselineName] = useState("");
+  /** The item last clicked. A click picks it out; a double-click opens it. */
+  const [pickedId, setPickedId] = useState<string | null>(null);
+  /** Save was pressed with something missing: say what, beside each field, until it's filled in. */
+  const [showMissing, setShowMissing] = useState(false);
 
   // Fetch all schedules for project to detect preconstruction
   const { data: allProjectSchedules = [] } = useQuery<ScheduleType[]>({
@@ -469,7 +473,7 @@ export default function Schedule({ templateId, templateName, templateLead, templ
 
   // Claims on the schedule: only for a role that has invoices (the server
   // leaves them out otherwise), and only while this person wants to see them.
-  const canSeeInvoices = usePermission("projects.invoices", "view");
+  const canSeeInvoices = usePermission(SCHEDULE_INVOICES_KEY, "view");
   const invoicePrefKey = ["/api/user-view-preferences", "schedule-invoices"];
   const { data: invoicePref } = useQuery<{ preferences?: { hidden?: boolean } } | null>({ queryKey: invoicePrefKey, enabled: canSeeInvoices });
   const showInvoices = canSeeInvoices && !invoicePref?.preferences?.hidden;
@@ -536,15 +540,20 @@ export default function Schedule({ templateId, templateName, templateLead, templ
       id: opt.id || opt.key,
       value: opt.key || opt.value,
       label: opt.name || opt.label,
-      color: opt.color
+      color: opt.color,
+      isCompleted: opt.isCompleted,
     }));
   }, [rawStatusOptions]);
 
   const statuses = useMemo<ScheduleStatusOption[]>(
-    () => statusOptions.map((o: any) => ({ key: o.value, name: o.label, color: o.color })),
+    () => statusOptions.map((o: any) => ({ key: o.value, name: o.label, color: o.color, isCompleted: o.isCompleted })),
     [statusOptions],
   );
-  const inHouseStatus = schedule?.businessAssignStatus ?? null;
+  /** What there is to choose from: the ones that say something, then one that says nothing. */
+  const statusChoices = useMemo(() => [
+    ...statuses.filter((o) => !isBlankStatus(o.key, statuses)).map((o) => ({ value: o.key, label: o.name || o.key, color: o.color })),
+    { value: clearedStatus(statuses), label: "No status", color: null },
+  ], [statuses]);
 
   // Create schedule if it doesn't exist
   const createScheduleMutation = useMutation({
@@ -794,17 +803,16 @@ export default function Schedule({ templateId, templateName, templateLead, templ
     onMutate: () => formRef.current,
     mutationFn: async (data: any) => {
       if (!editingItem) throw new Error("No item selected");
-      const { _originalStart: _os, _originalEnd: _oe, ...body } = data;
       const response = await fetch(`/api/schedule-items/${editingItem.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify(body),
+        body: JSON.stringify(data),
       });
       if (!response.ok) throw new Error("Failed to update item");
       return response.json() as Promise<ScheduleItem>;
     },
-    onSuccess: async (updatedItem, variables, sentForm) => {
+    onSuccess: async (updatedItem, _sent, sentForm) => {
       // Linked tasks are reflowed server-side on every schedule-item update (see
       // reflowLinkedTasks), so this path no longer PATCHes them itself — doing it
       // here only ever covered this one modal and missed every Gantt drag.
@@ -812,44 +820,7 @@ export default function Schedule({ templateId, templateName, templateLead, templ
         queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/tasks`] });
       }
 
-      const origStart: Date | null = variables._originalStart ?? null;
-      const origEnd: Date | null = variables._originalEnd ?? null;
-      if ((origStart || origEnd) && updatedItem.startDate && updatedItem.endDate) {
-        const effectiveOrigStart = origStart ?? new Date(updatedItem.startDate as string);
-        const effectiveOrigEnd = origEnd ?? new Date(updatedItem.endDate as string);
-        const cacheKey = schedule?.id
-          ? [`/api/schedules/${schedule.id}/items`]
-          : [`/api/projects/${projectId}/schedule-items`];
-        const currentItems: ScheduleItem[] =
-          queryClient.getQueryData<ScheduleItem[]>(cacheKey) ?? scheduleItems;
-
-        const cascadeUpdates = computeMoveCascade({
-          movedItemId: updatedItem.id,
-          originalStart: effectiveOrigStart,
-          originalEnd: effectiveOrigEnd,
-          newStart: new Date(updatedItem.startDate as string),
-          newEnd: new Date(updatedItem.endDate as string),
-          allItems: currentItems,
-          isNonWorking: isNonWorkingDay,
-        });
-
-        if (cascadeUpdates.length > 0) {
-          queryClient.setQueryData<ScheduleItem[]>(cacheKey, prev =>
-            prev
-              ? prev.map(it => {
-                  const u = cascadeUpdates.find(a => a.id === it.id);
-                  return u ? { ...it, startDate: u.startDate, endDate: u.endDate } : it;
-                })
-              : prev
-          );
-          await Promise.all(
-            cascadeUpdates.map(u =>
-              apiRequest(`/api/schedule-items/${u.id}`, "PATCH", { startDate: u.startDate, endDate: u.endDate })
-            )
-          );
-        }
-      }
-
+      // What follows it was moved by the server, from the same rules a drag uses.
       invalidateScheduleItems();
       // Anything typed while the save was on its way stays, as an unsaved change.
       if (sentForm && editingIdRef.current === updatedItem.id && JSON.stringify(sentForm) !== JSON.stringify(formRef.current)) {
@@ -962,14 +933,15 @@ export default function Schedule({ templateId, templateName, templateLead, templ
     itemStateMutation.mutate({ id, change });
   };
   const setItemStatus = (item: ScheduleItem, status: string) => changeState(item.id, statusChange(item, status, statuses));
-  const toggleItemDone = (item: ScheduleItem, done: boolean) => {
+  const doneChange = (item: Pick<ScheduleItem, "status">, done: boolean): Partial<ScheduleItem> => {
     const finished = statuses.find((o) => isCompleteStatus(o.key, statuses))?.key;
     const change: Partial<ScheduleItem> = { progressPercent: done ? 100 : 0 };
     // An item that says Complete and isn't ticked (or the reverse) would be two answers.
     if (done && finished) change.status = finished;
     if (!done && isCompleteStatus(item.status, statuses)) change.status = clearedStatus(statuses);
-    changeState(item.id, change);
+    return change;
   };
+  const toggleItemDone = (item: ScheduleItem, done: boolean) => changeState(item.id, doneChange(item, done));
 
   // One at a time: each move is worked out from the order the last one left.
   const moveItemMutation = useMutation({
@@ -992,6 +964,30 @@ export default function Schedule({ templateId, templateName, templateLead, templ
     const byId = new Map(updates.map((u) => [u.id, u]));
     showNow((items) => items.map((i) => ({ ...i, ...byId.get(i.id) })));
     moveItemMutation.mutate({ id, place });
+  };
+
+  // Dropping a bar. It goes in the same queue as reordering, so quick drags are
+  // saved one after another, each worked out from what the last one left.
+  const rescheduleMutation = useMutation({
+    mutationKey: ["schedule-row"],
+    scope: { id: "schedule-row-move" },
+    mutationFn: ({ id, kind, day }: { id: string; kind: DragKind; day: number }) =>
+      apiRequest(`/api/schedule-items/${id}/reschedule`, "POST", { kind, day: dayString(day) }),
+    onError: (error: Error) => toast({ title: "That move wasn't saved", description: error.message, variant: "destructive" }),
+    onSettled: settleRows,
+  });
+  const reschedule = (id: string, kind: DragKind, day: number) => {
+    // From the rows as they are now: another drop may have landed since this was drawn.
+    const items = queryClient.getQueryData<ScheduleItem[]>([`/api/schedules/${schedule?.id}/items`]) ?? scheduleItems;
+    const plan = planDrag({ ...moves, items }, id, kind, day);
+    if (!plan?.moved.length) return plan;
+    const to = new Map(plan.moved.map((m) => [m.id, m]));
+    showNow((rows) => rows.map((i) => {
+      const at = to.get(i.id);
+      return at ? { ...i, startDate: `${at.startDate}T00:00:00.000Z`, endDate: `${at.endDate}T00:00:00.000Z` } as unknown as ScheduleItem : i;
+    }));
+    rescheduleMutation.mutate({ id, kind, day });
+    return plan;
   };
 
   // Add step mutation
@@ -1056,22 +1052,29 @@ export default function Schedule({ templateId, templateName, templateLead, templ
     reorderStepMutation.mutate({ id: swapStep.id, sortOrder: currentOrder });
   };
 
-  // Bulk delete mutation
-  const bulkStatusMutation = useMutation({
-    mutationFn: async ({ itemIds, status }: { itemIds: string[]; status: string }) => {
-      await Promise.all(
-        itemIds.map(id => apiRequest(`/api/schedule-items/${id}`, "PATCH", statusChange(scheduleItems.find((i) => i.id === id) ?? {}, status, statuses)))
-      );
-    },
-    onSuccess: (_data, variables) => {
+  const changeMany = async (itemIds: string[], change: (item: ScheduleItem) => Partial<ScheduleItem>) => {
+    await Promise.all(scheduleItems.filter((i) => itemIds.includes(i.id)).map((i) => apiRequest(`/api/schedule-items/${i.id}`, "PATCH", change(i))));
+  };
+  const bulkDone = {
+    onSuccess: (_data: unknown, { itemIds }: { itemIds: string[] }) => {
       invalidateScheduleItems();
       setSelectedItems(new Set());
-      toast({ title: `${variables.itemIds.length} items updated` });
+      toast({ title: `${itemIds.length} item${itemIds.length === 1 ? "" : "s"} updated` });
     },
     onError: () => {
+      invalidateScheduleItems();
       toast({ title: "Failed to update items", variant: "destructive" });
     },
+  };
+  const bulkStatusMutation = useMutation({
+    mutationFn: ({ itemIds, status }: { itemIds: string[]; status: string }) => changeMany(itemIds, (i) => statusChange(i, status, statuses)),
+    ...bulkDone,
   });
+  const bulkDoneMutation = useMutation({
+    mutationFn: ({ itemIds, done }: { itemIds: string[]; done: boolean }) => changeMany(itemIds, (i) => doneChange(i, done)),
+    ...bulkDone,
+  });
+  const allPickedDone = selectedItems.size > 0 && scheduleItems.every((i) => !selectedItems.has(i.id) || isItemDone(i, statuses));
 
   const bulkDeleteMutation = useMutation({
     mutationFn: async (itemIds: string[]) => {
@@ -1133,7 +1136,7 @@ export default function Schedule({ templateId, templateName, templateLead, templ
     },
   });
 
-  const { data: nonWorkingDays = [], refetch: refetchNonWorkingDays } = useQuery({
+  const { data: nonWorkingDays = NO_DAYS, refetch: refetchNonWorkingDays } = useQuery<NonWorkingDay[]>({
     queryKey: [`/api/companies/${user?.companyId}/non-working-days?scheduleId=${schedule?.id}`],
     // Holidays are real dates; a template's dates are offsets from an anchor.
     enabled: !!user?.companyId && !!schedule?.id && !isTemplate,
@@ -1142,25 +1145,30 @@ export default function Schedule({ templateId, templateName, templateLead, templ
   const companyHolidays = (nonWorkingDays as any[]).filter((d: any) => !d.scheduleId);
   const scheduleSpecificDays = (nonWorkingDays as any[]).filter((d: any) => d.scheduleId);
 
-  // Working-day math is shared with Gantt.tsx and scheduleCascade.ts —
-  // see client/src/lib/workingDays.ts.
-  // NOTE: this page's calendar deliberately checks only the weekend flags and
-  // does NOT consult the fetched non-working-day (holiday) list, matching its
-  // historical behaviour. Gantt.tsx's calendar includes holidays.
-  const isNonWorkingDay = (date: Date): boolean =>
-    workingDaysLib.isNonWorkingDay(date, {
-      includeSaturday: schedule?.includeSaturday,
-      includeSunday: schedule?.includeSunday,
-    });
+  /** The whole schedule and its working week: what every move, length and gap is worked out from. */
+  const calendar = useMemo(() => ({
+    includeSaturday: schedule?.includeSaturday,
+    includeSunday: schedule?.includeSunday,
+    holidays: nonWorkingDays.map((d) => d.date),
+  }), [schedule?.includeSaturday, schedule?.includeSunday, nonWorkingDays]);
+  const calendarOf = useMemo(() => makeCalendar(calendar), [calendar]);
+  const moves = useMemo<MoveContext>(
+    () => ({ items: scheduleItems, calendar, isDone: (i) => isItemDone(i, statuses) }),
+    [scheduleItems, calendar, statuses],
+  );
 
-  const addWorkingDays = (date: Date, days: number): Date =>
-    workingDaysLib.addWorkingDays(date, days, isNonWorkingDay);
-
-  // Inclusive of BOTH start and end (D0 -> D0 = 1); returns 0 when start > end.
-  // This differs from Gantt.tsx's end-exclusive count — callers here use the
-  // result directly as a duration in working days.
-  const countWorkingDays = (start: Date, end: Date): number =>
-    workingDaysLib.countWorkingDays(start, end, isNonWorkingDay, { inclusive: true });
+  // The drawer's dates. They go by the item in the form, which may work weekends when the schedule doesn't.
+  type Week = { useWorkingDaysOverride?: boolean | null };
+  /** `days` working days on from a date, or back. A day off counts as the working day it leads to. */
+  const addWorkingDays = (date: Date, days: number, item: Week = formData): Date => {
+    const isOff = calendarOf(item);
+    return new Date(dayString(addDaysOfWork(snapDay(dayNumber(date)!, days < 0 ? -1 : 1, isOff), days, isOff)));
+  };
+  /** Counts both ends; 0 when they're the wrong way round. */
+  const countWorkingDays = (start: Date, end: Date, item: Week = formData): number => {
+    const span = { start: dayNumber(start)!, end: dayNumber(end)! };
+    return span.end < span.start ? 0 : workingLength(span, calendarOf(item));
+  };
 
   const { data: companySettings } = useQuery<CompanySettings>({
     queryKey: ["/api/company-settings"],
@@ -1215,38 +1223,40 @@ export default function Schedule({ templateId, templateName, templateLead, templ
     queryKey: ["/api/schedule-templates"],
   });
 
-  const { data: baselines = [] } = useQuery({
-    queryKey: [`/api/schedules/${schedule?.id}/baselines`],
-    enabled: !!schedule?.id,
+  const { data: baselines = [] } = useQuery<ScheduleBaseline[]>({
+    queryKey: baselinesKey(schedule?.id),
+    enabled: !!schedule?.id && !isTemplate,
   });
 
-  const { data: baselineItems = [] } = useQuery({
+  // What this person has the schedule showing: a baseline to compare with, and
+  // the critical path. Theirs alone, and still there after a reload.
+  const comparePrefKey = ["/api/user-view-preferences", `schedule-compare-${schedule?.id}`];
+  const { data: comparePref } = useQuery<{ preferences?: ComparePrefs } | null>({ queryKey: comparePrefKey, enabled: !!schedule?.id });
+  const saveComparePref = useMutation({
+    scope: { id: "schedule-compare" },
+    mutationFn: (preferences: ComparePrefs) => apiRequest("/api/user-view-preferences", "POST", { viewKey: `schedule-compare-${schedule?.id}`, preferences }),
+    onError: () => toast({ title: "That choice wasn't saved", description: "It'll be back as it was next time.", variant: "destructive" }),
+  });
+  const setCompare = (change: ComparePrefs) => {
+    const next = { ...queryClient.getQueryData<{ preferences?: ComparePrefs } | null>(comparePrefKey)?.preferences, ...change };
+    queryClient.cancelQueries({ queryKey: comparePrefKey });
+    queryClient.setQueryData(comparePrefKey, { preferences: next });
+    saveComparePref.mutate(next);
+  };
+  const showCritical = !!comparePref?.preferences?.critical;
+  // One that has since been deleted is no baseline.
+  const activeBaselineId = baselines.find((b) => b.id === comparePref?.preferences?.baselineId)?.id ?? null;
+  const setActiveBaselineId = (baselineId: string | null) => setCompare({ baselineId });
+
+  const { data: baselineItems } = useQuery<ScheduleBaselineItem[]>({
     queryKey: [`/api/baselines/${activeBaselineId}/items`],
     enabled: !!activeBaselineId,
   });
-
-  const createBaselineMutation = useMutation({
-    mutationFn: async (data: { name: string }) => {
-      return await apiRequest(`/api/schedules/${schedule?.id}/baselines`, "POST", data);
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: [`/api/schedules/${schedule?.id}/baselines`] });
-      setShowBaselineDialog(false);
-      setBaselineName("");
-      toast({ title: "Baseline created", description: "Schedule snapshot saved." });
-    },
-  });
-
-  const deleteBaselineMutation = useMutation({
-    mutationFn: async (id: string) => {
-      return await apiRequest(`/api/baselines/${id}`, "DELETE");
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: [`/api/schedules/${schedule?.id}/baselines`] });
-      if (activeBaselineId) setActiveBaselineId(null);
-      toast({ title: "Baseline deleted" });
-    },
-  });
+  const variance = useMemo(
+    () => (activeBaselineId && baselineItems ? baselineVariances(scheduleItems, baselineItems, calendar) : null),
+    [activeBaselineId, baselineItems, scheduleItems, calendar],
+  );
+  const critical = useMemo(() => (showCritical ? criticalPath(moves) : null), [showCritical, moves]);
 
   // Save current schedule as template
   const saveTemplateMutation = useMutation({
@@ -1313,6 +1323,14 @@ export default function Schedule({ templateId, templateName, templateLead, templ
     setDurationInput("1");
     setNewItemDependencies([]);
     setPendingLinks([]);
+    setShowMissing(false);
+  };
+
+  const missing: FormErrors = {
+    name: formData.name.trim() ? undefined : "Give the item a title",
+    startDate: formData.startDate ? undefined : isTemplate ? "Choose a start day" : "Choose a start date",
+    endDate: formData.endDate ? undefined : isTemplate ? "Choose an end day" : "Choose an end date",
+    duration: parseInt(durationInput, 10) > 0 ? undefined : "At least 1 working day",
   };
 
   // Handle submit
@@ -1326,24 +1344,11 @@ export default function Schedule({ templateId, templateName, templateLead, templ
       return;
     }
 
-    if (!formData.name || !formData.startDate || !formData.endDate) {
-      toast({
-        title: "Validation Error",
-        description: "Please fill in all required fields",
-        variant: "destructive",
-      });
+    if (Object.values(missing).some(Boolean)) {
+      setShowMissing(true);
       return;
     }
-
-    const dur = parseInt(durationInput, 10);
-    if (!dur || dur <= 0) {
-      toast({
-        title: "Validation Error",
-        description: "Duration must be at least 1 day",
-        variant: "destructive",
-      });
-      return;
-    }
+    setShowMissing(false);
 
     const data: any = {
       scheduleId: schedule.id,
@@ -1357,12 +1362,6 @@ export default function Schedule({ templateId, templateName, templateLead, templ
     };
 
     if (editingItem && editingItem.id) {
-      if (editingItem.startDate) {
-        data._originalStart = new Date(editingItem.startDate as string);
-      }
-      if (editingItem.endDate) {
-        data._originalEnd = new Date(editingItem.endDate as string);
-      }
       updateItemMutation.mutate(data);
     } else {
       const deps = editingItem?.dependencies 
@@ -1498,7 +1497,7 @@ export default function Schedule({ templateId, templateName, templateLead, templ
         if (!nameMatch && !descMatch && !assigneeMatch) return false;
       }
       
-      if (filters.status !== "all" && item.status !== filters.status) return false;
+      if (!matchesStatusFilter(item, filters.status, statuses)) return false;
       if (!matchesAssigneeFilter(item, filters.assignee)) return false;
       if (filters.type !== "all" && item.type !== filters.type) return false;
       
@@ -1529,14 +1528,14 @@ export default function Schedule({ templateId, templateName, templateLead, templ
             if (itemEnd < monthStart || itemStart >= monthEnd) return false;
             break;
           case "overdue":
-            if (itemEnd >= now || item.status === "completed") return false;
+            if (itemEnd >= now || isItemDone(item, statuses)) return false;
             break;
         }
       }
       
       return true;
     });
-  }, [shownItems, filters, searchQuery]);
+  }, [shownItems, filters, searchQuery, statuses]);
 
   // A match inside a phase brings its phase with it, or the list would have nowhere to put it.
   const listItems = useMemo(() => {
@@ -1579,7 +1578,9 @@ export default function Schedule({ templateId, templateName, templateLead, templ
   const openItem = (item: ScheduleItem) => {
     if (showItemDialog && savedItem?.id === item.id) return;
     leaveItem(() => {
+      setPickedId(item.id);
       setPendingAutoLink(null);
+      setShowMissing(false);
       setEditingItem(item);
       setShowItemDialog(true);
     });
@@ -1647,26 +1648,24 @@ export default function Schedule({ templateId, templateName, templateLead, templ
   };
   /** The dates an item takes when it starts `lag` working days after another ends. */
   const datesAfter = (end: string | Date, lag: number) => {
-    const start = addWorkingDays(new Date(end), lag + 1);
+    const isOff = calendarOf(formData);
+    const start = dayString(addDaysOfWork(snapDay(dayNumber(end)! + 1, 1, isOff), lag, isOff));
     const length = formData.startDate && formData.endDate ? countWorkingDays(new Date(formData.startDate), new Date(formData.endDate)) : 1;
-    return { startDate: ymd(start), endDate: ymd(addWorkingDays(start, Math.max(0, length - 1))) };
+    return { startDate: start, endDate: ymd(addWorkingDays(new Date(start), Math.max(0, length - 1))) };
   };
   const commitLag = async (id: string, lag: number) => {
     const saved = savedItem && ((scheduleItems.find((i) => i.id === savedItem.id)?.dependencies as ItemDependency[]) ?? []).find((d) => d.id === id);
     if (saved && (Number(saved.lag) || 0) === lag) return; // only looked at
     const deps = dependencies.map((d) => (d.id === id ? { ...d, lag } : d));
     const before = scheduleItems.find((i) => i.id === id);
-    const dates = before?.endDate ? datesAfter(before.endDate, lag) : null;
     if (!savedItem) {
       setDependencies(deps);
-      if (dates) setFormData((f) => ({ ...f, ...dates }));
+      if (before?.endDate) setFormData((f) => ({ ...f, ...datesAfter(before.endDate, lag) }));
       return;
     }
     try {
-      let updated = await apiRequest(`/api/schedule-items/${savedItem.id}/dependencies/${id}`, "PATCH", { lag });
-      if (dates) updated = await apiRequest(`/api/schedule-items/${savedItem.id}`, "PATCH", dates);
-      patchEditingItem({ ...updated, dependencies: deps });
-      if (dates) setFormData((f) => ({ ...f, ...dates }));
+      // The server puts the item where its links now say, and hands back its dates.
+      patchEditingItem({ ...await apiRequest(`/api/schedule-items/${savedItem.id}/dependencies/${id}`, "PATCH", { lag }), dependencies: deps });
       invalidateScheduleItems();
     } catch {
       toast({ title: "Failed to update lag", variant: "destructive" });
@@ -1687,13 +1686,18 @@ export default function Schedule({ templateId, templateName, templateLead, templ
   if (scheduleLoading || itemsLoading) return <ScheduleSkeleton />;
 
   const activeFilterCount =
-    [filters.assignee, filters.status, filters.type, filters.dateRange].filter((f) => f !== "all").length + (activeBaselineId ? 1 : 0) + (canSeeInvoices && !showInvoices ? 1 : 0);
+    [filters.assignee, filters.status, filters.type, filters.dateRange].filter((f) => f !== "all").length + (activeBaselineId ? 1 : 0) + (showCritical ? 1 : 0) + (canSeeInvoices && !showInvoices ? 1 : 0);
   const hasActiveFilters = activeFilterCount > 0;
   const selecting = activeView === "list" && (selectMode || selectedItems.size > 0);
   const clearSelection = () => { setSelectedItems(new Set()); setSelectMode(false); };
   const saveSchedule = () => {
     if (formIsDirty) {
       toast({ title: "Finish the open item first", description: "Save or cancel it, then save the schedule." });
+      return;
+    }
+    // A bar dropped a moment ago is still being saved. Lock the schedule behind it, not in front.
+    if (rescheduleMutation.isPending) {
+      toast({ title: "Still saving your last move", description: "Try again in a moment." });
       return;
     }
     editCommitMutation.mutate();
@@ -1726,6 +1730,12 @@ export default function Schedule({ templateId, templateName, templateLead, templ
         setZoom,
         collapseAll,
         openItemId: showItemDialog ? savedItem?.id ?? null : null,
+        pickedId,
+        setPickedId,
+        moves,
+        reschedule,
+        critical,
+        variance,
       }}
     >
       <div className="relative flex flex-col h-full bg-background overflow-hidden">
@@ -1750,12 +1760,18 @@ export default function Schedule({ templateId, templateName, templateLead, templ
           onSearchOpen={setSearchOpen}
           filterCount={activeFilterCount}
           filterPanel={<>
-                    {canSeeInvoices && (
-                      <div className="flex items-center justify-between border-b pb-3">
-                        <Label htmlFor="show-invoices" className="text-xs">Show invoices</Label>
-                        <Switch id="show-invoices" checked={showInvoices} onCheckedChange={setShowInvoices} data-testid="switch-show-invoices" />
+                    <div className="space-y-2.5 border-b pb-3">
+                      {canSeeInvoices && (
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor="show-invoices" className="text-xs">Show invoices</Label>
+                          <Switch id="show-invoices" checked={showInvoices} onCheckedChange={setShowInvoices} data-testid="switch-show-invoices" />
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between">
+                        <Label htmlFor="show-critical" className="text-xs" title="The work that can't slip a day without the job finishing later">Critical path</Label>
+                        <Switch id="show-critical" checked={showCritical} onCheckedChange={(critical) => { setCompare({ critical }); if (critical) setActiveView("gantt"); }} data-testid="switch-critical-path" />
                       </div>
-                    )}
+                    </div>
                     <div className="space-y-1">
                       <Label className="text-xs text-muted-foreground">Assignee</Label>
                       <Select value={filters.assignee} onValueChange={(value) => setFilters({ ...filters, assignee: value })}>
@@ -1785,21 +1801,7 @@ export default function Schedule({ templateId, templateName, templateLead, templ
                         </SelectTrigger>
                         <SelectContent>
                           <SelectItem value="all">All Statuses</SelectItem>
-                          {statusOptions.length > 0 ? (
-                            statusOptions.map((opt: any) => (
-                              <SelectItem key={opt.id} value={opt.value}>
-                                {opt.label}
-                              </SelectItem>
-                            ))
-                          ) : (
-                            <>
-                              <SelectItem value="not_started">Not Started</SelectItem>
-                              <SelectItem value="in_progress">In Progress</SelectItem>
-                              <SelectItem value="completed">Completed</SelectItem>
-                              <SelectItem value="on_hold">On Hold</SelectItem>
-                              <SelectItem value="cancelled">Cancelled</SelectItem>
-                            </>
-                          )}
+                          {statusChoices.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
                         </SelectContent>
                       </Select>
                     </div>
@@ -1835,7 +1837,7 @@ export default function Schedule({ templateId, templateName, templateLead, templ
                         </SelectContent>
                       </Select>
                     </div>
-                    {(baselines as any[]).length > 0 && (
+                    {baselines.length > 0 && (
                       <div className="space-y-1">
                         <Label className="text-xs text-muted-foreground">Baseline</Label>
                         <Select
@@ -1847,7 +1849,7 @@ export default function Schedule({ templateId, templateName, templateLead, templ
                           </SelectTrigger>
                           <SelectContent>
                             <SelectItem value="none">No Baseline</SelectItem>
-                            {(baselines as any[]).map((b: any) => (
+                            {baselines.map((b) => (
                               <SelectItem key={b.id} value={b.id}>
                                 {b.name} ({new Date(b.createdAt).toLocaleDateString('en-AU')})
                               </SelectItem>
@@ -1861,7 +1863,7 @@ export default function Schedule({ templateId, templateName, templateLead, templ
                         type="button"
                         onClick={() => {
                           setFilters({ status: 'all', assignee: 'all', type: 'all', dateRange: 'all' });
-                          setActiveBaselineId(null);
+                          setCompare({ baselineId: null, critical: false });
                           if (canSeeInvoices && !showInvoices) setShowInvoices(true);
                         }}
                         className="w-full text-xs text-primary hover:underline pt-1"
@@ -1975,8 +1977,10 @@ export default function Schedule({ templateId, templateName, templateLead, templ
                       templateCalendar={isTemplate ? templateCalendar : undefined}
                       noteCounts={noteCounts}
                       statuses={statuses}
-                      inHouseStatus={inHouseStatus}
-                      workingDaysOf={(i) => (i.startDate && i.endDate ? countWorkingDays(new Date(i.startDate), new Date(i.endDate)) : 0)}
+                      workingDaysOf={(i) => (i.startDate && i.endDate ? countWorkingDays(new Date(i.startDate), new Date(i.endDate), i) : 0)}
+                      variance={variance}
+                      pickedId={pickedId}
+                      onPick={setPickedId}
                       openItemId={showItemDialog ? savedItem?.id ?? null : null}
                       selectedItems={selectedItems}
                       selecting={selecting}
@@ -2007,8 +2011,6 @@ export default function Schedule({ templateId, templateName, templateLead, templ
             {activeView === "gantt" && (
               <Gantt
                 onEditItem={openItem}
-                baselineItems={activeBaselineId ? baselineItems as any[] : []}
-                nonWorkingDays={nonWorkingDays as any[]}
                 isTemplate={isTemplate}
               />
             )}
@@ -2021,11 +2023,12 @@ export default function Schedule({ templateId, templateName, templateLead, templ
                 scale={calendarScale}
                 onScale={setCalendarScale}
                 statusOptions={statuses}
-                inHouseStatus={inHouseStatus}
                 weekStartsOn={weekStartDay}
                 opensOn={calendarOpensOn}
                 todayKey={calendarTodayKey}
                 openItemId={showItemDialog ? savedItem?.id ?? null : null}
+                pickedId={pickedId}
+                onPick={setPickedId}
                 onOpen={openItem}
                 templateDay={isTemplate ? templateDayOf : undefined}
                 templateTitle={isTemplate ? templateCalendarTitle : undefined}
@@ -2046,8 +2049,8 @@ export default function Schedule({ templateId, templateName, templateLead, templ
             items={scheduleItems}
             parentOptions={parentOptions}
             statusOptions={statuses}
-            inHouseStatus={inHouseStatus}
             form={formData}
+            errors={showMissing ? missing : {}}
             onForm={(patch) => setFormData((f) => ({ ...f, ...patch }))}
             duration={durationInput}
             onDuration={setDurationInput}
@@ -2670,32 +2673,16 @@ export default function Schedule({ templateId, templateName, templateLead, templ
         scheduleId={schedule?.id}
       />
 
-      <Dialog open={showBaselineDialog} onOpenChange={setShowBaselineDialog}>
-        <DialogContent className="max-w-sm">
-          <DialogHeader>
-            <DialogTitle>Create Baseline</DialogTitle>
-            <DialogDescription>
-              Save a snapshot of the current schedule for comparison.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3">
-            <div className="space-y-2">
-              <Label>Baseline Name</Label>
-              <Input
-                value={baselineName}
-                onChange={(e) => setBaselineName(e.target.value)}
-                placeholder={`Baseline ${new Date().toLocaleDateString('en-AU')}`}
-              />
-            </div>
-            <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setShowBaselineDialog(false)}>Cancel</Button>
-              <Button onClick={() => createBaselineMutation.mutate({ name: baselineName || `Baseline ${new Date().toLocaleDateString('en-AU')}` })}>
-                Create Baseline
-              </Button>
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
+      {schedule?.id && !isTemplate && (
+        <BaselineManager
+          open={showBaselineDialog}
+          onOpenChange={setShowBaselineDialog}
+          scheduleId={schedule.id}
+          baselines={baselines}
+          activeId={activeBaselineId}
+          onActivate={setActiveBaselineId}
+        />
+      )}
 
       <Dialog open={showWorkingDaysDialog} onOpenChange={setShowWorkingDaysDialog}>
         <DialogContent className="max-w-lg">
@@ -2994,21 +2981,13 @@ export default function Schedule({ templateId, templateName, templateLead, templ
             variant="ghost"
             className="h-7 px-2 text-xs"
             onClick={() => {
-              const allCompleted = Array.from(selectedItems).every(id =>
-                scheduleItems.find((i: ScheduleItem) => i.id === id)?.status === 'completed'
-              );
-              bulkStatusMutation.mutate({
-                itemIds: Array.from(selectedItems),
-                status: allCompleted ? 'not_started' : 'completed',
-              });
+              bulkDoneMutation.mutate({ itemIds: Array.from(selectedItems), done: !allPickedDone });
             }}
-            disabled={bulkStatusMutation.isPending || !selectedItems.size}
+            disabled={bulkDoneMutation.isPending || !selectedItems.size}
             data-testid="button-bulk-toggle-complete"
           >
             <Check className="w-3 h-3 mr-1" />
-            {Array.from(selectedItems).every(id =>
-              scheduleItems.find((i: ScheduleItem) => i.id === id)?.status === 'completed'
-            ) ? 'Mark incomplete' : 'Mark complete'}
+            {allPickedDone ? 'Mark incomplete' : 'Mark complete'}
           </Button>
           <div className="w-px h-4 bg-border" />
           <Button

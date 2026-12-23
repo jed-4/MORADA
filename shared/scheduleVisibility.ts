@@ -20,6 +20,12 @@
  * `ScheduleVisibilityMode`.
  */
 
+/**
+ * "View Schedule Invoices" (Roles & Permissions): progress claims on a schedule,
+ * as rows and as chips with amounts. Off for every role until someone ticks it.
+ */
+export const SCHEDULE_INVOICES_KEY = "projects.schedule_invoices";
+
 /** Item types that behave like appointments rather than spans of work. */
 export const APPOINTMENT_TYPES = ["milestone", "inspection", "delivery", "meeting"] as const;
 

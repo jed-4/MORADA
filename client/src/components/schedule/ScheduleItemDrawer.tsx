@@ -14,6 +14,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, Copy, Minus, MoreHorizontal, Pencil, Plus, Trash2, X } from "lucide-react";
 import type { ScheduleItem } from "@shared/schema";
 import { auDateTime } from "@shared/auDate";
+import { SCHEDULE_INVOICES_KEY } from "@shared/scheduleVisibility";
 import { templateDayNumber, type DayCalendar } from "@shared/scheduleTemplateDates";
 import { DatePicker } from "@/components/DatePicker";
 import { ContactSelect } from "@/components/ContactSelect";
@@ -26,7 +27,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { usePermission } from "@/hooks/use-permission";
-import { SCHEDULE_PALETTE, statusChange, scheduleDay, dayRange, scheduleStatusLook, type ScheduleStatusOption } from "@/lib/scheduleLook";
+import { clearedStatus, isBlankStatus, statusChange, scheduleDay, dayRange, scheduleStatusLook, type ScheduleStatusOption } from "@/lib/scheduleLook";
 import { cn } from "@/lib/utils";
 
 export interface ScheduleItemForm {
@@ -46,6 +47,9 @@ export interface ScheduleItemForm {
   clientVisible: boolean;
 }
 
+/** What's missing, said beside the field it's missing from. */
+export type FormErrors = Partial<Record<"name" | "startDate" | "endDate" | "duration", string>>;
+
 export interface ItemDependency { id: string; type?: string; lag?: number | ""; _name?: string }
 
 const TYPES = [
@@ -58,7 +62,7 @@ const TYPES = [
 ];
 /** A role without invoices isn't offered claims as a type. */
 const useTypes = () => {
-  const invoices = usePermission("projects.invoices", "view");
+  const invoices = usePermission(SCHEDULE_INVOICES_KEY, "view");
   return invoices ? TYPES : TYPES.filter((t) => t.id !== "invoice");
 };
 const PRIORITIES = [
@@ -86,8 +90,8 @@ export interface ScheduleItemDrawerProps {
   items: ScheduleItem[];
   parentOptions: { id: string; name: string; depth: number }[];
   statusOptions: ScheduleStatusOption[];
-  inHouseStatus?: string | null;
   form: ScheduleItemForm;
+  errors: FormErrors;
   onForm: (patch: Partial<ScheduleItemForm>) => void;
   duration: string;
   onDuration: (v: string) => void;
@@ -185,7 +189,7 @@ export function ScheduleItemDrawer(p: ScheduleItemDrawerProps) {
 // ── header ──────────────────────────────────────────────────────────────────
 
 function Header({ item, phase, isPhase, readOnly, ...p }: ScheduleItemDrawerProps & { item: ScheduleItem; phase?: ScheduleItem; isPhase: boolean; readOnly: boolean }) {
-  const look = scheduleStatusLook(p.form.status, p.statusOptions, p.inHouseStatus);
+  const look = scheduleStatusLook(p.form.status, p.statusOptions);
   const setProgress = (n: number) => p.onForm({ progressPercent: Math.min(100, Math.max(0, n)) });
   return (
     <div className={cn("border-b pb-3.5 pl-[22px] pr-[18px] pt-4", line)}>
@@ -221,6 +225,7 @@ function Header({ item, phase, isPhase, readOnly, ...p }: ScheduleItemDrawerProp
           data-testid="input-item-name"
         />
       )}
+      {!readOnly && <Problem>{p.errors.name}</Problem>}
       {!isPhase && (
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <DropdownMenu>
@@ -235,9 +240,9 @@ function Header({ item, phase, isPhase, readOnly, ...p }: ScheduleItemDrawerProp
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="min-w-[150px]">
-              {p.statusOptions.map((o) => (
+              {choices(p.statusOptions).map((o) => (
                 <DropdownMenuItem key={o.key} onClick={() => p.onForm(statusChange(p.form, o.key, p.statusOptions))} data-testid={`option-status-${o.key}`}>
-                  <StatusChip status={o.key} options={p.statusOptions} inHouseStatus={p.inHouseStatus} fallback={o.name ?? "No status"} />
+                  <StatusChip status={o.key} options={p.statusOptions} />
                 </DropdownMenuItem>
               ))}
             </DropdownMenuContent>
@@ -290,10 +295,16 @@ function useDates(p: ScheduleItemDrawerProps) {
   };
 }
 
-function DateInput({ p, value, onChange, testId, min }: { p: ScheduleItemDrawerProps; value: string; onChange: (v: string) => void; testId: string; min?: string }) {
+const wrong = "border-destructive ring-1 ring-destructive/30";
+const Problem = ({ children }: { children?: string }) => (children ? <p role="alert" className="mt-1 text-[11px] font-normal text-destructive" data-testid="field-error">{children}</p> : null);
+
+function DateInput({ p, value, onChange, testId, min, error }: { p: ScheduleItemDrawerProps; value: string; onChange: (v: string) => void; testId: string; min?: string; error?: string }) {
+  return <><DateBox {...{ p, value, onChange, testId, min, error }} /><Problem>{error}</Problem></>;
+}
+function DateBox({ p, value, onChange, testId, min, error }: Parameters<typeof DateInput>[0]) {
   return p.isTemplate
     ? <TemplateDayInput value={value} onChange={(e) => onChange(e.target.value)} calendar={p.calendar} data-testid={testId} />
-    : <DatePicker value={value} onChange={onChange} min={min} triggerClassName={control} data-testid={testId} />;
+    : <DatePicker value={value} onChange={onChange} min={min} triggerClassName={cn(control, error && wrong)} data-testid={testId} />;
 }
 
 const days = (n: string | number) => `${n || "–"} working day${String(n) === "1" ? "" : "s"}`;
@@ -315,10 +326,10 @@ function ViewBody({ item, isPhase, readOnly, ...rest }: ScheduleItemDrawerProps 
       <Section title="Schedule properties">
         <div className="grid grid-cols-2 gap-x-4 gap-y-3">
           <Field label={p.isTemplate ? "Start Day" : "Start Date"}>
-            {readOnly ? dayLabel(form.startDate) : <DateInput p={p} value={form.startDate} onChange={dates.setStart} testId="input-item-start-date" />}
+            {readOnly ? dayLabel(form.startDate) : <DateInput p={p} value={form.startDate} onChange={dates.setStart} testId="input-item-start-date" error={p.errors.startDate} />}
           </Field>
           <Field label={p.isTemplate ? "End Day" : "End Date"}>
-            {readOnly ? dayLabel(form.endDate) : <DateInput p={p} value={form.endDate} onChange={dates.setEnd} min={form.startDate} testId="input-item-end-date" />}
+            {readOnly ? dayLabel(form.endDate) : <DateInput p={p} value={form.endDate} onChange={dates.setEnd} min={form.startDate} testId="input-item-end-date" error={p.errors.endDate} />}
           </Field>
           <Field label="Duration">
             {readOnly ? days(p.duration) : (
@@ -430,9 +441,11 @@ function AddBody({ titleRef, ...p }: ScheduleItemDrawerProps & { titleRef: React
           id="item-name" ref={titleRef} value={form.name} onChange={(e) => onForm({ name: e.target.value })}
           onKeyDown={(e) => { if (e.key === "Enter" && form.name.trim()) p.onSave(); }}
           placeholder="e.g. Install kitchen joinery"
-          className="h-9 w-full rounded-md border border-input bg-background px-3 text-base outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 md:text-[13px]"
+          aria-invalid={!!p.errors.name}
+          className={cn("h-9 w-full rounded-md border border-input bg-background px-3 text-base outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 md:text-[13px]", p.errors.name && wrong)}
           data-testid="input-item-name"
         />
+        <Problem>{p.errors.name}</Problem>
       </div>
 
       <div>
@@ -475,19 +488,21 @@ function AddBody({ titleRef, ...p }: ScheduleItemDrawerProps & { titleRef: React
             working day{p.duration === "1" ? "" : "s"}
           </label>
         </div>
-        <div className="flex items-center gap-2">
-          <div className="min-w-0 flex-1"><DateInput p={p} value={form.startDate} onChange={dates.setStart} testId="input-item-start-date" /></div>
-          <ArrowRight className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
-          <div className="min-w-0 flex-1"><DateInput p={p} value={form.endDate} onChange={dates.setEnd} min={form.startDate} testId="input-item-end-date" /></div>
+        <div className="flex items-start gap-2">
+          <div className="min-w-0 flex-1"><DateInput p={p} value={form.startDate} onChange={dates.setStart} testId="input-item-start-date" error={p.errors.startDate} /></div>
+          <ArrowRight className="mt-[9px] h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
+          <div className="min-w-0 flex-1"><DateInput p={p} value={form.endDate} onChange={dates.setEnd} min={form.startDate} testId="input-item-end-date" error={p.errors.endDate} /></div>
         </div>
+        <Problem>{p.errors.duration}</Problem>
       </div>
 
       <div>
         <div className={addLabel}>Trade status</div>
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="Trade status">
-          {p.statusOptions.map((o) => {
-            const look = scheduleStatusLook(o.key, p.statusOptions, p.inHouseStatus);
-            const on = form.status === o.key;
+          {choices(p.statusOptions).map((o) => {
+            const look = scheduleStatusLook(o.key, p.statusOptions);
+            const blank = isBlankStatus(o.key, p.statusOptions);
+            const on = blank ? isBlankStatus(form.status, p.statusOptions) : form.status === o.key;
             return (
               <button
                 key={o.key} type="button" aria-pressed={on}
@@ -496,7 +511,7 @@ function AddBody({ titleRef, ...p }: ScheduleItemDrawerProps & { titleRef: React
                 style={on ? { backgroundColor: look.chipBg, color: look.chipInk, borderColor: look.bar } : undefined}
                 data-testid={`button-status-${o.key}`}
               >
-                {o.name ?? o.key}
+                {blank ? "No status" : o.name ?? o.key}
               </button>
             );
           })}
@@ -698,8 +713,12 @@ function Notes({ value, onChange, placeholder = "Anything the crew needs to know
   );
 }
 
-function StatusChip({ status, options, inHouseStatus, fallback }: { status: string; options: ScheduleStatusOption[]; inHouseStatus?: string | null; fallback: string }) {
-  const look = scheduleStatusLook(status, options, inHouseStatus);
-  const paint = look.label ? look : SCHEDULE_PALETTE.none;
-  return <span className="rounded px-[7px] py-0.5 text-[10px] font-semibold uppercase tracking-[0.3px]" style={{ backgroundColor: paint.chipBg, color: paint.chipInk }}>{look.label ?? fallback}</span>;
+/** The statuses that say something, then one way to say nothing. */
+const choices = (options: ScheduleStatusOption[]): ScheduleStatusOption[] =>
+  [...options.filter((o) => !isBlankStatus(o.key, options)), { key: clearedStatus(options), name: null }];
+
+function StatusChip({ status, options }: { status: string; options: ScheduleStatusOption[] }) {
+  const look = scheduleStatusLook(status, options);
+  if (!look.label) return <span className="px-[7px] text-xs text-muted-foreground">— No status</span>;
+  return <span className="rounded px-[7px] py-0.5 text-[10px] font-semibold uppercase tracking-[0.3px]" style={{ backgroundColor: look.chipBg, color: look.chipInk }}>{look.label}</span>;
 }
