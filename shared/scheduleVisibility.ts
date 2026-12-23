@@ -250,3 +250,27 @@ export function clientVisibleItems<T extends { id: string; parentItemId?: string
     return true;
   });
 }
+
+/**
+ * A schedule for someone whose role doesn't include invoices: no claim items,
+ * and nothing left on the others that names one. What sat inside a claim
+ * stays, on its own.
+ */
+export function withoutInvoiceItems<T extends { id: string; type?: string | null; parentItemId?: string | null; dependencies?: unknown }>(items: T[]): T[] {
+  const hidden = new Set(items.filter((i) => i.type === "invoice").map((i) => i.id));
+  if (!hidden.size) return items;
+  return items.filter((i) => !hidden.has(i.id)).map((item) => {
+    const next = { ...item };
+    if (item.parentItemId && hidden.has(item.parentItemId)) next.parentItemId = null;
+    // A link keeps the other item's name beside its id. The id alone says
+    // nothing, and dropping it would lose the link when this item is saved.
+    if (Array.isArray(item.dependencies) && item.dependencies.some((d) => hidden.has(String(d?.id)))) {
+      next.dependencies = item.dependencies.map((d) => {
+        if (!hidden.has(String(d?.id))) return d;
+        const { _name, ...link } = d;
+        return link;
+      });
+    }
+    return next;
+  });
+}

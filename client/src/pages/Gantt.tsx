@@ -3,7 +3,7 @@ import { ScheduleItemInvoiceBadges } from "@/components/schedule/ScheduleInvoice
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { computeMoveCascade, outsidePhase } from "@/lib/scheduleCascade";
-import { MAX_NEST_DEPTH, resolveDisplayParents, buildNormalizedOrder } from "@/lib/scheduleNesting";
+import { MAX_NEST_DEPTH, bySortOrder, resolveDisplayParents, buildNormalizedOrder } from "@shared/scheduleNesting";
 import * as workingDaysLib from "@/lib/workingDays";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -18,9 +18,10 @@ import { format, differenceInDays, differenceInCalendarDays, addDays, startOfWee
 import { TEMPLATE_ANCHOR_DAY, isWorkingDay as isTemplateWorkingDay, templateDayNumber } from "@shared/scheduleTemplateDates";
 import { useState, useRef, useMemo, useEffect, useLayoutEffect, useCallback } from "react";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { useRowDrag } from "@/hooks/use-row-drag";
 import { ScheduleSkeleton } from "@/components/schedule/ScheduleSkeleton";
-import { ScheduleStatusPill, TradeAvatar } from "@/components/schedule/scheduleBits";
-import { ZOOM_DAY_PX, fitDayPx, isItemDone, isScheduleZoom, scheduleItemLook, scheduleRange, scheduleStatusLook } from "@/lib/scheduleLook";
+import { ProgressRing, RowGrip, StatusPicker, TradeAvatar } from "@/components/schedule/scheduleBits";
+import { ZOOM_DAY_PX, fitDayPx, isItemDone, isScheduleZoom, scheduleItemLook, scheduleRange } from "@/lib/scheduleLook";
 import { createPortal } from "react-dom";
 import {
   Dialog,
@@ -70,6 +71,10 @@ import { useWeekStartDay } from "@/hooks/useWeekStartDay";
 const PHASE_ROW = 32;
 const TASK_ROW = 38;
 const BAR_HEIGHT = 24;
+/** How far each level steps in. */
+const INDENT = 16;
+/** Lit on both sides of the divider at once (hoverRow). */
+const ROW_HOVER = "data-[hover]:bg-[#2C2825]/[0.035] dark:data-[hover]:bg-white/[0.05]";
 /** Two 22px tiers. */
 const HEADER_HEIGHT = 44;
 /** A strip under them for Build Start and the like, so those labels never sit on a bar. */
@@ -83,7 +88,6 @@ interface GanttProps {
   onEditItem?: (item: ScheduleItem) => void;
   baselineItems?: any[];
   nonWorkingDays?: NonWorkingDay[];
-  sortResetKey?: number;
   /** When true, the Gantt renders in template mode: D0/D1 axis labels and
    *  relative-day positioning instead of calendar dates. */
   isTemplate?: boolean;
@@ -133,420 +137,7 @@ function SortableColumnItem({
   );
 }
 
-function useGanttRowDrag(
-  sortableItemIds: string[],
-  setSessionItemOrder: React.Dispatch<React.SetStateAction<string[]>>,
-  canNestItem: (activeId: string, targetId: string) => boolean,
-  allItems: ScheduleItem[],
-  projectId: string | undefined,
-  toast: any,
-  collapsedItems: Set<string>,
-  itemsCacheKey?: string,
-  scrollContainerRef?: React.RefObject<HTMLDivElement>,
-) {
-  const [rowDragItemId, setRowDragItemId] = useState<string | null>(null);
-  const [rowDragIndicator, setRowDragIndicator] = useState<{ top: number; left: number; width: number; indent?: number } | null>(null);
-  const rowRefsMap = useRef<Map<string, HTMLDivElement>>(new Map());
-  const ghostElRef = useRef<HTMLDivElement | null>(null);
-  const dragStartedRef = useRef(false);
-  const startYRef = useRef(0);
-  const startXRef = useRef(0);
-  const dropTargetIdRef = useRef<string | null>(null);
-  const dropPositionRef = useRef<'above' | 'below'>('below');
-  const nestTargetRef = useRef<string | null>(null);
-  const nestTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const activeListenersRef = useRef<{ move: (e: MouseEvent) => void; up: () => void } | null>(null);
-  const [nestHighlightId, setNestHighlightId] = useState<string | null>(null);
-  const rowDragScrollRafRef = useRef<number | null>(null);
-  const rowDragMouseYRef = useRef<number>(0);
-  // The dragged item plus (if it is a parent) all of its children — excluded
-  // from drop-target detection so a group never drops onto its own rows.
-  const dragBlockRef = useRef<Set<string>>(new Set());
-
-  const registerRowRef = useCallback((id: string, el: HTMLDivElement | null) => {
-    if (el) {
-      rowRefsMap.current.set(id, el);
-    } else {
-      rowRefsMap.current.delete(id);
-    }
-  }, []);
-
-  const removeGhost = useCallback(() => {
-    if (ghostElRef.current && ghostElRef.current.parentNode) {
-      ghostElRef.current.parentNode.removeChild(ghostElRef.current);
-      ghostElRef.current = null;
-    }
-  }, []);
-
-  const findDropTarget = useCallback((mouseY: number, draggingId: string): { targetId: string | null; position: 'above' | 'below' } => {
-    let closest: { id: string; dist: number; position: 'above' | 'below' } | null = null;
-
-    for (const id of sortableItemIds) {
-      if (id === draggingId) continue;
-      if (dragBlockRef.current.has(id)) continue;
-      const el = rowRefsMap.current.get(id);
-      if (!el) continue;
-      const rect = el.getBoundingClientRect();
-      const midY = rect.top + rect.height / 2;
-      const position: 'above' | 'below' = mouseY < midY ? 'above' : 'below';
-      const dist = Math.abs(mouseY - midY);
-      if (!closest || dist < closest.dist) {
-        closest = { id, dist, position };
-      }
-    }
-    return closest ? { targetId: closest.id, position: closest.position } : { targetId: null, position: 'below' };
-  }, [sortableItemIds]);
-
-  // Unified drop resolution: given where the item lands relative to the visible
-  // rows, determine the dragged block, the flat insertion index, and the
-  // resulting parent — inside a group's span → child of that group; above the
-  // parent or below the last child → top-level. This drives both the live drop
-  // feedback and the committed re-parent/reorder so they always agree.
-  const resolveDrop = useCallback((
-    draggingId: string,
-    targetId: string | null,
-    position: 'above' | 'below',
-  ): {
-    base: string[];
-    insertIndex: number;
-    blockIds: string[];
-    newParentId: string | null;
-    draggedIsParent: boolean;
-  } | null => {
-    const dragged = allItems.find(i => i.id === draggingId);
-    if (!dragged) return null;
-    const draggedIsParent = !dragged.parentItemId && allItems.some(i => i.parentItemId === draggingId);
-    const childIds = draggedIsParent
-      ? sortableItemIds.filter(id => allItems.some(i => i.id === id && i.parentItemId === draggingId))
-      : [];
-    const blockIds = [draggingId, ...childIds];
-    const blockSet = new Set(blockIds);
-    const base = sortableItemIds.filter(id => !blockSet.has(id));
-
-    let insertIndex: number;
-    if (!targetId) {
-      insertIndex = base.length;
-    } else {
-      const targetIdx = base.indexOf(targetId);
-      insertIndex = targetIdx === -1 ? base.length : (position === 'below' ? targetIdx + 1 : targetIdx);
-    }
-
-    const prevId = insertIndex > 0 ? base[insertIndex - 1] : null;
-    const nextId = insertIndex < base.length ? base[insertIndex] : null;
-    const prev = prevId ? allItems.find(i => i.id === prevId) : null;
-    const next = nextId ? allItems.find(i => i.id === nextId) : null;
-
-    let newParentId: string | null = null;
-    if (!draggedIsParent && prev) {
-      const prevHasChildren = !prev.parentItemId && allItems.some(i => i.parentItemId === prev.id);
-      const prevCollapsed = collapsedItems.has(prev.id);
-      if (prevHasChildren && !prevCollapsed) {
-        // Gap directly beneath a group parent → first child slot of that group
-        newParentId = prev.id;
-      } else if (prev.parentItemId) {
-        // Inside a group: between two of its children → stay in the group;
-        // below the group's last child → become a top-level item
-        const groupId = prev.parentItemId;
-        newParentId = next && next.parentItemId === groupId ? groupId : null;
-      } else {
-        newParentId = null;
-      }
-    }
-
-    return { base, insertIndex, blockIds, newParentId, draggedIsParent };
-  }, [sortableItemIds, allItems, collapsedItems]);
-
-  const handleDragHandleMouseDown = useCallback((e: React.MouseEvent, itemId: string) => {
-    e.preventDefault();
-    e.stopPropagation();
-    dragStartedRef.current = false;
-    startYRef.current = e.clientY;
-    startXRef.current = e.clientX;
-    dropTargetIdRef.current = null;
-    dropPositionRef.current = 'below';
-    nestTargetRef.current = null;
-
-    const startRowDragAutoScroll = () => {
-      if (rowDragScrollRafRef.current !== null) return;
-      const tick = () => {
-        const container = scrollContainerRef?.current;
-        if (!container || !dragStartedRef.current) {
-          rowDragScrollRafRef.current = null;
-          return;
-        }
-        const rect = container.getBoundingClientRect();
-        const mouseY = rowDragMouseYRef.current;
-        const edgeZone = 80;
-        const maxSpeed = 12;
-        if (mouseY < rect.top + edgeZone) {
-          const ratio = 1 - (mouseY - rect.top) / edgeZone;
-          container.scrollTop -= Math.ceil(maxSpeed * Math.max(0, Math.min(1, ratio)));
-        } else if (mouseY > rect.bottom - edgeZone) {
-          const ratio = 1 - (rect.bottom - mouseY) / edgeZone;
-          container.scrollTop += Math.ceil(maxSpeed * Math.max(0, Math.min(1, ratio)));
-        }
-        rowDragScrollRafRef.current = requestAnimationFrame(tick);
-      };
-      rowDragScrollRafRef.current = requestAnimationFrame(tick);
-    };
-
-    const stopRowDragAutoScroll = () => {
-      if (rowDragScrollRafRef.current !== null) {
-        cancelAnimationFrame(rowDragScrollRafRef.current);
-        rowDragScrollRafRef.current = null;
-      }
-    };
-
-    const onMouseMove = (moveEvent: MouseEvent) => {
-      moveEvent.preventDefault();
-      rowDragMouseYRef.current = moveEvent.clientY;
-      const dy = Math.abs(moveEvent.clientY - startYRef.current);
-      const dx = Math.abs(moveEvent.clientX - startXRef.current);
-      if (!dragStartedRef.current && dy < 4 && dx < 4) return;
-
-      if (!dragStartedRef.current) {
-        dragStartedRef.current = true;
-        startRowDragAutoScroll();
-        setRowDragItemId(itemId);
-
-        // Capture the whole block (item + its children if it is a group parent)
-        // so drop detection never targets a row that is being dragged.
-        const dItem = allItems.find(i => i.id === itemId);
-        const dIsParent = dItem && !dItem.parentItemId && allItems.some(i => i.parentItemId === itemId);
-        const kids = dIsParent ? allItems.filter(i => i.parentItemId === itemId).map(i => i.id) : [];
-        dragBlockRef.current = new Set([itemId, ...kids]);
-
-        const rowEl = rowRefsMap.current.get(itemId);
-        if (rowEl) {
-          const rect = rowEl.getBoundingClientRect();
-          const ghost = document.createElement('div');
-          ghost.style.position = 'fixed';
-          ghost.style.zIndex = '99999';
-          ghost.style.pointerEvents = 'none';
-          ghost.style.opacity = '0.4';
-          ghost.style.width = `${rect.width}px`;
-          ghost.style.height = `${rect.height}px`;
-          ghost.style.boxShadow = '0 10px 25px -5px rgba(0,0,0,0.15), 0 8px 10px -6px rgba(0,0,0,0.1)';
-          ghost.style.borderRadius = '4px';
-          ghost.style.overflow = 'hidden';
-          ghost.style.background = 'var(--background)';
-          ghost.style.border = '2px solid hsl(var(--primary))';
-
-          const clone = rowEl.cloneNode(true) as HTMLElement;
-          clone.style.opacity = '1';
-          clone.style.height = '100%';
-          ghost.appendChild(clone);
-          document.body.appendChild(ghost);
-          ghostElRef.current = ghost;
-
-          ghost.style.left = `${rect.left}px`;
-          ghost.style.top = `${moveEvent.clientY - rect.height / 2}px`;
-        }
-      }
-
-      if (ghostElRef.current) {
-        const rowEl = rowRefsMap.current.get(itemId);
-        if (rowEl) {
-          const rect = rowEl.getBoundingClientRect();
-          ghostElRef.current.style.left = `${rect.left}px`;
-          ghostElRef.current.style.top = `${moveEvent.clientY - rect.height / 2}px`;
-        }
-      }
-
-      const { targetId, position } = findDropTarget(moveEvent.clientY, itemId);
-      dropTargetIdRef.current = targetId;
-      dropPositionRef.current = position;
-
-      if (targetId) {
-        const targetEl = rowRefsMap.current.get(targetId);
-        const nestIndent = 24;
-        // Resolve the outcome from the drop position (child vs. top-level) so
-        // feedback matches exactly what the drop will commit.
-        const resolution = resolveDrop(itemId, targetId, position);
-        const willNest = !!resolution && !!resolution.newParentId;
-
-        if (targetEl) {
-          const rect = targetEl.getBoundingClientRect();
-          setRowDragIndicator({
-            top: position === 'above' ? rect.top : rect.bottom,
-            left: rect.left + (willNest ? nestIndent : 0),
-            width: rect.width - (willNest ? nestIndent : 0),
-            indent: willNest ? nestIndent : 0,
-          });
-        }
-
-        // Highlight the group that will receive the item (position-based nest).
-        setNestHighlightId(willNest ? (resolution!.newParentId as string) : null);
-
-        // Hover-nest: create a NEW group under a childless parent. Only offered
-        // when the position wouldn't already nest into an existing group.
-        if (nestTimerRef.current) clearTimeout(nestTimerRef.current);
-        nestTargetRef.current = null;
-        if (!willNest && canNestItem(itemId, targetId)) {
-          const el = rowRefsMap.current.get(targetId);
-          if (el) {
-            const rect = el.getBoundingClientRect();
-            const midY = rect.top + rect.height / 2;
-            const distFromMid = Math.abs(moveEvent.clientY - midY);
-            if (distFromMid < rect.height * 0.35) {
-              nestTimerRef.current = setTimeout(() => {
-                nestTargetRef.current = targetId;
-                setNestHighlightId(targetId);
-                setRowDragIndicator({
-                  top: rect.bottom,
-                  left: rect.left + nestIndent,
-                  width: rect.width - nestIndent,
-                  indent: nestIndent,
-                });
-              }, 750);
-            }
-          }
-        }
-      } else {
-        setRowDragIndicator(null);
-        nestTargetRef.current = null;
-        setNestHighlightId(null);
-        if (nestTimerRef.current) clearTimeout(nestTimerRef.current);
-      }
-    };
-
-    const onMouseUp = () => {
-      document.removeEventListener('mousemove', onMouseMove);
-      document.removeEventListener('mouseup', onMouseUp);
-      activeListenersRef.current = null;
-      stopRowDragAutoScroll();
-      document.body.style.userSelect = '';
-      document.body.style.cursor = '';
-
-      if (dragStartedRef.current && (dropTargetIdRef.current || nestTargetRef.current)) {
-        const draggingId = itemId;
-        const draggedItem = allItems.find(i => i.id === draggingId);
-
-        // Resolve where the item lands from its drop position.
-        let resolution = resolveDrop(draggingId, dropTargetIdRef.current, dropPositionRef.current);
-        let newParentId: string | null = resolution ? resolution.newParentId : null;
-
-        // Hover-nest wins: user held over a childless parent to create a group.
-        if (nestTargetRef.current && canNestItem(draggingId, nestTargetRef.current)) {
-          newParentId = nestTargetRef.current;
-          if (!resolution) {
-            resolution = resolveDrop(draggingId, nestTargetRef.current, 'below');
-          }
-        }
-
-        if (resolution) {
-          const oldParentId = draggedItem?.parentItemId ?? null;
-          const parentChanged = oldParentId !== newParentId;
-
-          // Build the committed order: splice the block in at the drop point,
-          // then normalize so groups stay contiguous. This is exactly what the
-          // component will render, so mid-drag view == post-refresh view.
-          const flat = [...resolution.base];
-          flat.splice(resolution.insertIndex, 0, ...resolution.blockIds);
-          const parentIdOf = new Map<string, string | null | undefined>();
-          allItems.forEach(i => parentIdOf.set(i.id, i.parentItemId ?? null));
-          parentIdOf.set(draggingId, newParentId);
-          const newOrder = buildNormalizedOrder(flat, parentIdOf, collapsedItems);
-
-          setSessionItemOrder(newOrder);
-
-          const invalidate = () => {
-            queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/schedule-items`] });
-            if (itemsCacheKey) queryClient.invalidateQueries({ queryKey: [itemsCacheKey] });
-          };
-
-          // Persist sortOrder for ALL rows in a single bulk request so no stale
-          // values cause tiebreaks on refresh. Sort values are spaced 10 apart
-          // so future single-item inserts rarely need a full renumber.
-          // On first failure we retry once after a short delay; if that also
-          // fails we invalidate so the UI reverts to the last-good DB order.
-          const persistSortOrders = () => {
-            const items = newOrder.map((id, newIdx) => ({ id, updates: { sortOrder: (newIdx + 1) * 10 } }));
-            const attempt = () => apiRequest(`/api/schedule-items/bulk`, "POST", { items });
-            attempt().catch(() => {
-              // Single retry after 2 s before giving up
-              setTimeout(() => {
-                attempt().catch(() => {
-                  queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/schedule-items`] });
-                  if (itemsCacheKey) queryClient.invalidateQueries({ queryKey: [itemsCacheKey] });
-                });
-              }, 2000);
-            });
-          };
-
-          if (parentChanged) {
-            // Optimistically move the item under its new parent (or to top level).
-            const applyOptimistic = (old: any) => {
-              if (!Array.isArray(old)) return old;
-              return old.map((i: any) => i.id === draggingId ? { ...i, parentItemId: newParentId } : i);
-            };
-            queryClient.setQueryData([`/api/projects/${projectId}/schedule-items`], applyOptimistic);
-            if (itemsCacheKey) queryClient.setQueryData([itemsCacheKey], applyOptimistic);
-
-            apiRequest(`/api/schedule-items/${draggingId}`, "PATCH", { parentItemId: newParentId })
-              .then(() => {
-                persistSortOrders();
-                invalidate();
-              })
-              .catch((err: any) => {
-                invalidate();
-                console.error("[Gantt] Re-parent failed:", err);
-                toast({
-                  title: newParentId ? "Failed to nest item" : "Failed to remove from group",
-                  description: err?.message || String(err),
-                  variant: "destructive",
-                });
-              });
-          } else {
-            persistSortOrders();
-          }
-        }
-      }
-
-      removeGhost();
-      setRowDragItemId(null);
-      setRowDragIndicator(null);
-      setNestHighlightId(null);
-      nestTargetRef.current = null;
-      dropTargetIdRef.current = null;
-      dragStartedRef.current = false;
-      if (nestTimerRef.current) clearTimeout(nestTimerRef.current);
-    };
-
-    document.body.style.userSelect = 'none';
-    document.body.style.cursor = 'grabbing';
-    activeListenersRef.current = { move: onMouseMove, up: onMouseUp };
-    document.addEventListener('mousemove', onMouseMove);
-    document.addEventListener('mouseup', onMouseUp);
-  }, [sortableItemIds, findDropTarget, resolveDrop, setSessionItemOrder, canNestItem, allItems, collapsedItems, projectId, toast, itemsCacheKey, removeGhost]);
-
-  useEffect(() => {
-    return () => {
-      if (activeListenersRef.current) {
-        document.removeEventListener('mousemove', activeListenersRef.current.move);
-        document.removeEventListener('mouseup', activeListenersRef.current.up);
-        activeListenersRef.current = null;
-      }
-      if (rowDragScrollRafRef.current !== null) {
-        cancelAnimationFrame(rowDragScrollRafRef.current);
-        rowDragScrollRafRef.current = null;
-      }
-      document.body.style.userSelect = '';
-      document.body.style.cursor = '';
-      removeGhost();
-    };
-  }, [removeGhost]);
-
-  return {
-    rowDragItemId,
-    rowDragIndicator,
-    nestHighlightId,
-    registerRowRef,
-    handleDragHandleMouseDown,
-  };
-}
-
-export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays = [], sortResetKey = 0, isTemplate = false }: GanttProps = {}) {
+export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays = [], isTemplate = false }: GanttProps = {}) {
   const { projectId } = useParams();
   const { toast } = useToast();
   const weekStartDay = useWeekStartDay();
@@ -555,9 +146,11 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     schedule,
     filters,
     searchQuery,
-    updateItemStatusMutation,
+    setItemStatus,
+    toggleItemDone,
+    moveItem,
+    showInvoices,
     openNewItem,
-    insertAfterItemRef,
     scrollToTodayRef,
     zoom,
     setZoom,
@@ -697,62 +290,6 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     }
   };
 
-  // Local session order state - resets on page refresh
-  // Only populated when user explicitly row-drags; otherwise defaultItemIds (date-sorted) is used
-  const [sessionItemOrder, setSessionItemOrder] = useState<string[]>([]);
-
-  // When Sort by Date completes in Schedule.tsx, sortResetKey increments — clear session order
-  // so the Gantt reflects the new DB sortOrder instead of the old drag state
-  useEffect(() => {
-    if (sortResetKey > 0) {
-      setSessionItemOrder([]);
-    }
-  }, [sortResetKey]);
-
-  // Drag-to-nest is allowed as long as the result still fits inside
-  // MAX_NEST_DEPTH — the dragged item's own subtree included — and does not
-  // make an item a descendant of itself.
-  const canNestItem = (activeId: string, targetId: string): boolean => {
-    if (activeId === targetId) return false;
-    const activeItem = allItems.find(i => i.id === activeId);
-    const targetItem = allItems.find(i => i.id === targetId);
-    if (!activeItem || !targetItem) return false;
-
-    const parentOf = new Map<string, string | null>();
-    allItems.forEach(i => parentOf.set(i.id, i.parentItemId ?? null));
-
-    // Depth of the drop target, and a cycle check in the same walk.
-    let targetDepth = 0;
-    let cursor = parentOf.get(targetId) ?? null;
-    const seen = new Set<string>([targetId]);
-    while (cursor && !seen.has(cursor)) {
-      if (cursor === activeId) return false; // target sits inside the dragged subtree
-      seen.add(cursor);
-      targetDepth++;
-      cursor = parentOf.get(cursor) ?? null;
-    }
-
-    // How many levels the dragged item brings with it.
-    const childrenOf = new Map<string, string[]>();
-    allItems.forEach(i => {
-      const pid = i.parentItemId ?? null;
-      if (!pid) return;
-      const arr = childrenOf.get(pid);
-      if (arr) arr.push(i.id);
-      else childrenOf.set(pid, [i.id]);
-    });
-    const subtreeHeight = (id: string, guard: Set<string>): number => {
-      if (guard.has(id)) return 0;
-      guard.add(id);
-      const kids = childrenOf.get(id) || [];
-      let tallest = 0;
-      for (const k of kids) tallest = Math.max(tallest, 1 + subtreeHeight(k, guard));
-      return tallest;
-    };
-
-    return targetDepth + 1 + subtreeHeight(activeId, new Set()) <= MAX_NEST_DEPTH;
-  };
-  
   const [colorPickerOpen, setColorPickerOpen] = useState<string | null>(null);
   const colorPickerTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const [deleteDialog, setDeleteDialog] = useState<{
@@ -911,7 +448,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     const children: Record<string, ScheduleItem[]> = {};
 
     // Apply all filters
-    let filteredItems = allItems;
+    let filteredItems = showInvoices ? allItems : allItems.filter(item => item.type !== "invoice");
 
     // Search filter
     if (searchQuery) {
@@ -995,119 +532,51 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
       }
     });
 
-    // Sort parent items by sortOrder first, then startDate as fallback
-    parents.sort((a, b) => {
-      const aSortOrder = a.sortOrder ?? Infinity;
-      const bSortOrder = b.sortOrder ?? Infinity;
-      if (aSortOrder !== bSortOrder) return aSortOrder - bSortOrder;
-      // Fall back to startDate
-      if (!a.startDate && !b.startDate) return 0;
-      if (!a.startDate) return 1;
-      if (!b.startDate) return -1;
-      return new Date(a.startDate).getTime() - new Date(b.startDate).getTime();
-    });
-
-    // Sort child items within each parent by sortOrder first, then startDate
-    Object.keys(children).forEach(parentId => {
-      children[parentId].sort((a, b) => {
-        const aSortOrder = a.sortOrder ?? Infinity;
-        const bSortOrder = b.sortOrder ?? Infinity;
-        if (aSortOrder !== bSortOrder) return aSortOrder - bSortOrder;
-        if (!a.startDate && !b.startDate) return 0;
-        if (!a.startDate) return 1;
-        if (!b.startDate) return -1;
-        return new Date(a.startDate).getTime() - new Date(b.startDate).getTime();
-      });
-    });
+    parents.sort(bySortOrder);
+    Object.values(children).forEach((group) => group.sort(bySortOrder));
 
     return { parentItems: parents, childItemsByParent: children, itemDepth: depthOf };
-  }, [allItems, searchQuery, filters]);
+  }, [allItems, searchQuery, filters, showInvoices]);
 
-  // Create flattened list of item IDs for SortableContext (sorted by date initially)
-  const defaultItemIds = useMemo(() => {
-    const ids: string[] = [];
-    const seen = new Set<string>();
-    const walk = (item: ScheduleItem) => {
-      if (seen.has(item.id)) return;
-      seen.add(item.id);
-      ids.push(item.id);
-      if (collapsedItems.has(item.id)) return;
-      (childItemsByParent[item.id] || []).forEach(walk);
-    };
-    parentItems.forEach(walk);
-    return ids;
+  // The rows, top to bottom, each group straight above what's inside it.
+  const rowIds = useMemo(() => {
+    const flat = [...parentItems, ...Object.values(childItemsByParent).flat()];
+    return buildNormalizedOrder(flat.map(i => i.id), new Map(flat.map(i => [i.id, i.parentItemId ?? null])), collapsedItems);
   }, [parentItems, childItemsByParent, collapsedItems]);
 
-  // Parent lookup from the current items — the source of truth for grouping.
-  const parentIdOf = useMemo(() => {
-    const map = new Map<string, string | null | undefined>();
-    allItems.forEach(i => map.set(i.id, i.parentItemId ?? null));
-    return map;
-  }, [allItems]);
-
-  // Use session order if user has dragged, otherwise use default date-sorted
-  // order — then ALWAYS normalize into a contiguous parent→children tree so a
-  // stray item can never sit between a parent and its children, and so the
-  // mid-drag view matches what persists after a refresh.
-  const sortableItemIds = useMemo(() => {
-    let baseFlat: string[];
-    if (sessionItemOrder.length === 0) {
-      baseFlat = defaultItemIds;
-    } else {
-      // Filter session order to only include items that still exist
-      const validIds = new Set(defaultItemIds);
-      const filtered = sessionItemOrder.filter(id => validIds.has(id));
-      // Append any new items (e.g. a freshly created child) that aren't in the
-      // session order yet — normalization will slot them into their group.
-      const sessionSet = new Set(filtered);
-      defaultItemIds.forEach(id => {
-        if (!sessionSet.has(id)) filtered.push(id);
-      });
-      baseFlat = filtered;
-    }
-    return buildNormalizedOrder(baseFlat, parentIdOf, collapsedItems);
-  }, [sessionItemOrder, defaultItemIds, parentIdOf, collapsedItems]);
-
-  // Build ordered items list for rendering based on sortableItemIds
+  // Build ordered items list for rendering
   const orderedItems = useMemo(() => {
     const itemMap = new Map<string, ScheduleItem>();
     allItems.forEach(item => itemMap.set(item.id, item));
     
-    return sortableItemIds
+    return rowIds
       .map(id => itemMap.get(id))
       .filter((item): item is ScheduleItem => item !== undefined);
-  }, [allItems, sortableItemIds]);
+  }, [allItems, rowIds]);
 
   const itemsCacheKey = schedule?.id ? `/api/schedules/${schedule.id}/items` : `/api/projects/${projectId}/schedule-items`;
-  const {
-    rowDragItemId,
-    rowDragIndicator,
-    nestHighlightId,
-    registerRowRef,
-    handleDragHandleMouseDown,
-  } = useGanttRowDrag(sortableItemIds, setSessionItemOrder, canNestItem, allItems, projectId, toast, collapsedItems, itemsCacheKey, leftPanelRef);
+  const rowDrag = useRowDrag({
+    rows: rowIds.map((id) => ({ id, depth: itemDepth.get(id) ?? 0 })),
+    items: allItems,
+    scrollRef: leftPanelRef,
+    indentOf: (depth) => 30 + depth * INDENT,
+    onMove: (id, place) => {
+      // Somewhere it can be seen having landed.
+      if (place.parentId) setCollapsedItems((was) => new Set(Array.from(was).filter((c) => c !== place.parentId)));
+      moveItem(id, place);
+    },
+  });
 
-  // Build ordered parent items list for rendering (respects session order)
-  const orderedParentItems = useMemo(() => {
-    if (sessionItemOrder.length === 0) return parentItems;
-    
-    // Create a map for quick lookup
-    const parentMap = new Map<string, ScheduleItem>();
-    parentItems.forEach(p => parentMap.set(p.id, p));
-    
-    // Get parent IDs from session order (filter to only parent items)
-    const orderedIds = sessionItemOrder.filter(id => parentMap.has(id));
-    
-    // Add any parent items not in session order at the end
-    const sessionSet = new Set(orderedIds);
-    parentItems.forEach(p => {
-      if (!sessionSet.has(p.id)) {
-        orderedIds.push(p.id);
-      }
-    });
-    
-    return orderedIds.map(id => parentMap.get(id)!);
-  }, [parentItems, sessionItemOrder]);
+  // Pointing at a row lights it on both sides of the divider. Straight onto the
+  // rows: a render of the whole chart per row crossed is a chart that stutters.
+  const chartRef = useRef<HTMLDivElement>(null);
+  const hoveredRow = useRef<string | null>(null);
+  const hoverRow = (e: React.MouseEvent | null) => {
+    const id = (e?.target as HTMLElement | undefined)?.closest<HTMLElement>('[data-row]')?.dataset.row ?? null;
+    if (id === hoveredRow.current) return;
+    hoveredRow.current = id;
+    chartRef.current?.querySelectorAll<HTMLElement>('[data-row]').forEach((el) => el.toggleAttribute('data-hover', !!id && el.dataset.row === id));
+  };
 
   // Create global item map and row index map for dependency rendering
   // Uses orderedItems (the same flat list as the left panel) for perfect sync
@@ -2491,30 +1960,6 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
   const scrollToTodayNow = useRef(scrollToToday);
   scrollToTodayNow.current = scrollToToday;
 
-  const latestDefaultItemIdsRef = useRef(defaultItemIds);
-  latestDefaultItemIdsRef.current = defaultItemIds;
-
-  useEffect(() => {
-    if (insertAfterItemRef) {
-      insertAfterItemRef.current = (newItemId: string, afterItemId: string) => {
-        setSessionItemOrder(currentOrder => {
-          const order = currentOrder.length > 0 ? [...currentOrder] : [...latestDefaultItemIdsRef.current];
-          if (order.includes(newItemId)) return currentOrder;
-          const afterIdx = order.indexOf(afterItemId);
-          if (afterIdx === -1) {
-            order.push(newItemId);
-          } else {
-            order.splice(afterIdx + 1, 0, newItemId);
-          }
-          return order;
-        });
-      };
-    }
-    return () => {
-      if (insertAfterItemRef) insertAfterItemRef.current = null;
-    };
-  }, [insertAfterItemRef]);
-
   useEffect(() => {
     if (!ganttInitialScrollRef.current && allItems.length > 0 && viewportWidth > 0 && timelineRef.current) {
       ganttInitialScrollRef.current = true;
@@ -2699,18 +2144,6 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     } as Partial<ScheduleItem>;
     
     openNewItem(newItem, { predecessorId: item.id, insertAfterItemId: item.id, lag: 0 });
-  };
-
-  const handleToggleComplete = async (item: ScheduleItem) => {
-    if (schedule?.status === 'locked') return;
-    try {
-      const newStatus = item.status === "completed" ? "not_started" : "completed";
-      await apiRequest(`/api/schedule-items/${item.id}`, "PATCH", { status: newStatus });
-      invalidateScheduleItems();
-      
-    } catch (error) {
-      toast({ title: "Failed to update", description: "Could not update item status.", variant: "destructive" });
-    }
   };
 
   const handleDeleteItem = (item: ScheduleItem) => {
@@ -2958,7 +2391,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                                 <Copy className="mr-2 h-4 w-4" />
                                 Duplicate
                               </DropdownMenuItem>
-                              {!item.parentItemId && (
+                              {(itemDepth.get(item.id) ?? 0) < MAX_NEST_DEPTH && (
                                 <DropdownMenuItem onClick={() => handleAddChildItem(item)} data-testid="menu-add-child">
                                   <Plus className="mr-2 h-4 w-4" />
                                   Add sub-item
@@ -2979,9 +2412,9 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                                 Link Dependency
                               </DropdownMenuItem>
                               {!hasChildren && (
-                              <DropdownMenuItem onClick={() => handleToggleComplete(item)} data-testid="menu-complete">
+                              <DropdownMenuItem onClick={() => toggleItemDone(item, !isItemDone(item, statusOptions))} data-testid="menu-complete">
                                 <Check className="mr-2 h-4 w-4" />
-                                {item.status === "completed" ? "Mark Incomplete" : "Mark Complete"}
+                                {isItemDone(item, statusOptions) ? "Mark Incomplete" : "Mark Complete"}
                               </DropdownMenuItem>
                               )}
                               <DropdownMenuItem
@@ -3042,7 +2475,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
         </div>
       )}
       {/* Timeline Container */}
-      <div className="flex-1 flex overflow-hidden">
+      <div ref={chartRef} onMouseOver={hoverRow} onMouseLeave={() => hoverRow(null)} className="flex-1 flex overflow-hidden">
         {/* Task names (resizable panel) */}
         <div
           style={{ width: isMobile ? totalPanelWidth : Math.min(leftPanelWidth ?? totalPanelWidth, totalPanelWidth) }}
@@ -3126,13 +2559,17 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
               return (
                 <div
                   key={item.id}
-                  ref={(el) => registerRowRef(item.id, el)}
+                  ref={(el) => rowDrag.registerRow(item.id, el)}
+                  data-row={item.id}
                   className={cn(
-                    "group relative flex cursor-pointer items-center border-b border-[hsl(var(--sheet-border))] px-2 hover:bg-[hsl(var(--mdt-hover))]",
+                    "group relative flex cursor-pointer items-center px-2",
+                    ROW_HOVER,
                     isPhase && "bg-[#FAF8F5] dark:bg-muted/30",
+                    isPhase && idx > 0 && "border-t border-[#EFECE7] dark:border-border/50",
                     isOpen && "bg-primary/10 shadow-[inset_3px_0_0_hsl(var(--primary))]",
-                    nestHighlightId === item.id && "bg-primary/10 ring-2 ring-inset ring-primary",
-                    rowDragItemId === item.id && "opacity-30",
+                    rowDrag.insideId === item.id && "bg-primary/10 ring-2 ring-inset ring-primary",
+                    rowDrag.blockedId === item.id && "ring-2 ring-inset ring-destructive",
+                    rowDrag.draggingId === item.id && "opacity-30",
                   )}
                   style={{ height: rowHeights[idx] }}
                   onClick={(e) => handleRowClick(e, item)}
@@ -3140,24 +2577,14 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                 >
                     {/* Task name column */}
                     <div style={{ width: nameWidth }} className="relative flex min-w-0 flex-shrink-0 items-center px-1.5">
-                      {!locked && !isMobile && (
-                      <div
-                        className="absolute -left-2 cursor-grab rounded opacity-0 transition-opacity active:cursor-grabbing group-hover:opacity-100"
-                        style={rowDragItemId && rowDragItemId !== item.id ? { pointerEvents: 'none' } : undefined}
-                        onMouseDown={(e) => handleDragHandleMouseDown(e, item.id)}
-                        data-testid={`drag-handle-${item.id}`}
-                      >
-                        <GripVertical className="w-3 h-3 text-muted-foreground" />
-                      </div>
-                      )}
-                      {depth > 1 && <div style={{ width: (depth - 1) * 14 }} className="flex-shrink-0" />}
+                      {!locked && !isMobile && <RowGrip className="absolute -left-2" onMouseDown={(e) => rowDrag.startDrag(e, item.id)} testId={`drag-handle-${item.id}`} />}
+                      <div style={{ width: depth * (isMobile ? 8 : INDENT) }} className="flex-shrink-0" />
                       {hasChildren && (
                         <button
                           onClick={(e) => { e.stopPropagation(); toggleCollapse(item.id); }}
-                          className="-ml-0.5 mr-1.5 flex h-5 w-4 flex-shrink-0 items-center justify-center text-muted-foreground hover:text-foreground"
+                          className="flex h-5 w-4 flex-shrink-0 items-center justify-center text-muted-foreground hover:text-foreground"
                           aria-label={isCollapsed ? `Expand ${item.name}` : `Collapse ${item.name}`}
                           aria-expanded={!isCollapsed}
-                          style={rowDragItemId && rowDragItemId !== item.id ? { pointerEvents: 'none' } : undefined}
                           data-testid={`button-toggle-${item.id}`}
                         >
                           {isCollapsed ? (
@@ -3167,7 +2594,8 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                           )}
                         </button>
                       )}
-                      {isMoment && <span className="mr-2 h-[7px] w-[7px] flex-shrink-0 rotate-45 rounded-[1px] bg-primary" />}
+                      {!hasChildren && !isMobile && !isMoment && <span className="w-4 flex-shrink-0" />}
+                      {isMoment && <span className="ml-1 mr-[5px] h-[7px] w-[7px] flex-shrink-0 rotate-45 rounded-[1px] bg-primary" />}
                       {inlineEditId === item.id ? (
                         <input
                           autoFocus
@@ -3197,7 +2625,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                           {item.name}
                         </span>
                       )}
-                      {!isTemplate && !isMobile && <ScheduleItemInvoiceBadges itemId={item.id} className="ml-2" />}
+                      {!isTemplate && !isMobile && showInvoices && <ScheduleItemInvoiceBadges itemId={item.id} className="ml-2" />}
                       {rowMenu(item, hasChildren)}
                     </div>
 
@@ -3205,29 +2633,15 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                     {shownColumns.map(colId => {
                       if (colId === 'status') return (
                         <div key="status" style={{ width: columnWidths.status }} className="flex items-center justify-center flex-shrink-0 px-1">
-                          {hasChildren ? null : locked || !statusOptions.length ? (
-                            <ScheduleStatusPill status={item.status} options={statusOptions} inHouseStatus={schedule?.businessAssignStatus} />
-                          ) : (
-                            <DropdownMenu>
-                              <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
-                                <button type="button" className="inline-flex min-h-[22px] min-w-[28px] max-w-full items-center justify-center" data-testid={`status-dropdown-${item.id}`}>
-                                  <ScheduleStatusPill status={item.status} options={statusOptions} inHouseStatus={schedule?.businessAssignStatus} />
-                                </button>
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent align="center" className="min-w-[140px]" onClick={(e) => e.stopPropagation()}>
-                                {statusOptions.map((opt) => (
-                                  <DropdownMenuItem
-                                    key={opt.key}
-                                    onClick={() => { if (opt.key !== item.status) updateItemStatusMutation.mutate({ itemId: item.id, status: opt.key }); }}
-                                    className={cn("text-xs", opt.key === item.status && "bg-accent")}
-                                    data-testid={`status-option-${opt.key}`}
-                                  >
-                                    <ScheduleStatusPill status={opt.key} options={statusOptions} inHouseStatus={schedule?.businessAssignStatus} />
-                                    {!scheduleStatusLook(opt.key, statusOptions).label && <span className="ml-2">{opt.name}</span>}
-                                  </DropdownMenuItem>
-                                ))}
-                              </DropdownMenuContent>
-                            </DropdownMenu>
+                          {!isPhase && (
+                            <StatusPicker
+                              status={item.status}
+                              options={statusOptions}
+                              inHouseStatus={schedule?.businessAssignStatus}
+                              name={item.name}
+                              onPick={(status) => setItemStatus(item, status)}
+                              testId={`status-dropdown-${item.id}`}
+                            />
                           )}
                         </div>
                       );
@@ -3247,8 +2661,8 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                         const days = hasChildren || !item.startDate || !item.endDate ? 0
                           : workingDaysLib.countWorkingDays(parseLocalMidnight(item.startDate as any), addDays(parseLocalMidnight(item.endDate as any), 1), isNonWorkingDay);
                         return (
-                          <div key="completion" style={{ width: columnWidths.completion }} className="flex-shrink-0 text-center text-xs tabular-nums text-muted-foreground" data-testid={`gantt-days-${item.id}`}>
-                            {hasChildren ? `${progressOf(item, inside)}%` : isMoment && days <= 1 ? '—' : days > 0 ? `${days}d` : '—'}
+                          <div key="completion" style={{ width: columnWidths.completion }} className="flex flex-shrink-0 items-center justify-center text-xs tabular-nums text-muted-foreground" data-testid={`gantt-days-${item.id}`}>
+                            {hasChildren ? <ProgressRing percent={progressOf(item, inside)} done={inside.filter((d) => isItemDone(d, statusOptions)).length} total={inside.length} /> : isMoment && days <= 1 ? '—' : days > 0 ? `${days}d` : '—'}
                           </div>
                         );
                       }
@@ -3432,10 +2846,9 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
             </div>
 
             <div className="relative" style={{ height: rowsHeight + 80 }}>
-              {/* Behind everything: days off, grid lines, phase bands, then today and the contract dates */}
+              {/* Behind everything: days off, then today and the contract dates */}
               <div className="pointer-events-none absolute inset-x-0 top-0" style={{ height: rowsHeight }}>
                 {offBands.map((b) => <div key={b.left} className="absolute inset-y-0 bg-[#FAF8F5] dark:bg-muted/20" style={b} />)}
-                {bottomTier.map((c) => <div key={c.key} className="absolute inset-y-0 w-px bg-[#EFECE7] dark:bg-border/50" style={{ left: c.left + c.width - 1 }} />)}
                 {milestoneLines.map((line) => (
                   <div key={line.label} className="absolute inset-y-0" style={{ left: line.pos, borderLeft: `1.5px ${line.solid ? "solid" : "dashed"} ${line.color}`, opacity: 0.7 }} />
                 ))}
@@ -3516,8 +2929,9 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                 return (
                   <div
                     key={item.id}
+                    data-row={item.id}
                     style={{ height: rowHeight }}
-                    className={cn("group/row relative border-b border-[#EFECE7] dark:border-border/50", isPhase && "bg-[#F4F1EB]/50 dark:bg-muted/20", isOpen && "bg-primary/[0.06]")}
+                    className={cn("group/row relative", ROW_HOVER, isPhase && "bg-[#F4F1EB]/50 dark:bg-muted/20", isOpen && "bg-primary/[0.06]")}
                   >
                     <div
                       className="absolute"
@@ -3727,7 +3141,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
 
               {/* Dependency arrows SVG overlay */}
               <svg
-                className="absolute top-0 left-0 z-15"
+                className="pointer-events-none absolute top-0 left-0 z-15"
                 style={{ width: `${timelineWidth}px`, height: '100%' }}
               >
                 {/* Render all dependency arrows using global item maps */}
@@ -4235,7 +3649,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                 Duplicate
               </button>
               
-              {!contextMenu.item.parentItemId && (
+              {(itemDepth.get(contextMenu.item.id) ?? 0) < MAX_NEST_DEPTH && (
                 <button
                   className="relative flex cursor-default select-none items-center rounded-sm px-2 py-1.5 text-sm outline-none hover:bg-accent hover:text-accent-foreground w-full text-left"
                   onClick={() => {
@@ -4327,45 +3741,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
         </div>
       )}
 
-      {rowDragItemId && rowDragIndicator && createPortal(
-        <div
-          style={{
-            position: 'fixed',
-            top: rowDragIndicator.top - 1,
-            left: rowDragIndicator.left,
-            width: rowDragIndicator.width,
-            height: '2px',
-            backgroundColor: 'hsl(var(--primary))',
-            zIndex: 99998,
-            pointerEvents: 'none',
-            boxShadow: '0 0 4px rgba(168, 144, 212, 0.5)',
-          }}
-        >
-          <div
-            style={{
-              position: 'absolute',
-              left: -4,
-              top: -3,
-              width: 8,
-              height: 8,
-              borderRadius: '50%',
-              backgroundColor: 'hsl(var(--primary))',
-            }}
-          />
-          <div
-            style={{
-              position: 'absolute',
-              right: -4,
-              top: -3,
-              width: 8,
-              height: 8,
-              borderRadius: '50%',
-              backgroundColor: 'hsl(var(--primary))',
-            }}
-          />
-        </div>,
-        document.body
-      )}
+      {rowDrag.overlay}
 
       <AlertDialog
         open={!!deleteDialog}

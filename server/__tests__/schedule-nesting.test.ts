@@ -28,7 +28,10 @@ import {
   MAX_NEST_DEPTH,
   resolveDisplayParents,
   buildNormalizedOrder,
-} from "../../client/src/lib/scheduleNesting";
+  dateOrder,
+  placeItem,
+  resolveRowDrop,
+} from "../../shared/scheduleNesting";
 
 let passed = 0;
 function check(name: string, fn: () => void) {
@@ -115,6 +118,75 @@ check("a cyclic parent link strands rows instead of blanking the Gantt", () => {
   const out = buildNormalizedOrder(["x", "y"], p, noneCollapsed);
   assert.strictEqual(out.length, 2);
   assert.strictEqual(new Set(out).size, 2);
+});
+
+// ── moving a row ──
+// Frame [Walls [Brace], Roof]   Fitout [Doors]   Bins
+const job = [
+  { id: "frame", parentItemId: null, sortOrder: 10 },
+  { id: "walls", parentItemId: "frame", sortOrder: 10 },
+  { id: "brace", parentItemId: "walls", sortOrder: 10 },
+  { id: "roof", parentItemId: "frame", sortOrder: 20 },
+  { id: "fitout", parentItemId: null, sortOrder: 20 },
+  { id: "doors", parentItemId: "fitout", sortOrder: 10 },
+  { id: "bins", parentItemId: null, sortOrder: 30 },
+];
+const rows = [["frame", 0], ["walls", 1], ["brace", 2], ["roof", 1], ["fitout", 0], ["doors", 1], ["bins", 0]].map(([id, depth]) => ({ id: id as string, depth: depth as number }));
+const drop = (dragId: string, id: string, where: "above" | "middle" | "below", pull: { outdent?: boolean; indent?: boolean } = {}) => {
+  const d = resolveRowDrop({ rows, items: job, dragId, over: { id, half: where === "above" ? "above" : "below", middle: where === "middle" }, ...pull });
+  return d && [d.kind, d.parentId, d.afterId ?? (d.beforeId && `<${d.beforeId}`), d.depth];
+};
+
+check("the middle of a row is inside it, at the end", () => {
+  assert.deepStrictEqual(drop("bins", "fitout", "middle"), ["inside", "fitout", "doors", 1]);
+  assert.deepStrictEqual(drop("bins", "doors", "middle"), ["inside", "doors", null, 2]);
+});
+check("nothing goes a fourth level down", () => {
+  assert.strictEqual(drop("bins", "brace", "middle"), null);
+  assert.strictEqual(drop("walls", "roof", "middle"), null);
+});
+check("an edge is the gap, at that row's level", () => {
+  assert.deepStrictEqual(drop("bins", "roof", "below"), ["line", "frame", "roof", 1]);
+  assert.deepStrictEqual(drop("bins", "fitout", "above"), ["line", null, "frame", 0]);
+  assert.deepStrictEqual(drop("bins", "fitout", "below"), ["line", "fitout", null, 1]);
+  assert.deepStrictEqual(drop("bins", "frame", "above"), ["line", null, "<frame", 0]);
+});
+check("an item leaves its phase above the next one, or pulled left", () => {
+  assert.deepStrictEqual(drop("roof", "fitout", "above"), ["line", null, "frame", 0]);
+  assert.deepStrictEqual(drop("doors", "roof", "below", { outdent: true }), ["line", null, "frame", 0]);
+});
+check("an item with sub-items lands beside sub-items' parent, not among them", () => {
+  assert.deepStrictEqual(resolveRowDrop({ rows: [...rows, { id: "x", depth: 1 }, { id: "y", depth: 2 }], items: [...job, { id: "x", parentItemId: "bins" }, { id: "y", parentItemId: "x" }], dragId: "walls", over: { id: "y", half: "above", middle: false } })?.afterId, "x");
+});
+check("a phase lands between phases, unless pulled right", () => {
+  assert.deepStrictEqual(drop("fitout", "walls", "middle"), ["line", null, "frame", 0]);
+  assert.deepStrictEqual(drop("frame", "fitout", "middle", { indent: true }), null); // walls has brace: too deep
+  assert.deepStrictEqual(drop("fitout", "bins", "middle", { indent: true }), ["inside", "bins", null, 1]);
+});
+check("placing renumbers only what moved", () => {
+  assert.deepStrictEqual(placeItem(job, "bins", { parentId: "frame", afterId: "walls", beforeId: null }), [
+    { id: "bins", sortOrder: 20, parentItemId: "frame" }, { id: "roof", sortOrder: 30 },
+  ]);
+  assert.deepStrictEqual(placeItem(job, "roof", { parentId: "frame", afterId: "walls", beforeId: null }), []);
+  assert.deepStrictEqual(placeItem(job, "roof", { parentId: null, afterId: null, beforeId: "frame" })[0], { id: "roof", sortOrder: 10, parentItemId: null });
+});
+check("placing refuses a loop, another schedule and a fourth level", () => {
+  const to = (parentId: string) => ({ parentId, afterId: null, beforeId: null });
+  assert.throws(() => placeItem(job, "frame", to("brace")), /inside itself/);
+  assert.throws(() => placeItem(job, "bins", to("elsewhere")), /same schedule/);
+  assert.throws(() => placeItem(job, "bins", to("brace")), /three levels/);
+  assert.throws(() => placeItem(job, "walls", to("roof")), /three levels/);
+});
+check("date order reaches sub-items, and a group starts with its first", () => {
+  const d = (n: number) => `2026-01-${String(n).padStart(2, "0")}`;
+  const out = dateOrder([
+    { id: "p", parentItemId: null, sortOrder: 10, startDate: d(1) },
+    { id: "i", parentItemId: "p", sortOrder: 10, startDate: d(9) },
+    { id: "s1", parentItemId: "i", sortOrder: 10, startDate: d(20) },
+    { id: "s2", parentItemId: "i", sortOrder: 20, startDate: d(12) },
+    { id: "q", parentItemId: null, sortOrder: 20, startDate: d(10) },
+  ]);
+  assert.deepStrictEqual(Object.fromEntries(out.map((u) => [u.id, u.sortOrder])), { q: 10, p: 20, s2: 10, s1: 20 });
 });
 
 console.log(`\n${passed} checks passed`);

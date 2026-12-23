@@ -2,6 +2,7 @@ import { storage } from "../storage";
 import { userHasPermission } from "../middleware/auth";
 import { db } from "../db";
 import * as schema from "@shared/schema";
+import { withoutInvoiceItems } from "@shared/scheduleVisibility";
 import { eq, and, not, isNull, desc, asc } from "drizzle-orm";
 
 export interface ToolResult {
@@ -192,7 +193,8 @@ export async function executeTool(
           .where(and(eq(schema.projects.id, input.project_id), eq(schema.projects.companyId, companyId)))
           .limit(1);
         if (!proj.length) return { success: false, error: "Project not found" };
-        const items = await storage.getScheduleItemsByProject(input.project_id, { limit });
+        const rows = await storage.getScheduleItemsByProject(input.project_id, { limit });
+        const items = rows.some((i) => i.type === "invoice") && !(await canSeeInvoices(userId, companyId)) ? withoutInvoiceItems(rows) : rows;
         return {
           success: true,
           data: (items as any[]).map((item: any) => ({

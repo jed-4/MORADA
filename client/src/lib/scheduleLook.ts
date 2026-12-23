@@ -32,9 +32,9 @@ interface Swatch { bar: string; ink: string; chipBg: string; chipInk: string }
 export const SCHEDULE_PALETTE = {
   complete: { bar: "#5EA882", ink: SCHEDULE_INK, chipBg: "#E4F2EA", chipInk: "#2F6F4E" },
   inHouse: { bar: "#87749A", ink: WHITE, chipBg: "#EDE7F3", chipInk: "#5E4479" },
-  booked: { bar: "#5299A3", ink: WHITE, chipBg: "#E8F3F5", chipInk: "#265E6B" },
+  booked: { bar: "#5299A3", ink: WHITE, chipBg: "#E6F4F5", chipInk: "#1F6B75" },
   requested: { bar: "#6882B8", ink: WHITE, chipBg: "#E8EDF7", chipInk: "#3C5288" },
-  pencilled: { bar: "#D49A4A", ink: SCHEDULE_INK, chipBg: "#FAF0DF", chipInk: "#7E5216" },
+  pencilled: { bar: "#D49A4A", ink: SCHEDULE_INK, chipBg: "#FCF3DC", chipInk: "#8A5D12" },
   none: { bar: "#9B948C", ink: SCHEDULE_INK, chipBg: "#F0EEEA", chipInk: "#5F5953" },
 } satisfies Record<string, Swatch>;
 
@@ -65,9 +65,30 @@ export function inkOn(fill: string | null | undefined): string {
   return contrastRatio(rgb, parseHex(WHITE)!) >= contrastRatio(rgb, parseHex(SCHEDULE_INK)!) ? WHITE : SCHEDULE_INK;
 }
 
+const meaningOf = (word: string | null | undefined) => {
+  const w = plain(word);
+  return w ? MEANING.find(([, list]) => list.includes(w))?.[0] : undefined;
+};
+
+/**
+ * What a status means. Its name is what people read, so its name decides. The
+ * key is only the name it was created with: a "Booked" that began life as
+ * "In progress" is Booked, and drawing both from the key made them one colour.
+ */
+function statusMeaning(status: string | null | undefined, options: readonly ScheduleStatusOption[], inHouseStatus?: string | null) {
+  if (!status) return undefined;
+  const option = options.find((o) => o.key === status);
+  if (!option?.name?.trim()) return status === inHouseStatus ? "inHouse" : meaningOf(status);
+  const named = meaningOf(option.name);
+  if (named) return named;
+  if (status === inHouseStatus) return "inHouse";
+  // The server ticks an item off by this key, whatever it's been renamed to.
+  return meaningOf(status) === "complete" ? "complete" : undefined;
+}
+
 /**
  * `inHouseStatus` is the status this schedule gives its own crew (Schedule
- * Settings), which is drawn in the brand plum whatever it's called.
+ * Settings). It draws in the brand plum, unless its name says something else.
  */
 export function scheduleStatusLook(
   status: string | null | undefined,
@@ -75,10 +96,7 @@ export function scheduleStatusLook(
   inHouseStatus?: string | null,
 ): StatusLook {
   const option = options.find((o) => o.key === status);
-  const words = [plain(option?.key ?? status), plain(option?.name)];
-  const meaning = status && status === inHouseStatus
-    ? "inHouse"
-    : MEANING.find(([, list]) => words.some((w) => w && list.includes(w)))?.[0];
+  const meaning = statusMeaning(status, options, inHouseStatus);
   // A status the company doesn't have (or an item never given one) is a dash,
   // except that a finished item always says so.
   const label = option ? option.name?.trim() || option.key
@@ -101,9 +119,17 @@ export function scheduleStatusLook(
 
 /** Whether a status means finished, whatever the company calls it. */
 export function isCompleteStatus(status: string | null | undefined, options: readonly ScheduleStatusOption[]): boolean {
-  const option = options.find((o) => o.key === status);
-  const words = [plain(option?.key ?? status), plain(option?.name)];
-  return !!status && MEANING[0][1].some((w) => words.includes(w));
+  return statusMeaning(status, options) === "complete";
+}
+
+/** The status an item goes back to when it has none: the company's own "not started", or the default. */
+export const clearedStatus = (options: readonly ScheduleStatusOption[]): string =>
+  options.find((o) => statusMeaning(o.key, options) === "blank")?.key ?? "not_started";
+
+/** What changing an item's status changes about it. Complete is done, and leaving Complete isn't. */
+export function statusChange(item: { status?: string | null; progressPercent?: number | null }, status: string, options: readonly ScheduleStatusOption[]) {
+  if (isCompleteStatus(status, options)) return { status, progressPercent: 100 };
+  return isItemDone(item, options) ? { status, progressPercent: 0 } : { status };
 }
 
 /** Finished: ticked to 100%, or in a status that says so. */

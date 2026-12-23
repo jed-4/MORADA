@@ -1,6 +1,7 @@
 import { useState, useMemo, useRef, useCallback, useEffect, useLayoutEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
+import { useAuth } from "@/hooks/use-auth";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -69,7 +70,7 @@ const ROW_PADDING = 4;
 const DAY_WIDTH = 44; // fallback only; runtime uses container/totalDays
 const MIN_PIXELS_PER_DAY = 8;
 const PANEL_WIDTH = 200;
-const PHONE_PANEL_WIDTH = 120;
+const PHONE_PANEL_WIDTH = 136;
 // Narrower than this and the day names run into each other, so a phone scrolls sideways instead.
 const PHONE_DAY_WIDTH = 28;
 const NAV_STEP_DAYS = 7;
@@ -140,7 +141,7 @@ export default function CompanyWorkload({ onSwitchView, className }: CompanyWork
   const [hidePreconstructionSchedule, setHidePreconstructionSchedule] = useState(false);
   const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
 
-  const { data: user } = useQuery<any>({ queryKey: ["/api/user"] });
+  const { user } = useAuth();
 
   // Dynamic timeline area width (the area to the right of the left panel)
   const [timelineAreaWidth, setTimelineAreaWidth] = useState(0);
@@ -365,8 +366,8 @@ export default function CompanyWorkload({ onSwitchView, className }: CompanyWork
   }, [items, hiddenAssignees, hiddenProjects, hidePreconstructionSchedule]);
 
   // Business label: prefer the actual company name stored on the schedule items,
-  // fall back to user's companyNickname from /api/user, then generic "Business"
-  const businessLabel = companyRow?.name || user?.companyNickname || "Business";
+  // fall back to user's companyNickname (useAuth), then generic "Business"
+  const businessLabel = companyRow?.name || (user as any)?.companyNickname || "Business";
 
   // Build team rows from items with teamId
   const teamRows = useMemo(() => {
@@ -757,7 +758,8 @@ export default function CompanyWorkload({ onSwitchView, className }: CompanyWork
                 <div
                   style={{ height: rowHeight }}
                   className={cn(
-                    "flex items-start px-2 gap-1.5 border-b-2 pt-2",
+                    "flex items-start border-b-2",
+                    isPhone ? "gap-1 px-1.5 pt-1" : "gap-1.5 px-2 pt-2",
                     isCompanyRow ? "border-border bg-muted/30" : "border-border/70"
                   )}
                 >
@@ -773,14 +775,14 @@ export default function CompanyWorkload({ onSwitchView, className }: CompanyWork
                       )}
                     </button>
                   ) : (
-                    <div className="w-4 shrink-0" />
+                    !isPhone && <div className="w-4 shrink-0" />
                   )}
                   <div
                     className="w-2.5 h-2.5 rounded-full shrink-0 mt-0.5"
                     style={{ backgroundColor: row.color }}
                   />
                   <div className="flex-1 flex items-center gap-1 min-w-0">
-                    <span className={cn("text-xs truncate", isCompanyRow ? "font-bold" : "font-medium")}>
+                    <span className={cn(isPhone ? "line-clamp-2 break-words text-[11px] leading-[13px]" : "truncate text-xs", isCompanyRow ? "font-bold" : "font-medium")}>
                       {row.name}
                     </span>
                     {row.id.startsWith("team:") && (
@@ -976,6 +978,8 @@ export default function CompanyWorkload({ onSwitchView, className }: CompanyWork
                       const rowIdx = isExpanded ? (expandedItemIndexMap.get(item.id) ?? lane) : lane;
                       const topPx = ROW_PADDING + rowIdx * (BAR_HEIGHT + BAR_GAP);
                       const isUnassignedRow = row.id === "__unassigned__";
+                      // One day on a phone has room for two letters and dots. Tapping the bar names it.
+                      const fits = !isPhone || widthPx >= 2;
                       // On company rows: prefer assignee colour, fall back to project colour, then row colour.
                       // On supplier/team/individual rows: prefer project colour, fall back to assignee colour, then row colour.
                       const barColor = isCompanyRow
@@ -999,7 +1003,7 @@ export default function CompanyWorkload({ onSwitchView, className }: CompanyWork
                                 onClick={() => setSelectedItem(item)}
                               >
                                 <span className="text-data font-medium truncate px-1 leading-none text-muted-foreground">
-                                  {item.name}
+                                  {fits && item.name}
                                 </span>
                               </div>
                             ) : (
@@ -1019,7 +1023,7 @@ export default function CompanyWorkload({ onSwitchView, className }: CompanyWork
                                   className="text-data font-medium truncate px-1 leading-none"
                                   style={{ color: "#fff" }}
                                 >
-                                  {item.name}
+                                  {fits && item.name}
                                 </span>
                               </div>
                             )}

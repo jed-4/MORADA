@@ -8,7 +8,11 @@ import { useAuth } from "@/hooks/use-auth";
 import { useToast } from "@/hooks/use-toast";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { queryClient, apiRequest } from "@/lib/queryClient";
+import { usePermission } from "@/hooks/use-permission";
+import { dateOrder, placeItem, type RowPlace } from "@shared/scheduleNesting";
+import { withoutInvoiceItems } from "@shared/scheduleVisibility";
 import { computeMoveCascade } from "@/lib/scheduleCascade";
+import { fetchProjectSchedule, projectScheduleKey } from "@/lib/scheduleWarmup";
 import * as workingDaysLib from "@/lib/workingDays";
 import { ScheduleViewProvider, matchesAssigneeFilter, BUSINESS_ASSIGNEE_PREFIX } from "@/contexts/ScheduleViewContext";
 import { type Schedule as ScheduleType, type ScheduleItem, type Contact, type CompanySettings } from "@shared/schema";
@@ -18,7 +22,7 @@ import { ScheduleItemDrawer, Section, type ItemDependency, type ScheduleItemForm
 import { linkRecord, type PendingLink } from "@/components/schedule/ScheduleLinks";
 import { ScheduleSkeleton } from "@/components/schedule/ScheduleSkeleton";
 import { ScheduleToolbar } from "@/components/schedule/ScheduleToolbar";
-import { isCompleteStatus, type CalendarScale, type ScheduleStatusOption, type ScheduleView, type ScheduleZoom } from "@/lib/scheduleLook";
+import { clearedStatus, isCompleteStatus, statusChange, type CalendarScale, type ScheduleStatusOption, type ScheduleView, type ScheduleZoom } from "@/lib/scheduleLook";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
@@ -188,7 +192,6 @@ export default function Schedule({ templateId, templateName, templateLead, templ
   const [scheduleCategory, setScheduleCategory] = useState<"construction" | "preconstruction">("construction");
   // A phone opens on the list; the timeline is a tap away.
   const [activeView, setActiveView] = useState<ScheduleView>(() => (window.innerWidth < 768 ? "list" : "gantt"));
-  const [ganttSortResetKey, setGanttSortResetKey] = useState(0);
   const [zoom, setZoom] = useState<ScheduleZoom>("week");
   const [calendarScale, setCalendarScale] = useState<CalendarScale>("month");
   const [calendarTodayKey, setCalendarTodayKey] = useState(0);
@@ -269,24 +272,13 @@ export default function Schedule({ templateId, templateName, templateLead, templ
 
   // Fetch schedule for project (filtered by category), or the template's own
   const { data: schedule, isLoading: scheduleLoading } = useQuery<ScheduleType>({
-    queryKey: isTemplate
-      ? ["/api/schedule-templates", templateId, "schedule"]
-      : ["/api/projects", projectId, "schedule", { category: scheduleCategory }],
-    queryFn: async () => {
-      // The first time, the items come with it: asking for them only once the
-      // schedule's id was known made opening the page two waits in a row.
-      const first = !isTemplate && !queryClient.getQueryData(["/api/projects", projectId, "schedule", { category: scheduleCategory }]);
-      const res = await fetch(
-        isTemplate ? `/api/schedule-templates/${templateId}/schedule` : `/api/projects/${projectId}/schedule?category=${scheduleCategory}${first ? "&include=items" : ""}`,
-        { credentials: "include" },
-      );
-      if (!res.ok) {
-        if (res.status === 404) return null;
-        throw new Error("Failed to fetch schedule");
-      }
-      const { items, ...row } = await res.json();
-      if (Array.isArray(items)) queryClient.setQueryData([`/api/schedules/${row.id}/items`], items);
-      return row;
+    queryKey: isTemplate ? ["/api/schedule-templates", templateId, "schedule"] : projectScheduleKey(projectId, scheduleCategory),
+    queryFn: async (): Promise<any> => {
+      if (!isTemplate) return fetchProjectSchedule(projectId!, scheduleCategory);
+      const res = await fetch(`/api/schedule-templates/${templateId}/schedule`, { credentials: "include" });
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error("Failed to fetch schedule");
+      return res.json();
     },
     enabled: !!projectId || isTemplate,
   });
@@ -344,7 +336,6 @@ export default function Schedule({ templateId, templateName, templateLead, templ
   const scheduleRef = useRef(schedule);
   const isUnlockedRef = useRef(isUnlocked);
   const scrollToTodayRef = useRef<(() => void) | null>(null);
-  const insertAfterItemRef = useRef<((newItemId: string, afterItemId: string) => void) | null>(null);
   useEffect(() => { scheduleRef.current = schedule; }, [schedule]);
   useEffect(() => { isUnlockedRef.current = isUnlocked; }, [isUnlocked]);
 
@@ -475,6 +466,24 @@ export default function Schedule({ templateId, templateName, templateLead, templ
     placeholderData: (prev) => prev,
   });
 
+
+  // Claims on the schedule: only for a role that has invoices (the server
+  // leaves them out otherwise), and only while this person wants to see them.
+  const canSeeInvoices = usePermission("projects.invoices", "view");
+  const invoicePrefKey = ["/api/user-view-preferences", "schedule-invoices"];
+  const { data: invoicePref } = useQuery<{ preferences?: { hidden?: boolean } } | null>({ queryKey: invoicePrefKey, enabled: canSeeInvoices });
+  const showInvoices = canSeeInvoices && !invoicePref?.preferences?.hidden;
+  const saveInvoicePref = useMutation({
+    mutationFn: (hidden: boolean) => apiRequest("/api/user-view-preferences", "POST", { viewKey: "schedule-invoices", preferences: { hidden } }),
+    onError: () => toast({ title: "That choice wasn't saved", description: "It'll be back as it was next time.", variant: "destructive" }),
+  });
+  const setShowInvoices = (show: boolean) => {
+    queryClient.setQueryData(invoicePrefKey, { preferences: { hidden: !show } });
+    if (!show) setFilters((f) => (f.type === "invoice" ? { ...f, type: "all" } : f));
+    saveInvoicePref.mutate(!show);
+  };
+  /** The schedule as this person is looking at it, before search and filters. */
+  const shownItems = useMemo(() => (showInvoices ? scheduleItems : withoutInvoiceItems(scheduleItems)), [scheduleItems, showInvoices]);
 
   // Fetch note counts for all schedule items
   const { data: noteCounts = {} } = useQuery<Record<string, number>>({
@@ -633,11 +642,13 @@ export default function Schedule({ templateId, templateName, templateLead, templ
       if (!schedule) throw new Error("No schedule found");
       return await apiRequest(`/api/schedules/${schedule.id}/edit-discard`, "POST");
     },
-    onSuccess: () => {
+    onSuccess: (result: { reverted?: boolean }) => {
       invalidateScheduleRow();
       queryClient.invalidateQueries({ queryKey: ["/api/projects", projectId, "schedules"] });
       invalidateScheduleItems();
-      toast({ title: "Changes discarded", description: "The schedule has been reverted to how it was before editing." });
+      toast(result?.reverted === false
+        ? { title: "Schedule locked", description: "It hadn't been opened with Edit, so there was no earlier copy to go back to. Your changes are still there." }
+        : { title: "Changes discarded", description: "The schedule has been reverted to how it was before editing." });
     },
     onError: (error: Error) => {
       toast({ title: "Failed to discard changes", description: error.message, variant: "destructive" });
@@ -689,45 +700,8 @@ export default function Schedule({ templateId, templateName, templateLead, templ
 
       if (items.length === 0) throw new Error("No items to sort");
 
-      // Helper: safe timestamp — returns a large number for missing/invalid dates
-      // so those items sort to the end rather than producing NaN comparisons.
-      const safeTs = (dateStr: string | null | undefined): number => {
-        if (!dateStr) return Number.MAX_SAFE_INTEGER;
-        const t = new Date(dateStr).getTime();
-        return isNaN(t) ? Number.MAX_SAFE_INTEGER : t;
-      };
-
-      // Helper: earliest start date among an item's own date or its children's dates
-      const effectiveDate = (item: ScheduleItem): number => {
-        const own = safeTs(item.startDate);
-        if (own !== Number.MAX_SAFE_INTEGER) return own;
-        const childDates = items
-          .filter((c) => c.parentItemId === item.id)
-          .map((c) => safeTs(c.startDate));
-        const min = Math.min(...childDates);
-        return childDates.length > 0 && isFinite(min) ? min : Number.MAX_SAFE_INTEGER;
-      };
-
-      const updates: { id: string; sortOrder: number; parentItemId: string | null }[] = [];
-      let counter = 0;
-
-      // 1. Sort top-level parents by effective start date (stable: MAX_SAFE_INTEGER - MAX_SAFE_INTEGER = 0, not NaN)
-      const topLevel = items
-        .filter((i) => !i.parentItemId)
-        .sort((a, b) => effectiveDate(a) - effectiveDate(b));
-
-      for (const parent of topLevel) {
-        updates.push({ id: parent.id, sortOrder: counter++, parentItemId: null });
-
-        // 2. Sort children under this parent by their own start date
-        const children = items
-          .filter((c) => c.parentItemId === parent.id)
-          .sort((a, b) => safeTs(a.startDate) - safeTs(b.startDate));
-
-        for (const child of children) {
-          updates.push({ id: child.id, sortOrder: counter++, parentItemId: parent.id });
-        }
-      }
+      const updates = dateOrder(items);
+      if (!updates.length) return [];
 
       const response = await fetch("/api/schedule-items/batch-sort", {
         method: "POST",
@@ -743,7 +717,6 @@ export default function Schedule({ templateId, templateName, templateLead, templ
     },
     onSuccess: () => {
       invalidateScheduleItems();
-      setGanttSortResetKey(k => k + 1);
       toast({ title: "Sorted by date", description: "Schedule items have been re-ordered by start date." });
     },
     onError: (error: Error) => {
@@ -783,15 +756,10 @@ export default function Schedule({ templateId, templateName, templateLead, templ
               body: JSON.stringify({ predecessorId: String(newItem.id), type: 'FS' }),
             });
           }
-          await invalidateScheduleItems();
-          
-          if (pendingAutoLink.insertAfterItemId && insertAfterItemRef.current) {
-            setTimeout(() => {
-              if (insertAfterItemRef.current) {
-                insertAfterItemRef.current(newItem.id, pendingAutoLink.insertAfterItemId!);
-              }
-            }, 100);
+          if (pendingAutoLink.insertAfterItemId) {
+            await apiRequest(`/api/schedule-items/${newItem.id}/move`, "POST", { parentId: newItem.parentItemId ?? null, afterId: pendingAutoLink.insertAfterItemId });
           }
+          invalidateScheduleItems();
         } catch (error) {
           console.error("Failed to auto-link dependency:", error);
         }
@@ -968,58 +936,63 @@ export default function Schedule({ templateId, templateName, templateLead, templ
     },
   });
 
-  // Quick inline status update mutation
-  const updateStatusMutationInline = useMutation({
-    mutationFn: async ({ itemId, status }: { itemId: string; status: string }) => {
-      const response = await fetch(`/api/schedule-items/${itemId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ status }),
-      });
-      if (!response.ok) throw new Error("Failed to update status");
-      return response.json() as Promise<ScheduleItem>;
-    },
-    onSuccess: () => {
-      invalidateScheduleItems();
-    },
-    onError: (error: Error) => {
-      toast({
-        title: "Failed to update status",
-        description: error.message,
-        variant: "destructive",
-      });
-    },
-  });
+  /** Shows a change on every view at once, before the server has answered. */
+  const showNow = (change: (items: ScheduleItem[]) => ScheduleItem[]) => {
+    for (const key of [`/api/projects/${projectId}/schedule-items`, `/api/schedules/${schedule?.id}/items`]) {
+      queryClient.cancelQueries({ queryKey: [key] });
+      queryClient.setQueryData<ScheduleItem[]>([key], (old) => (Array.isArray(old) ? change(old) : old));
+    }
+  };
+  // Several quick changes are one refetch, after the last: an earlier answer
+  // would put the later ones back for a moment.
+  const settleRows = () => {
+    if (queryClient.isMutating({ mutationKey: ["schedule-row"] }) <= 1) invalidateScheduleItems();
+  };
 
-  // Quick inline completion toggle mutation (toggles between 0% and 100%)
-  const updateCompletionMutation = useMutation({
-    mutationFn: async ({ item, done }: { item: ScheduleItem; done: boolean }) => {
-      const finished = statuses.find((o) => isCompleteStatus(o.key, statuses))?.key;
-      const body: Record<string, unknown> = { progressPercent: done ? 100 : 0 };
-      // An item that says Complete and isn't ticked (or the reverse) would be two answers.
-      if (done && finished) body.status = finished;
-      if (!done && isCompleteStatus(item.status, statuses)) body.status = "not_started";
-      const response = await fetch(`/api/schedule-items/${item.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify(body),
-      });
-      if (!response.ok) throw new Error("Failed to update completion");
-      return response.json() as Promise<ScheduleItem>;
-    },
-    onSuccess: () => {
-      invalidateScheduleItems();
-    },
-    onError: (error: Error) => {
-      toast({
-        title: "Failed to update completion",
-        description: error.message,
-        variant: "destructive",
-      });
-    },
+  // How an item is going: its status, or its tick. Both work on a locked
+  // schedule, since they aren't changes to the plan.
+  const itemStateMutation = useMutation({
+    mutationKey: ["schedule-row"],
+    mutationFn: ({ id, change }: { id: string; change: Partial<ScheduleItem> }) => apiRequest(`/api/schedule-items/${id}`, "PATCH", change),
+    onError: (error: Error) => toast({ title: "Couldn't change the item", description: error.message, variant: "destructive" }),
+    onSettled: settleRows,
   });
+  const changeState = (id: string, change: Partial<ScheduleItem>) => {
+    showNow((items) => items.map((i) => (i.id === id ? { ...i, ...change } : i)));
+    itemStateMutation.mutate({ id, change });
+  };
+  const setItemStatus = (item: ScheduleItem, status: string) => changeState(item.id, statusChange(item, status, statuses));
+  const toggleItemDone = (item: ScheduleItem, done: boolean) => {
+    const finished = statuses.find((o) => isCompleteStatus(o.key, statuses))?.key;
+    const change: Partial<ScheduleItem> = { progressPercent: done ? 100 : 0 };
+    // An item that says Complete and isn't ticked (or the reverse) would be two answers.
+    if (done && finished) change.status = finished;
+    if (!done && isCompleteStatus(item.status, statuses)) change.status = clearedStatus(statuses);
+    changeState(item.id, change);
+  };
+
+  // One at a time: each move is worked out from the order the last one left.
+  const moveItemMutation = useMutation({
+    mutationKey: ["schedule-row"],
+    scope: { id: "schedule-row-move" },
+    mutationFn: ({ id, place }: { id: string; place: RowPlace }) =>
+      apiRequest(`/api/schedule-items/${id}/move`, "POST", { parentId: place.parentId, afterId: place.afterId, beforeId: place.beforeId }),
+    onError: (error: Error) => toast({ title: "Couldn't move the item", description: error.message, variant: "destructive" }),
+    onSettled: settleRows,
+  });
+  const moveItem = (id: string, place: RowPlace) => {
+    let updates: ReturnType<typeof placeItem>;
+    try {
+      updates = placeItem(scheduleItems, id, place);
+    } catch (refused) {
+      toast({ title: "It can't go there", description: (refused as Error).message, variant: "destructive" });
+      return;
+    }
+    if (!updates.length) return;
+    const byId = new Map(updates.map((u) => [u.id, u]));
+    showNow((items) => items.map((i) => ({ ...i, ...byId.get(i.id) })));
+    moveItemMutation.mutate({ id, place });
+  };
 
   // Add step mutation
   const addStepMutation = useMutation({
@@ -1087,7 +1060,7 @@ export default function Schedule({ templateId, templateName, templateLead, templ
   const bulkStatusMutation = useMutation({
     mutationFn: async ({ itemIds, status }: { itemIds: string[]; status: string }) => {
       await Promise.all(
-        itemIds.map(id => apiRequest(`/api/schedule-items/${id}`, "PATCH", { status }))
+        itemIds.map(id => apiRequest(`/api/schedule-items/${id}`, "PATCH", statusChange(scheduleItems.find((i) => i.id === id) ?? {}, status, statuses)))
       );
     },
     onSuccess: (_data, variables) => {
@@ -1157,34 +1130,6 @@ export default function Schedule({ templateId, templateName, templateLead, templ
     },
     onError: (error: any) => {
       toast({ title: "Failed to delete", description: error.message, variant: "destructive" });
-    },
-  });
-
-  // Nest item mutation (set parentId)
-  const nestItemMutation = useMutation({
-    mutationFn: async ({ itemId, parentId }: { itemId: string; parentId: string | null }) => {
-      const response = await fetch(`/api/schedule-items/${itemId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ parentItemId: parentId }),
-      });
-      if (!response.ok) throw new Error("Failed to nest item");
-      return response.json() as Promise<ScheduleItem>;
-    },
-    onSuccess: () => {
-      invalidateScheduleItems();
-      toast({
-        title: "Item nested",
-        description: "The item has been nested under the parent.",
-      });
-    },
-    onError: (error: Error) => {
-      toast({
-        title: "Failed to nest item",
-        description: error.message,
-        variant: "destructive",
-      });
     },
   });
 
@@ -1543,7 +1488,7 @@ export default function Schedule({ templateId, templateName, templateLead, templ
 
   // Memoize filtered items computation
   const filteredItems = useMemo(() => {
-    return scheduleItems.filter((item) => {
+    return shownItems.filter((item) => {
       // Search query filter
       if (searchQuery) {
         const query = searchQuery.toLowerCase();
@@ -1591,18 +1536,18 @@ export default function Schedule({ templateId, templateName, templateLead, templ
       
       return true;
     });
-  }, [scheduleItems, filters, searchQuery]);
+  }, [shownItems, filters, searchQuery]);
 
   // A match inside a phase brings its phase with it, or the list would have nowhere to put it.
   const listItems = useMemo(() => {
-    if (filteredItems.length === scheduleItems.length) return scheduleItems;
-    const byId = new Map(scheduleItems.map((i) => [i.id, i]));
+    if (filteredItems.length === shownItems.length) return shownItems;
+    const byId = new Map(shownItems.map((i) => [i.id, i]));
     const keep = new Set(filteredItems.map((i) => i.id));
     for (const item of filteredItems) {
       for (let up = item.parentItemId; up && !keep.has(up); up = byId.get(up)?.parentItemId ?? null) keep.add(up);
     }
-    return scheduleItems.filter((i) => keep.has(i.id));
-  }, [filteredItems, scheduleItems]);
+    return shownItems.filter((i) => keep.has(i.id));
+  }, [filteredItems, shownItems]);
 
   // ── the drawer ────────────────────────────────────────────────────────────
 
@@ -1742,7 +1687,7 @@ export default function Schedule({ templateId, templateName, templateLead, templ
   if (scheduleLoading || itemsLoading) return <ScheduleSkeleton />;
 
   const activeFilterCount =
-    [filters.assignee, filters.status, filters.type, filters.dateRange].filter((f) => f !== "all").length + (activeBaselineId ? 1 : 0);
+    [filters.assignee, filters.status, filters.type, filters.dateRange].filter((f) => f !== "all").length + (activeBaselineId ? 1 : 0) + (canSeeInvoices && !showInvoices ? 1 : 0);
   const hasActiveFilters = activeFilterCount > 0;
   const selecting = activeView === "list" && (selectMode || selectedItems.size > 0);
   const clearSelection = () => { setSelectedItems(new Set()); setSelectMode(false); };
@@ -1771,9 +1716,11 @@ export default function Schedule({ templateId, templateName, templateLead, templ
         setSearchQuery,
         contacts,
         updateStatusMutation,
-        updateItemStatusMutation: updateStatusMutationInline,
+        setItemStatus,
+        toggleItemDone,
+        moveItem,
+        showInvoices,
         openNewItem,
-        insertAfterItemRef,
         scrollToTodayRef,
         zoom,
         setZoom,
@@ -1803,6 +1750,12 @@ export default function Schedule({ templateId, templateName, templateLead, templ
           onSearchOpen={setSearchOpen}
           filterCount={activeFilterCount}
           filterPanel={<>
+                    {canSeeInvoices && (
+                      <div className="flex items-center justify-between border-b pb-3">
+                        <Label htmlFor="show-invoices" className="text-xs">Show invoices</Label>
+                        <Switch id="show-invoices" checked={showInvoices} onCheckedChange={setShowInvoices} data-testid="switch-show-invoices" />
+                      </div>
+                    )}
                     <div className="space-y-1">
                       <Label className="text-xs text-muted-foreground">Assignee</Label>
                       <Select value={filters.assignee} onValueChange={(value) => setFilters({ ...filters, assignee: value })}>
@@ -1863,7 +1816,7 @@ export default function Schedule({ templateId, templateName, templateLead, templ
                           <SelectItem value="inspection">Inspection</SelectItem>
                           <SelectItem value="delivery">Delivery</SelectItem>
                           <SelectItem value="meeting">Meeting</SelectItem>
-                          <SelectItem value="invoice">Invoice</SelectItem>
+                          {showInvoices && <SelectItem value="invoice">Invoice</SelectItem>}
                         </SelectContent>
                       </Select>
                     </div>
@@ -1909,6 +1862,7 @@ export default function Schedule({ templateId, templateName, templateLead, templ
                         onClick={() => {
                           setFilters({ status: 'all', assignee: 'all', type: 'all', dateRange: 'all' });
                           setActiveBaselineId(null);
+                          if (canSeeInvoices && !showInvoices) setShowInvoices(true);
                         }}
                         className="w-full text-xs text-primary hover:underline pt-1"
                         data-testid="button-clear-filters"
@@ -2001,8 +1955,8 @@ export default function Schedule({ templateId, templateName, templateLead, templ
           <>
             {activeView === "list" && (
               // Not on MoradaDataTable: the schedule list has its own editing
-              // UX (hold-to-nest, drag-to-reorder, ghost drags, every cell
-              // editable inline) that the shared table doesn't do. Moving it
+              // UX (rows dragged between and into groups, three levels deep)
+              // that the shared table doesn't do. Moving it
               // over would mean rebuilding that, not swapping a component.
               <div className="flex-1 min-h-0 overflow-hidden">
                 {filteredItems.length === 0 ? (
@@ -2014,6 +1968,8 @@ export default function Schedule({ templateId, templateName, templateLead, templ
                   <>
                     <MoradaScheduleList
                       items={listItems}
+                      allItems={scheduleItems}
+                      showInvoices={showInvoices}
                       projectId={projectId}
                       isTemplate={isTemplate}
                       templateCalendar={isTemplate ? templateCalendar : undefined}
@@ -2027,57 +1983,9 @@ export default function Schedule({ templateId, templateName, templateLead, templ
                       onSelectionChange={setSelectedItems}
                       collapseAll={collapseAll}
                       locked={locked}
-                      onNestItem={(itemId, parentId) => {
-                        nestItemMutation.mutate({ itemId, parentId });
-                      }}
-                      onReorderItem={async (itemId, afterItemId, newParentId) => {
-                        const movingItem = scheduleItems.find(i => i.id === itemId);
-                        if (!movingItem) return;
-                        
-                        const siblingItems = scheduleItems
-                          .filter(i => (i.parentItemId || null) === (newParentId || null))
-                          .filter(i => i.id !== itemId)
-                          .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
-                        
-                        let insertIdx = 0;
-                        if (afterItemId) {
-                          let afterIdx = siblingItems.findIndex(i => i.id === afterItemId);
-                          if (afterIdx < 0) {
-                            const afterItem = scheduleItems.find(i => i.id === afterItemId);
-                            if (afterItem?.parentItemId) {
-                              afterIdx = siblingItems.findIndex(i => i.id === afterItem.parentItemId);
-                            }
-                          }
-                          insertIdx = afterIdx >= 0 ? afterIdx + 1 : siblingItems.length;
-                        }
-                        siblingItems.splice(insertIdx, 0, movingItem);
-                        
-                        const targetParent = newParentId ?? null;
-                        
-                        const updates = siblingItems.map((item, idx) => {
-                          const update: any = { id: item.id, sortOrder: idx };
-                          if (item.id === itemId) {
-                            update.parentItemId = targetParent;
-                          }
-                          return update;
-                        });
-                        
-                        try {
-                          await fetch("/api/schedule-items/batch-sort", {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            credentials: "include",
-                            body: JSON.stringify({ updates, scheduleId: schedule?.id }),
-                          });
-                          invalidateScheduleItems();
-                        } catch (error) {
-                          toast({ title: "Failed to reorder", variant: "destructive" });
-                        }
-                      }}
-                      onStatusChange={(itemId, status) => {
-                        updateStatusMutationInline.mutate({ itemId, status });
-                      }}
-                      onCompletionToggle={(item, done) => updateCompletionMutation.mutate({ item, done })}
+                      onMoveItem={moveItem}
+                      onStatusChange={setItemStatus}
+                      onCompletionToggle={toggleItemDone}
                       onEditItem={openItem}
                       onAddSubItem={(parentItem) => openNewItem({ parentItemId: parentItem.id })}
                       onDuplicateItem={(item) => duplicateItemMutation.mutate(item.id)}
@@ -2101,7 +2009,6 @@ export default function Schedule({ templateId, templateName, templateLead, templ
                 onEditItem={openItem}
                 baselineItems={activeBaselineId ? baselineItems as any[] : []}
                 nonWorkingDays={nonWorkingDays as any[]}
-                sortResetKey={ganttSortResetKey}
                 isTemplate={isTemplate}
               />
             )}
@@ -2110,7 +2017,7 @@ export default function Schedule({ templateId, templateName, templateLead, templ
               <ScheduleCalendar
                 key={`${schedule?.id}-${weekStartDay}`}
                 items={filteredItems}
-                allItems={scheduleItems}
+                allItems={shownItems}
                 scale={calendarScale}
                 onScale={setCalendarScale}
                 statusOptions={statuses}

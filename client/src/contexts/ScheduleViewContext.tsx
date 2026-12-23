@@ -1,6 +1,7 @@
 import { createContext, useContext } from "react";
 import type { Schedule, Contact, ScheduleItem } from "@shared/schema";
 import type { UseMutationResult } from "@tanstack/react-query";
+import type { RowPlace } from "@shared/scheduleNesting";
 import type { ScheduleZoom } from "@/lib/scheduleLook";
 
 interface ScheduleFilters {
@@ -20,10 +21,14 @@ interface ScheduleViewContextType {
   setSearchQuery: (query: string) => void;
   contacts: Contact[];
   updateStatusMutation: UseMutationResult<void, Error, "offline" | "online" | "locked", unknown>;
-  updateItemStatusMutation: UseMutationResult<ScheduleItem, Error, { itemId: string; status: string }, unknown>;
+  setItemStatus: (item: ScheduleItem, status: string) => void;
+  toggleItemDone: (item: ScheduleItem, done: boolean) => void;
+  /** Puts an item somewhere else in the order, or in the hierarchy. */
+  moveItem: (id: string, place: RowPlace) => void;
+  /** Claims are on show: this role has invoices, and this person hasn't hidden them. */
+  showInvoices: boolean;
   /** Opens the drawer on a new item, optionally filled in and tied to a neighbour once it's saved. */
   openNewItem: (prefill?: Partial<ScheduleItem>, link?: { successorId?: string; predecessorId?: string; insertAfterItemId?: string; lag?: number } | null) => void;
-  insertAfterItemRef?: React.MutableRefObject<((newItemId: string, afterItemId: string) => void) | null>;
   scrollToTodayRef?: React.MutableRefObject<(() => void) | null>;
   /** The timeline's scale. The toolbar sets it and the Gantt draws to it. */
   zoom: ScheduleZoom;

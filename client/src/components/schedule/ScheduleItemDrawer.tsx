@@ -25,7 +25,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { SCHEDULE_PALETTE, isCompleteStatus, scheduleDay, dayRange, scheduleStatusLook, type ScheduleStatusOption } from "@/lib/scheduleLook";
+import { usePermission } from "@/hooks/use-permission";
+import { SCHEDULE_PALETTE, statusChange, scheduleDay, dayRange, scheduleStatusLook, type ScheduleStatusOption } from "@/lib/scheduleLook";
 import { cn } from "@/lib/utils";
 
 export interface ScheduleItemForm {
@@ -55,6 +56,11 @@ const TYPES = [
   { id: "delivery", label: "Delivery" },
   { id: "meeting", label: "Meeting" },
 ];
+/** A role without invoices isn't offered claims as a type. */
+const useTypes = () => {
+  const invoices = usePermission("projects.invoices", "view");
+  return invoices ? TYPES : TYPES.filter((t) => t.id !== "invoice");
+};
 const PRIORITIES = [
   { id: "low", label: "Low", dot: "#9B948C" },
   { id: "medium", label: "Medium", dot: "#D49A4A" },
@@ -230,7 +236,7 @@ function Header({ item, phase, isPhase, readOnly, ...p }: ScheduleItemDrawerProp
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="min-w-[150px]">
               {p.statusOptions.map((o) => (
-                <DropdownMenuItem key={o.key} onClick={() => p.onForm({ status: o.key, ...(isCompleteStatus(o.key, p.statusOptions) ? { progressPercent: 100 } : {}) })} data-testid={`option-status-${o.key}`}>
+                <DropdownMenuItem key={o.key} onClick={() => p.onForm(statusChange(p.form, o.key, p.statusOptions))} data-testid={`option-status-${o.key}`}>
                   <StatusChip status={o.key} options={p.statusOptions} inHouseStatus={p.inHouseStatus} fallback={o.name ?? "No status"} />
                 </DropdownMenuItem>
               ))}
@@ -298,6 +304,7 @@ function ViewBody({ item, isPhase, readOnly, ...rest }: ScheduleItemDrawerProps 
   const p = { ...rest, item } as ScheduleItemDrawerProps;
   const { form, onForm } = p;
   const dates = useDates(p);
+  const types = useTypes();
   const priority = PRIORITIES.find((x) => x.id === form.priority);
   const dayLabel = (v: string) => {
     if (!v) return "Not set";
@@ -328,7 +335,7 @@ function ViewBody({ item, isPhase, readOnly, ...rest }: ScheduleItemDrawerProps 
             )}
           </Field>
           <Field label="Type">
-            {readOnly ? labelOf(TYPES, form.type) : <Pick value={form.type} options={TYPES} onChange={(type) => onForm({ type })} testId="select-item-type" />}
+            {readOnly ? labelOf(TYPES, form.type) : <Pick value={form.type} options={types} onChange={(type) => onForm({ type })} testId="select-item-type" />}
           </Field>
           {!isPhase && (
             <Field label="Assignee / Trade">
@@ -413,7 +420,8 @@ const addLabel = "mb-1.5 block text-[11.5px] font-medium text-muted-foreground";
 function AddBody({ titleRef, ...p }: ScheduleItemDrawerProps & { titleRef: React.RefObject<HTMLInputElement> }) {
   const { form, onForm } = p;
   const dates = useDates(p);
-  const more = TYPES.slice(3);
+  const types = useTypes();
+  const more = types.slice(3);
   return (
     <div className="space-y-4">
       <div>
@@ -431,7 +439,7 @@ function AddBody({ titleRef, ...p }: ScheduleItemDrawerProps & { titleRef: React
         <div className={addLabel}>Item type</div>
         <div className="flex gap-1.5">
           <div role="group" aria-label="Item type" className="grid h-8 flex-1 grid-cols-3 rounded-md bg-[hsl(var(--mdt-group))] p-0.5">
-            {TYPES.slice(0, 3).map((t) => (
+            {types.slice(0, 3).map((t) => (
               <button key={t.id} type="button" aria-pressed={form.type === t.id} onClick={() => onForm({ type: t.id })} className={cn("rounded text-xs", form.type === t.id ? "border border-[hsl(var(--sheet-border))] bg-card font-semibold" : "text-muted-foreground hover:text-foreground")} data-testid={`button-type-${t.id}`}>{t.label}</button>
             ))}
           </div>
@@ -483,7 +491,7 @@ function AddBody({ titleRef, ...p }: ScheduleItemDrawerProps & { titleRef: React
             return (
               <button
                 key={o.key} type="button" aria-pressed={on}
-                onClick={() => onForm({ status: o.key, progressPercent: isCompleteStatus(o.key, p.statusOptions) ? 100 : 0 })}
+                onClick={() => onForm(statusChange(form, o.key, p.statusOptions))}
                 className={cn("h-[26px] rounded-[5px] border px-2.5 text-[11.5px]", on ? "font-semibold" : "border-[hsl(var(--sheet-border))] bg-[#FAF8F5] text-muted-foreground hover:text-foreground dark:bg-muted/30")}
                 style={on ? { backgroundColor: look.chipBg, color: look.chipInk, borderColor: look.bar } : undefined}
                 data-testid={`button-status-${o.key}`}
