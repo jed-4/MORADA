@@ -1,6 +1,7 @@
 /**
  * The schedule as a list: phases with their items under them. One box per row,
- * and it ticks the item done; pressing the row opens it. Selecting several
+ * and it ticks the item done. A click picks the row out; a double-click opens it
+ * (on a phone, a tap does). Selecting several
  * rows (the row menu, or ⌘-click) turns the boxes into selection boxes until
  * the selection is cleared.
  *
@@ -11,11 +12,12 @@ import { Link } from "wouter";
 import { CheckSquare, ChevronDown, ChevronRight, Copy, FileText, ListPlus, MoreHorizontal, PanelRight, Receipt, Trash2 } from "lucide-react";
 import type { ScheduleItem } from "@shared/schema";
 import { buildNormalizedOrder, bySortOrder, resolveDisplayParents, type RowPlace } from "@shared/scheduleNesting";
+import type { Variance } from "@shared/scheduleEngine";
 import type { DayCalendar } from "@shared/scheduleTemplateDates";
 import { ActivityNotesPopover } from "@/components/ActivityNotesPopover";
 import { invoiceLinkText, useScheduleInvoiceLinks } from "@/components/schedule/ScheduleInvoiceBadge";
 import { useSchedulePOs } from "@/components/schedule/ScheduleLinks";
-import { DoneBox, ProgressRing, RowGrip, ScheduleStatusPill, StatusPicker, TradeAvatar } from "@/components/schedule/scheduleBits";
+import { DoneBox, ProgressRing, RowGrip, ScheduleStatusPill, StatusPicker, TradeAvatar, VariancePill } from "@/components/schedule/scheduleBits";
 import { templateDayRange } from "@/components/schedule/TemplateDayInput";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -31,9 +33,13 @@ export interface MoradaScheduleListProps {
   projectId?: string;
   noteCounts?: Record<string, number>;
   statuses: ScheduleStatusOption[];
-  inHouseStatus?: string | null;
   workingDaysOf: (item: ScheduleItem) => number;
   openItemId: string | null;
+  /** The row last clicked, highlighted the same way as an open one. */
+  pickedId: string | null;
+  onPick: (id: string) => void;
+  /** Each item against the baseline being compared with, while there is one. */
+  variance?: Map<string, Variance> | null;
   onEditItem: (item: ScheduleItem) => void;
   onStatusChange?: (item: ScheduleItem, status: string) => void;
   onCompletionToggle?: (item: ScheduleItem, done: boolean) => void;
@@ -64,7 +70,7 @@ interface FlatRow {
 }
 
 export function MoradaScheduleList({
-  items, allItems, projectId, noteCounts = {}, statuses, inHouseStatus, workingDaysOf, openItemId,
+  items, allItems, projectId, noteCounts = {}, statuses, workingDaysOf, openItemId, pickedId, onPick, variance,
   onEditItem, onStatusChange, onCompletionToggle, selectedItems, selecting, onSelectionChange,
   onMoveItem, onDuplicateItem, onDeleteItem, onAddSubItem,
   collapseAll, locked = false, showInvoices = true, isTemplate = false, templateCalendar,
@@ -183,8 +189,8 @@ export function MoradaScheduleList({
   };
 
   const statusFor = (item: ScheduleItem) => (onStatusChange
-    ? <StatusPicker status={item.status} options={statuses} inHouseStatus={inHouseStatus} name={item.name} onPick={(status) => onStatusChange(item, status)} testId={`status-dropdown-${item.id}`} />
-    : <ScheduleStatusPill status={item.status} options={statuses} inHouseStatus={inHouseStatus} />);
+    ? <StatusPicker status={item.status} options={statuses} name={item.name} onPick={(status) => onStatusChange(item, status)} testId={`status-dropdown-${item.id}`} />
+    : <ScheduleStatusPill status={item.status} options={statuses} />);
 
   const linksFor = (item: ScheduleItem) => {
     if (isTemplate) return null;
@@ -222,7 +228,7 @@ export function MoradaScheduleList({
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
-        <DropdownMenuItem onClick={() => onEditItem(item)}><PanelRight className="mr-2 h-3.5 w-3.5" />Open</DropdownMenuItem>
+        <DropdownMenuItem onClick={() => onEditItem(item)}><PanelRight className="mr-2 h-3.5 w-3.5" />View</DropdownMenuItem>
         {onSelectionChange && <DropdownMenuItem onClick={() => toggleSelection(item.id)} data-testid={`menu-select-${item.id}`}><CheckSquare className="mr-2 h-3.5 w-3.5" />Select</DropdownMenuItem>}
         {onAddSubItem && depth < 2 && <DropdownMenuItem onClick={() => onAddSubItem(item)} disabled={locked}><ListPlus className="mr-2 h-3.5 w-3.5" />Add item inside</DropdownMenuItem>}
         {onDuplicateItem && <DropdownMenuItem onClick={() => onDuplicateItem(item)} disabled={locked}><Copy className="mr-2 h-3.5 w-3.5" />Duplicate</DropdownMenuItem>}
@@ -235,17 +241,38 @@ export function MoradaScheduleList({
     ref: (el: HTMLDivElement | null) => drag.registerRow(item.id, el),
     onClick: (e: React.MouseEvent) => {
       if (selecting || e.metaKey || e.ctrlKey) toggleSelection(item.id);
-      else onEditItem(item);
+      else if (isMobile) onEditItem(item);
+      else onPick(item.id);
+    },
+    onDoubleClick: (e: React.MouseEvent) => {
+      if (!isMobile && !selecting && !(e.target as HTMLElement).closest("button, a, input")) onEditItem(item);
     },
     "data-testid": `schedule-row-${item.id}`,
-    "aria-selected": openItemId === item.id || undefined,
+    "aria-selected": openItemId === item.id || pickedId === item.id || undefined,
   });
   const picked = (item: ScheduleItem) => cn(
-    (openItemId === item.id || selectedItems.has(item.id)) && "bg-primary/10 shadow-[inset_3px_0_0_hsl(var(--primary))]",
+    (openItemId === item.id || (!isMobile && pickedId === item.id) || selectedItems.has(item.id)) && "bg-primary/10 shadow-[inset_3px_0_0_hsl(var(--primary))]",
     drag.draggingId === item.id && "opacity-30",
     drag.insideId === item.id && "bg-primary/10 ring-2 ring-inset ring-primary",
     drag.blockedId === item.id && "ring-2 ring-inset ring-destructive",
   );
+
+  const openIcon = (item: ScheduleItem) => (
+    <button
+      type="button"
+      onClick={(e) => { e.stopPropagation(); onEditItem(item); }}
+      title="Open"
+      aria-label={`Open ${item.name}`}
+      className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+      data-testid={`button-open-${item.id}`}
+    >
+      <PanelRight className="h-3.5 w-3.5" />
+    </button>
+  );
+  const varianceOf = (item: ScheduleItem) => {
+    const v = variance?.get(item.id);
+    return v ? <VariancePill variance={v} /> : null;
+  };
 
   /** Everything inside a group that isn't itself a group: the work it's made of. */
   const workIn = (id: string): ScheduleItem[] => (kidsOf.get(id) ?? []).flatMap((k) => (kidsOf.has(k.id) ? workIn(k.id) : [k]));
@@ -281,7 +308,7 @@ export function MoradaScheduleList({
     </button>
   );
 
-  const columns = "grid grid-cols-[34px_minmax(220px,1fr)_120px_185px_80px_185px_210px_56px] items-center";
+  const columns = "grid grid-cols-[34px_minmax(220px,1fr)_120px_170px_110px_180px_200px_56px] items-center";
   const head = "text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground";
 
   const renderRow = ({ id, isParent, depth }: FlatRow) => {
@@ -291,13 +318,15 @@ export function MoradaScheduleList({
     if (isParent && depth === 0) {
       const phase = groupOf(item);
       return (
-        <div key={id} {...rowProps(item)} className={cn("group relative flex h-[34px] cursor-pointer items-center gap-2 bg-[#FAF8F5] pl-3.5 pr-3.5 text-xs hover:bg-[hsl(var(--mdt-hover))] dark:bg-muted/30", id !== rows[0].id && "border-t border-[#EFECE7] dark:border-border/50", picked(item))}>
+        <div key={id} {...rowProps(item)} className={cn("group relative flex h-[34px] cursor-pointer select-none items-center gap-2 bg-[#FAF8F5] pl-3.5 pr-3.5 text-xs hover:bg-[hsl(var(--mdt-hover))] dark:bg-muted/30", id !== rows[0].id && "border-t border-[#EFECE7] dark:border-border/50", picked(item))}>
           {selecting && boxFor(item, true)}
           {draggable && <RowGrip className="absolute left-0.5" onMouseDown={(e) => drag.startDrag(e, id)} testId={`drag-handle-${id}`} />}
           {chevron(item)}
           <span className="truncate font-medium uppercase tracking-[0.04em] text-[#4A4440] dark:text-foreground" data-testid="schedule-item-title">{item.name}</span>
           {!isMobile && <span className="flex-shrink-0 text-[11.5px] text-muted-foreground">{phase.count} item{phase.count === 1 ? "" : "s"}</span>}
+          {!isMobile && openIcon(item)}
           <div className="flex-1" />
+          {varianceOf(item)}
           <span className="flex-shrink-0 text-[11.5px] text-foreground/80">{phase.range}</span>
           {phase.ring}
           {!isMobile && menuFor(item, depth)}
@@ -326,6 +355,7 @@ export function MoradaScheduleList({
             </div>
             <div className="mt-1.5 flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
               <span className="flex-shrink-0">{dates} · {durationOf(timed)}</span>
+              {varianceOf(item)}
               <div className="flex-1" />
               {item.assignedToName && <><TradeAvatar name={item.assignedToName} size={18} /><span className="truncate">{item.assignedToName}</span></>}
             </div>
@@ -336,7 +366,7 @@ export function MoradaScheduleList({
     }
 
     return (
-      <div key={id} {...rowProps(item)} className={cn("group h-[42px] cursor-pointer pl-3.5 pr-3 text-[12.5px] hover:bg-[hsl(var(--mdt-hover))]", columns, picked(item))}>
+      <div key={id} {...rowProps(item)} className={cn("group h-[42px] cursor-pointer select-none pl-3.5 pr-3 text-[12.5px] hover:bg-[hsl(var(--mdt-hover))]", columns, picked(item))}>
         <div className="relative flex items-center">
           {draggable && <RowGrip className="absolute -left-3" onMouseDown={(e) => drag.startDrag(e, id)} testId={`drag-handle-${id}`} />}
           {boxFor(item, false)}
@@ -344,11 +374,11 @@ export function MoradaScheduleList({
         <div className="flex min-w-0 items-center gap-1.5 pr-3" style={{ paddingLeft: depth * INDENT }}>
           {/* Hung to the left, so names line up by level. */}
           {isParent && <span className="-ml-[26px] flex flex-shrink-0">{chevron(item)}</span>}
-          {name}{part}
+          {name}{part}{openIcon(item)}
         </div>
         <div className="flex justify-center px-1">{statusFor(item)}</div>
         <div className="truncate pl-3 text-xs text-muted-foreground" data-testid="schedule-item-date-range">{dates}</div>
-        <div className="text-xs text-muted-foreground">{durationOf(timed)}</div>
+        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">{durationOf(timed)}{varianceOf(item)}</div>
         <div className="flex min-w-0 items-center gap-2 pr-2 text-xs" data-testid="schedule-item-assignee">
           {item.assignedToName ? <><TradeAvatar name={item.assignedToName} /><span className="truncate">{item.assignedToName}</span></> : <span className="text-muted-foreground/70">—</span>}
         </div>

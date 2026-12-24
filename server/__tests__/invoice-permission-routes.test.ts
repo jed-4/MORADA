@@ -31,7 +31,8 @@ const routes = Array.from(src.matchAll(ROUTE))
   .filter((r) => /^\/api\/(client-invoice|invoice-(variations|allowances|estimates|bills|timesheets|selections)|xero\/[a-z-]*client-invoice)/.test(r.path) || r.path === "/api/projects/:projectId/cash-flow" || r.path === "/api/projects/:projectId/schedule-invoice-links");
 
 const EXEMPT = new Set(["get /api/client-invoices/:id/client-view"]);
-const actionOf = (mw: string) => /requireTeamPermission\("projects\.invoices", "(\w+)"\)/.exec(mw)?.[1];
+// The schedule's invoice badges have a permission of their own.
+const actionOf = (mw: string) => /requireTeamPermission\((?:"projects\.invoices"|SCHEDULE_INVOICES_KEY), "(\w+)"\)/.exec(mw)?.[1];
 
 check("the routes were found (the pattern still matches routes.ts)", () => {
   assert.ok(routes.length >= 30, `only ${routes.length} client-invoice routes matched`);
@@ -40,6 +41,13 @@ check("the routes were found (the pattern still matches routes.ts)", () => {
 check("every client-invoice route requires Progress Claims", () => {
   const missing = routes.filter((r) => !EXEMPT.has(`${r.method} ${r.path}`) && !actionOf(r.middleware));
   assert.deepStrictEqual(missing.map((r) => `${r.method.toUpperCase()} ${r.path}`), []);
+});
+
+check("the schedule's invoice badges require View Schedule Invoices, which starts off for every role", () => {
+  const links = routes.find((r) => r.path === "/api/projects/:projectId/schedule-invoice-links");
+  assert.match(links!.middleware, /requireTeamPermission\(SCHEDULE_INVOICES_KEY, "view"\)/);
+  const storage = readFileSync(fileURLToPath(new URL("../storage.ts", import.meta.url)), "utf8");
+  assert.strictEqual(storage.split("{ key: SCHEDULE_INVOICES_KEY,").length - 1, 2, "MemStorage and DbStorage each need it");
 });
 
 check("reads need view; deleting an invoice needs delete; emailing needs send", () => {

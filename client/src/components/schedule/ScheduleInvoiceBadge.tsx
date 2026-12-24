@@ -4,6 +4,7 @@ import { Link } from "wouter";
 import { Receipt } from "lucide-react";
 import { useProject } from "@/contexts/ProjectContext";
 import { usePermission } from "@/hooks/use-permission";
+import { SCHEDULE_INVOICES_KEY } from "@shared/scheduleVisibility";
 import { cn } from "@/lib/utils";
 
 /** A client invoice linked to a schedule item (client_invoices.schedule_item_id). */
@@ -20,13 +21,13 @@ export const scheduleInvoiceLinksKey = (projectId: string | undefined) => [`/api
 
 /**
  * The job's invoices linked to schedule items, by item. Only fetched for people
- * whose role includes "Progress Claims" — the server refuses everyone else, and
+ * whose role includes "View Schedule Invoices" — the server refuses everyone else, and
  * the schedule payload itself never carries invoice details.
  */
 export function useScheduleInvoiceLinks(projectIdOverride?: string) {
   const { currentProject } = useProject();
   const projectId = projectIdOverride ?? (currentProject && !currentProject.isBusiness ? currentProject.id : undefined);
-  const canView = usePermission("projects.invoices", "view");
+  const canView = usePermission(SCHEDULE_INVOICES_KEY, "view");
   const { data = [] } = useQuery<ScheduleInvoiceLink[]>({
     queryKey: scheduleInvoiceLinksKey(projectId),
     enabled: !!projectId && canView,

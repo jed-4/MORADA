@@ -431,8 +431,11 @@ import {
 } from "./services/quantityFormulas";
 import { linkTemplateFormula } from "@shared/quantityFormula";
 import { compareNumberedNames } from "@shared/utils";
-import { scheduleItemTier, computeProjectBands, clientVisibleItems, withoutInvoiceItems } from "@shared/scheduleVisibility";
+import { scheduleItemTier, computeProjectBands, clientVisibleItems, withoutInvoiceItems, SCHEDULE_INVOICES_KEY } from "@shared/scheduleVisibility";
 import { placeItem } from "@shared/scheduleNesting";
+import { dayNumber, planDates, planDrag, planLinks, type MovedItem } from "@shared/scheduleEngine";
+import { isCompleteStatus } from "@shared/scheduleStatus";
+import { loadScheduleMoves, saveMoves, scheduleStatusOptions } from "./services/scheduleMoves";
 import {
   validateCostEstimate, isTerminalReviewStatus, costImpactBannerText,
   requiresVariationAcknowledgement, statusAfterDecision,
@@ -9096,14 +9099,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
   };
 
   /**
-   * Whether this person's role includes client invoices, and so the claims on
-   * a schedule.
+   * Whether this person sees the claims on a schedule. Staff need "View
+   * Schedule Invoices", which starts off for every role: seeing Progress Claims
+   * is not enough. A client's portal has its own setting for their invoices.
    */
   const seesScheduleInvoices = async (req: any): Promise<boolean> => {
     const client = getClientUser(req);
     return client
       ? storage.checkUserPermission(client.id, PORTAL_KEYS.invoices, "view")
-      : userHasPermission(req.user, "projects.invoices", "view");
+      : userHasPermission(req.user, SCHEDULE_INVOICES_KEY, "view");
   };
   /** Every list of schedule items leaves through here. Costs nothing on a schedule without claims. */
   const scheduleItemsFor = async <T extends { id: string; type?: string | null }>(req: any, items: T[]): Promise<T[]> =>
@@ -32713,8 +32717,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // The job's invoices that are linked to schedule items — for the schedule's
   // invoice badges. Its own route (not part of the schedule payload) so only
-  // "Progress Claims" viewers ever receive invoice details.
-  app.get("/api/projects/:projectId/schedule-invoice-links", requireAuth, requireTeamPermission("projects.invoices", "view"), async (req, res) => {
+  // people with "View Schedule Invoices" ever receive invoice details.
+  app.get("/api/projects/:projectId/schedule-invoice-links", requireAuth, requireTeamPermission(SCHEDULE_INVOICES_KEY, "view"), async (req, res) => {
     try {
       if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
       const rows = await db
@@ -45047,6 +45051,74 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  /** Writes what a move worked out, and takes the tasks linked to those items along. */
+  const saveMovedItems = async (req: any, moved: readonly MovedItem[], before: readonly any[]) => {
+    const rows = await saveMoves(moved);
+    const was = new Map(before.map((i) => [i.id, i]));
+    await Promise.all(rows
+      .filter((r) => (r.taskIds as unknown[] | null)?.length && was.has(r.id) && scheduleDatesChanged(was.get(r.id), r as any))
+      .map((r) => reflowOwnedLinkedTasks(req, r as any).catch((e: unknown) => console.error("Failed to reflow tasks linked to schedule item:", e))));
+    return rows;
+  };
+
+  /**
+   * A drag on the Gantt: the bar was let go on `day`. The answer is worked out
+   * here from what is saved now, not taken from the screen, so quick drags one
+   * after another each start from the last one's result.
+   */
+  app.post("/api/schedule-items/:id/reschedule", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const body = z.object({
+        kind: z.enum(["move", "resize-left", "resize-right"]),
+        day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      }).safeParse(req.body);
+      if (!body.success) return res.status(400).json({ error: "Validation failed", details: fromZodError(body.error).toString() });
+      const day = dayNumber(body.data.day);
+      if (day === null || Number.isNaN(day)) return res.status(400).json({ error: "That isn't a date" });
+
+      const item = await getOwnedScheduleItem(req, res, req.params.id);
+      if (!item) return;
+      const user = req.user as any;
+      const moves = await loadScheduleMoves(item.scheduleId, user.companyId);
+      const plan = planDrag(moves, item.id, body.data.kind, day);
+      if (!plan) return res.status(404).json({ error: "Schedule item not found" });
+      const rows = await saveMovedItems(req, plan.moved, moves.items);
+      const saved = rows.find((r) => r.id === item.id);
+
+      if (saved) {
+        const by = [user.firstName, user.lastName].filter(Boolean).join(" ") || user.username || user.email || "User";
+        const fields = (["startDate", "endDate"] as const)
+          .filter((f) => dayNumber(saved[f]) !== dayNumber(item[f]))
+          .map((field) => ({ field, before: item[field], after: saved[field] }));
+        const others = rows.length - 1;
+        // Template schedules have no project; their edits are not project activity.
+        if (moves.schedule?.projectId) await storage.createActivity({
+          projectId: moves.schedule.projectId,
+          userId: user.id,
+          userName: by,
+          activityType: "schedule",
+          action: "updated",
+          description: "updated schedule item",
+          entityId: item.id,
+          entityName: null,
+          metadata: {
+            scheduleId: item.scheduleId,
+            changes: [{
+              name: item.name,
+              change: `${fields.map((f) => (f.field === "startDate" ? "start date updated" : "end date updated")).join(", ")}${others > 0 ? `, ${others} more moved with it` : ""}`,
+              fields,
+              itemId: item.id,
+            }],
+          },
+        }).catch((e: unknown) => console.error("Failed to log schedule item move:", e));
+        await notifyScheduleItemChange({ item: saved, previous: item, actorUserId: user.id, companyId: user.companyId, actorName: by });
+      }
+      res.json({ items: await scheduleItemsFor(req, rows) });
+    } catch (error: any) {
+      res.status(500).json({ error: "Failed to move schedule item", details: error.message });
+    }
+  });
+
   app.patch("/api/schedule-items/:id", requireAuth, async (req, res) => {
     try {
       const validationResult = updateScheduleItemSchema.safeParse(req.body);
@@ -45167,9 +45239,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
       
-      // Auto-set progressPercent to 100 when status is changed to "completed"
-      if (updateData.status === 'completed' && updateData.progressPercent === undefined) {
+      // A status that means finished finishes the item. Which one that is, is the company's to say.
+      if (updateData.status !== undefined && updateData.progressPercent === undefined
+        && isCompleteStatus(updateData.status, await scheduleStatusOptions((req.user as any).companyId))) {
         updateData.progressPercent = 100;
+      }
+
+      // Typed dates: worked out before anything is written, from where it all stands now.
+      let follow: { moved: MovedItem[]; before: any[] } | null = null;
+      const typedStart = dayNumber(updateData.startDate ?? originalItem.startDate);
+      const typedEnd = dayNumber(updateData.endDate ?? originalItem.endDate);
+      if (typedStart !== null && typedEnd !== null
+        && (typedStart !== dayNumber(originalItem.startDate) || typedEnd !== dayNumber(originalItem.endDate))) {
+        const moves = await loadScheduleMoves(originalItem.scheduleId, (req.user as any).companyId);
+        const plan = planDates({
+          ...moves,
+          items: moves.items.map((i) => (i.id === originalItem.id ? { ...i, ...updateData, startDate: i.startDate, endDate: i.endDate } : i)),
+        }, originalItem.id, typedStart, typedEnd);
+        const isGroup = moves.items.some((i) => i.parentItemId === originalItem.id);
+        // A group's dates are those of the work inside it, which has just been moved.
+        if (isGroup) { delete updateData.startDate; delete updateData.endDate; }
+        follow = { moved: plan.moved.filter((m) => isGroup || m.id !== originalItem.id), before: moves.items };
       }
 
       const item = await storage.updateScheduleItem(req.params.id, updateData);
@@ -45200,358 +45290,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         console.error("Failed to recalculate parent progress:", parentError);
       }
 
-      // Section 3: Update parent's date range when a child item's dates change,
-      // then cascade FS dependencies from the parent (and the child itself).
-      const datesChanged = updateData.startDate !== undefined || updateData.endDate !== undefined;
-
-      // Every row this request moved besides the one being PATCHed — returned to
-      // the caller so a Gantt drag can apply the result instead of PATCHing the
-      // successors itself and then refetching to find out what happened.
-      const cascadedItems: any[] = [];
-
-      // Helper: full cascade (FS/SS/FF/SF) with working-day rules, mirroring scheduleCascade.ts.
-      const runCascade = async (origins: Array<{ predId: string; newStart: Date; newEnd: Date }>) => {
-        // Fetch schedule/project/holidays once
-        const cascSched = await storage.getScheduleById(item.scheduleId);
-        const cascProj = cascSched?.projectId ? await storage.getProject(cascSched.projectId) : null;
-        const cascHolidays = cascProj?.companyId
-          ? await fetchNonWorkingDaySet(cascProj.companyId, item.scheduleId)
-          : new Set<string>();
-
-        const inclSat = cascSched?.includeSaturday ?? false;
-        const inclSun = cascSched?.includeSunday ?? false;
-
-        const isNW = (d: Date): boolean => {
-          const dow = d.getDay();
-          if (dow === 0 && !inclSun) return true;
-          if (dow === 6 && !inclSat) return true;
-          if (isHoliday(d, cascHolidays)) return true;
-          return false;
-        };
-
-        const addWD = (date: Date, days: number): Date => {
-          const d = new Date(date); d.setHours(0, 0, 0, 0);
-          let rem = Math.abs(days);
-          const step = days >= 0 ? 1 : -1;
-          while (rem > 0) { d.setDate(d.getDate() + step); if (!isNW(d)) rem--; }
-          return d;
-        };
-
-        const countWD = (start: Date, end: Date): number => {
-          let count = 0;
-          const s = new Date(start); s.setHours(0, 0, 0, 0);
-          const e = new Date(end); e.setHours(0, 0, 0, 0);
-          const cur = new Date(s);
-          while (cur < e) { if (!isNW(cur)) count++; cur.setDate(cur.getDate() + 1); }
-          return count;
-        };
-
-        const snapWD = (date: Date, dir: 'forward' | 'backward'): Date => {
-          const d = new Date(date); d.setHours(0, 0, 0, 0);
-          const step = dir === 'forward' ? 1 : -1;
-          let guard = 14;
-          while (isNW(d) && guard-- > 0) d.setDate(d.getDate() + step);
-          return d;
-        };
-
-        const allItems = await storage.getScheduleItems(item.scheduleId);
-        const allById = new Map<string, any>(allItems.map((i: any) => [String(i.id), i]));
-
-        // Track updated dates for each item we process so chain items use new dates
-        const updatedStart = new Map<string, Date>();
-        const updatedEnd = new Map<string, Date>();
-        for (const o of origins) {
-          updatedStart.set(o.predId, o.newStart);
-          updatedEnd.set(o.predId, o.newEnd);
-        }
-
-        // BFS topological cascade — same approach as getAllDownstreamSuccessors + topo sort
-        const allPredIds = new Set(origins.map(o => o.predId));
-        const workQueue = [...origins.map(o => o.predId)];
-        const visited = new Set<string>();
-
-        while (workQueue.length > 0) {
-          const predId = workQueue.shift()!;
-          if (visited.has(predId)) continue;
-          visited.add(predId);
-
-          for (const succ of allItems as any[]) {
-            const succId = String(succ.id);
-            if (allPredIds.has(succId)) continue;
-            const deps: any[] = (succ.dependencies as any[]) || [];
-            const relevantDeps = deps.filter((d: any) => String(d.id) === predId);
-            if (relevantDeps.length === 0) continue;
-
-            const succStart = succ.startDate ? new Date(succ.startDate) : null;
-            const succEnd = succ.endDate ? new Date(succ.endDate) : null;
-            if (!succStart || !succEnd) continue;
-
-            const workDuration = countWD(succStart, succEnd);
-
-            // Compute required start from all deps (not just the matched predId ones),
-            // taking the latest constraint — respects multi-predecessor diamonds.
-            let requiredStart: Date | null = null;
-            for (const dep of deps) {
-              const depIdStr = String(dep.id);
-              const depType: string = dep.type ?? 'FS';
-              const lag: number = typeof dep.lag === 'number' ? dep.lag : 0;
-
-              let candidate: Date | null = null;
-              if (depType === 'FS' || depType === 'SF') {
-                const predEnd = updatedEnd.get(depIdStr)
-                  ?? (allById.get(depIdStr)?.endDate ? new Date(allById.get(depIdStr).endDate) : null);
-                if (predEnd) {
-                  candidate = snapWD(new Date(predEnd.getTime() + (lag + 1) * 86400000), 'forward');
-                }
-              } else if (depType === 'SS') {
-                const predSt = updatedStart.get(depIdStr)
-                  ?? (allById.get(depIdStr)?.startDate ? new Date(allById.get(depIdStr).startDate) : null);
-                if (predSt) {
-                  candidate = snapWD(new Date(predSt.getTime() + lag * 86400000), 'forward');
-                }
-              } else if (depType === 'FF') {
-                const predEnd = updatedEnd.get(depIdStr)
-                  ?? (allById.get(depIdStr)?.endDate ? new Date(allById.get(depIdStr).endDate) : null);
-                if (predEnd) {
-                  const newSuccEnd = snapWD(new Date(predEnd.getTime() + lag * 86400000), 'forward');
-                  candidate = addWD(newSuccEnd, -workDuration);
-                }
-              }
-
-              if (candidate && (!requiredStart || candidate > requiredStart)) requiredStart = candidate;
-            }
-
-            if (!requiredStart) continue;
-
-            const newSuccEnd = addWD(requiredStart, workDuration);
-
-            // Symmetric cascade: move dependents to their earliest allowed start in
-            // either direction (push later when a predecessor grows, pull earlier when
-            // it shrinks). Skip only when nothing actually changes, to avoid redundant
-            // writes and needless re-queuing.
-            if (
-              succStart.getTime() === requiredStart.getTime() &&
-              succEnd.getTime() === newSuccEnd.getTime()
-            ) continue;
-
-            const cascaded = await storage.updateScheduleItem(succ.id, {
-              // Date-only UTC midnight, like every other path that writes a
-              // schedule date. The arithmetic above works in LOCAL time
-              // (setHours(0,0,0,0)), so on a server east of UTC these Dates are
-              // 13:00Z the day before — and the Gantt reads the UTC day off the
-              // ISO string, so the bar drew a day early and the whole cascade
-              // looked like it had slipped. See scheduleDayUTC.
-              startDate: scheduleDayUTC(requiredStart),
-              endDate: scheduleDayUTC(newSuccEnd),
-              updatedAt: new Date(),
-            });
-            if (cascaded) cascadedItems.push(cascaded);
-
-            // Update in-memory copy so chain items see fresh dates
-            const idx = allItems.findIndex((si: any) => si.id === succ.id);
-            if (idx >= 0) {
-              (allItems[idx] as any).startDate = requiredStart;
-              (allItems[idx] as any).endDate = newSuccEnd;
-              allById.set(succId, allItems[idx]);
-            }
-
-            updatedStart.set(succId, requiredStart);
-            updatedEnd.set(succId, newSuccEnd);
-            allPredIds.add(succId);
-            workQueue.push(succId);
-
-            // A successor that is a stage carries its sub-items with it. A
-            // stage's bar is DRAWN from its children (Gantt getEffectiveDates)
-            // and its row is re-spanned from them after this cascade, so moving
-            // only the stage's own row moved nothing anyone could see — and the
-            // roll-up then put it straight back. Each descendant keeps its
-            // working-day offset from the stage start and its own working-day
-            // length, mirroring computeMoveCascade on the client. They join the
-            // work list so anything hanging off them moves too.
-            const descendants: any[] = [];
-            const collect = (parentId: string) => {
-              for (const ci of allItems as any[]) {
-                if (String(ci.parentItemId ?? "") !== parentId) continue;
-                if (descendants.includes(ci)) continue;
-                descendants.push(ci);
-                collect(String(ci.id));
-              }
-            };
-            collect(succId);
-            // Measure from where the stage is DRAWN — its earliest child — not its
-            // stored row, which may have drifted from the children.
-            const refStart = descendants.reduce<Date>((min, d) => {
-              const ds = d.startDate ? new Date(d.startDate) : null;
-              return ds && ds < min ? ds : min;
-            }, succStart);
-            for (const child of descendants) {
-              const childId = String(child.id);
-              if (allPredIds.has(childId)) continue;
-              if (!child.startDate || !child.endDate) continue;
-              const childStart = new Date(child.startDate);
-              const childEnd = new Date(child.endDate);
-              const relWD = countWD(refStart, childStart);
-              const childWD = countWD(childStart, childEnd);
-              const newChildStart = addWD(requiredStart, relWD);
-              const newChildEnd = addWD(newChildStart, childWD);
-              const sameStart = scheduleDayUTC(newChildStart).getTime() === scheduleDayUTC(childStart).getTime();
-              const sameEnd = scheduleDayUTC(newChildEnd).getTime() === scheduleDayUTC(childEnd).getTime();
-              if (!(sameStart && sameEnd)) {
-                const movedChild = await storage.updateScheduleItem(child.id, {
-                  startDate: scheduleDayUTC(newChildStart),
-                  endDate: scheduleDayUTC(newChildEnd),
-                  updatedAt: new Date(),
-                } as any);
-                if (movedChild) cascadedItems.push(movedChild);
-                const cidx = allItems.findIndex((si: any) => si.id === child.id);
-                if (cidx >= 0) {
-                  (allItems[cidx] as any).startDate = newChildStart;
-                  (allItems[cidx] as any).endDate = newChildEnd;
-                  allById.set(childId, allItems[cidx]);
-                }
-              }
-              updatedStart.set(childId, newChildStart);
-              updatedEnd.set(childId, newChildEnd);
-              allPredIds.add(childId);
-              workQueue.push(childId);
-            }
-          }
-        }
-      };
-
-      if (datesChanged) {
-        const cascadeOrigins: Array<{ predId: string; newStart: Date; newEnd: Date }> = [];
-
-        // Always cascade from the edited item itself (direct successors of the child)
-        if (item.startDate && item.endDate) {
-          cascadeOrigins.push({
-            predId: item.id,
-            newStart: new Date(item.startDate),
-            newEnd: new Date(item.endDate),
-          });
-        }
-
-        // If the child has a parent, recompute parent date range, then cascade from parent
-        // if its endDate has moved (primary trigger — parent becoming longer pushes its dependents).
-        // Walk every ancestor: a sub-item that moves its parent moves the group too.
-        /**
-         * Pull every ancestor group back onto its children's span.
-         *
-         * A group's bar is the min/max of what it contains, and it is recomputed
-         * here from scratch. That is also why it has to run after EVERY write to
-         * a child, not just the one the user dragged: storage.updateScheduleItem
-         * does not touch parents, so each cascaded successor used to leave its
-         * group a little further out of step. The drift then sat there until
-         * somebody dragged anything inside that group, at which point the
-         * recompute released the whole accumulated gap at once and every
-         * dependent of the group jumped by it — days, with no relation to how
-         * far the bar was actually moved.
-         *
-         * `origins` is the cascade's work list. Pass it when the group moving
-         * should push its own dependents (the user's edit); pass null when the
-         * point is only to keep the group honest after the cascade has already
-         * run, which avoids re-entering a cascade that is finishing.
-         */
-        const rollUpAncestors = async (
-          firstParentId: string | null,
-          origins: Array<{ predId: string; newStart: Date; newEnd: Date }> | null,
-        ) => {
-          let rollupParentId: string | null = firstParentId;
-          for (let depth = 0; rollupParentId && depth < 10; depth++) {
-            const parentId: string = rollupParentId;
-            rollupParentId = null;
-            try {
-              const parentBefore = await storage.getScheduleItem(parentId);
-              rollupParentId = parentBefore?.parentItemId ?? null;
-              const parentOldEnd = parentBefore?.endDate ? new Date(parentBefore.endDate) : null;
-              const parentOldStart = parentBefore?.startDate ? new Date(parentBefore.startDate) : null;
-
-              const siblings = await db.select()
-                .from(scheduleItems)
-                .where(eq(scheduleItems.parentItemId, parentId));
-              if (siblings.length === 0) continue;
-
-              let minStart: Date | null = null;
-              let maxEnd: Date | null = null;
-              for (const sib of siblings) {
-                if (sib.startDate) {
-                  const d = new Date(sib.startDate);
-                  if (!minStart || d < minStart) minStart = d;
-                }
-                if (sib.endDate) {
-                  const d = new Date(sib.endDate);
-                  if (!maxEnd || d > maxEnd) maxEnd = d;
-                }
-              }
-              if (!minStart && !maxEnd) continue;
-
-              // Same day-at-UTC-midnight convention as every other write.
-              const nextStart = minStart ? scheduleDayUTC(minStart) : null;
-              const nextEnd = maxEnd ? scheduleDayUTC(maxEnd) : null;
-              const startMoved = !!nextStart && (!parentOldStart || nextStart.getTime() !== parentOldStart.getTime());
-              const endMoved = !!nextEnd && (!parentOldEnd || nextEnd.getTime() !== parentOldEnd.getTime());
-              if (!startMoved && !endMoved) continue;
-
-              const parentUpdate: Record<string, any> = { updatedAt: new Date() };
-              if (nextStart) parentUpdate.startDate = nextStart;
-              if (nextEnd) parentUpdate.endDate = nextEnd;
-              const [updatedParent] = await db.update(scheduleItems)
-                .set(parentUpdate)
-                .where(eq(scheduleItems.id, parentId))
-                .returning();
-              // Written directly (not via storage), so sync its invoices here.
-              syncInvoicesForItemsQuietly([parentId]);
-              // The client applies what comes back, so a group whose bar just
-              // moved has to be in it or the screen keeps the old span.
-              if (updatedParent) cascadedItems.push(updatedParent);
-
-              // Cascade from parent whenever its endDate moved in either direction
-              // (grew → push dependents later; shrank → pull dependents earlier).
-              if (origins && endMoved && nextEnd) {
-                origins.push({
-                  predId: parentId,
-                  newStart: nextStart ?? (parentOldStart ?? nextEnd),
-                  newEnd: nextEnd,
-                });
-              }
-            } catch (parentDateErr) {
-              console.error("Failed to update parent item dates:", parentDateErr);
-            }
-          }
-        };
-
-        await rollUpAncestors(item.parentItemId ?? null, cascadeOrigins);
-
-
-        if (cascadeOrigins.length > 0) {
-          try {
-            await runCascade(cascadeOrigins);
-          } catch (cascadeErr) {
-            console.error("Failed to cascade dependencies:", cascadeErr);
-          }
-
-          // The cascade moved successors through storage.updateScheduleItem,
-          // which leaves their groups untouched. Left alone, each of those is a
-          // group quietly drifting away from its children until the next drag
-          // inside it releases the gap in one jump. Settle them now.
-          //
-          // Without `origins`: these groups are being corrected to match work
-          // that has just been placed, not moved by a user, and re-entering the
-          // cascade from here risks chasing its own tail.
-          try {
-            const movedParents = Array.from(new Set(
-              cascadedItems
-                .map((ci: any) => ci?.parentItemId)
-                .filter((pid: any): pid is string => typeof pid === "string" && pid.length > 0),
-            ));
-            for (const parentId of movedParents) {
-              await rollUpAncestors(parentId, null);
-            }
-          } catch (rollupErr) {
-            console.error("Failed to settle parent groups after cascade:", rollupErr);
-          }
-        }
-      }
+      // Every row this moved besides itself, handed back so the screen can show
+      // the result without asking again.
+      const cascadedItems = follow ? await saveMovedItems(req, follow.moved, follow.before) : [];
 
       // Log activity for schedule item update
       try {
@@ -45622,11 +45363,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
       
-      // The moved row, plus every row the cascade moved with it. The Gantt
-      // applies `cascadedItems` straight to its cache: it used to PATCH those
-      // rows itself, in parallel with this request, so each one had two writers
-      // racing and a refetch that could read either.
-      res.json({ ...item, cascadedItems: await scheduleItemsFor(req, cascadedItems) });
+      res.json({ ...item, ...cascadedItems.find((r) => r.id === item.id), cascadedItems: await scheduleItemsFor(req, cascadedItems) });
     } catch (error: any) {
       res.status(500).json({ 
         error: "Failed to update schedule item",
@@ -45656,13 +45393,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
       
-      // Auto-set progressPercent to 100 for items marked as "completed"
-      for (const item of items) {
-        if (item.status === 'completed' && item.progressPercent === undefined) {
-          item.progressPercent = 100;
-        }
-      }
-
       // Run each update through the same schema the single-item PATCH uses. Without
       // this, date strings reached Drizzle uncoerced and any bulk date change threw
       // "value.toISOString is not a function" — the Gantt only ever sent sortOrder
@@ -45680,6 +45410,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // Same rules as the single-item PATCH: an item never changes schedule.
         const { scheduleId: _scheduleId, ...updates } = parsed.data as any;
         validatedItems.push({ id: item.id, updates });
+      }
+
+      // A status that means finished finishes the item. Which one that is, is the company's to say.
+      if (validatedItems.some((v) => v.updates.status !== undefined)) {
+        const statuses = await scheduleStatusOptions((req.user as any).companyId);
+        for (const { updates } of validatedItems) {
+          if (updates.progressPercent === undefined && isCompleteStatus(updates.status, statuses)) updates.progressPercent = 100;
+        }
       }
 
       // ...and a new parent must be an item on the same schedule.
@@ -46343,10 +46081,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
     const items = await db.select().from(scheduleBaselineItems)
       .where(eq(scheduleBaselineItems.baselineId, req.params.baselineId));
     if (!items.length || (await seesScheduleInvoices(req))) return res.json(items);
-    const claims = await db.select({ id: scheduleItems.id }).from(scheduleItems)
-      .where(and(inArray(scheduleItems.id, items.map((i) => i.scheduleItemId).filter((id): id is string => !!id)), eq(scheduleItems.type, "invoice")));
-    const hidden = new Set(claims.map((c) => c.id));
-    res.json(items.filter((i) => !i.scheduleItemId || !hidden.has(i.scheduleItemId)));
+    // Only what is still there and isn't a claim: once an item is deleted,
+    // nothing says whether it was one.
+    const seen = await db.select({ id: scheduleItems.id }).from(scheduleItems)
+      .where(and(inArray(scheduleItems.id, items.map((i) => i.scheduleItemId)), ne(scheduleItems.type, "invoice")));
+    const shown = new Set(seen.map((c) => c.id));
+    res.json(items.filter((i) => shown.has(i.scheduleItemId)));
+  });
+
+  app.patch("/api/baselines/:id", requireAuth, async (req, res) => {
+    const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+    if (!name || name.length > 120) return res.status(400).json({ error: "Give the baseline a name of up to 120 characters." });
+    if (!(await getOwnedBaseline(req, res, req.params.id))) return;
+    const [baseline] = await db.update(scheduleBaselines).set({ name }).where(eq(scheduleBaselines.id, req.params.id)).returning();
+    res.json(baseline);
   });
 
   app.delete("/api/baselines/:id", async (req, res) => {
@@ -46445,6 +46193,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  /** Saves an item's links, then puts it where they say, with everything that follows. */
+  const saveItemLinks = async (req: any, item: any, dependencies: any[], how: "atLeast" | "exactly") => {
+    const moves = await loadScheduleMoves(item.scheduleId, req.user.companyId);
+    const plan = planLinks({ ...moves, items: moves.items.map((i) => (i.id === item.id ? { ...i, dependencies } : i)) }, item.id, how);
+    const saved = await storage.updateScheduleItem(item.id, { dependencies });
+    const rows = await saveMovedItems(req, plan.moved, moves.items);
+    return { ...saved, ...rows.find((r) => r.id === item.id), cascadedItems: await scheduleItemsFor(req, rows) };
+  };
+
   // Schedule item dependency management
   app.post("/api/schedule-items/:id/dependencies", async (req, res) => {
     try {
@@ -46499,87 +46256,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "This would create a circular dependency" });
       }
       
-      const updateData: any = { dependencies: updatedDependencies };
-      
-      if (type === 'FS' && predecessor.endDate) {
-        const schedule = await storage.getScheduleById(item.scheduleId);
-        const weekendOverride = item.useWorkingDaysOverride === true;
-        const inclSat = weekendOverride ? true : (schedule?.includeSaturday ?? false);
-        const inclSun = weekendOverride ? true : (schedule?.includeSunday ?? false);
-        const depProject = schedule?.projectId ? await storage.getProject(schedule.projectId) : null;
-        const depHolidays = depProject?.companyId ? await fetchNonWorkingDaySet(depProject.companyId, item.scheduleId) : new Set<string>();
-        const isWorkingDay = (d: Date): boolean => {
-          const dow = d.getDay();
-          if (dow === 0 && !inclSun) return false;
-          if (dow === 6 && !inclSat) return false;
-          if (isHoliday(d, depHolidays)) return false;
-          return true;
-        };
-        const addWD = (date: Date, days: number): Date => {
-          const result = new Date(date);
-          let added = 0;
-          while (added < days) {
-            result.setDate(result.getDate() + 1);
-            if (isWorkingDay(result)) added++;
-          }
-          return result;
-        };
-        const skipToWorkingDay = (date: Date): Date => {
-          const result = new Date(date);
-          while (!isWorkingDay(result)) {
-            result.setDate(result.getDate() + 1);
-          }
-          return result;
-        };
-        const countWD = (start: Date, end: Date): number => {
-          let count = 0;
-          const cur = new Date(start);
-          while (cur <= end) {
-            if (isWorkingDay(cur)) count++;
-            cur.setDate(cur.getDate() + 1);
-          }
-          return count;
-        };
-        const subtractWD = (date: Date, days: number): Date => {
-          const result = new Date(date);
-          let removed = 0;
-          while (removed < days) {
-            result.setDate(result.getDate() - 1);
-            if (isWorkingDay(result)) removed++;
-          }
-          return result;
-        };
-        const predEnd = new Date(predecessor.endDate);
-        let earliestStart: Date;
-        if (parsedLag > 0) {
-          earliestStart = addWD(predEnd, parsedLag + 1);
-        } else if (parsedLag === 0) {
-          earliestStart = skipToWorkingDay(new Date(predEnd.getTime() + 86400000));
-        } else {
-          // Negative lag: lead time — successor can start before predecessor ends.
-          // lag = diffDays - 1, so earliestStart = predEnd + (lag+1) calendar days.
-          // Use subtractWD to count back by |lag+1| working days from predEnd.
-          const leadWD = -(parsedLag + 1);
-          earliestStart = leadWD > 0
-            ? subtractWD(predEnd, leadWD)
-            : skipToWorkingDay(new Date(predEnd.getTime() + 86400000));
-        }
-        const currentStart = item.startDate ? new Date(item.startDate) : null;
-        if (!currentStart || currentStart < earliestStart) {
-          if (item.startDate && item.endDate) {
-            const workDuration = countWD(new Date(item.startDate), new Date(item.endDate));
-            const newEnd = addWD(earliestStart, Math.max(0, workDuration - 1));
-            updateData.startDate = earliestStart;
-            updateData.endDate = newEnd;
-          } else {
-            updateData.startDate = earliestStart;
-          }
-        }
-      }
-      
-      const updatedItem = await storage.updateScheduleItem(req.params.id, updateData);
-
-      res.json(updatedItem);
+      res.json(await saveItemLinks(req, item, updatedDependencies, "atLeast"));
     } catch (error: any) {
       res.status(500).json({ 
         error: "Failed to add dependency",
@@ -46616,88 +46293,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const updatedDependencies = [...dependencies];
       updatedDependencies[depIndex] = updatedDep;
 
-      const updateData: any = { dependencies: updatedDependencies };
-      
-      const depType = updatedDep.type || 'FS';
-      if (depType === 'FS' && lag !== undefined) {
-        const predecessor = await storage.getScheduleItem(req.params.predecessorId);
-        if (predecessor?.endDate) {
-          const schedule = await storage.getScheduleById(item.scheduleId);
-          const weekendOverride = item.useWorkingDaysOverride === true;
-          const inclSat = weekendOverride ? true : (schedule?.includeSaturday ?? false);
-          const inclSun = weekendOverride ? true : (schedule?.includeSunday ?? false);
-          const patchDepProject = schedule?.projectId ? await storage.getProject(schedule.projectId) : null;
-          const patchDepHolidays = patchDepProject?.companyId ? await fetchNonWorkingDaySet(patchDepProject.companyId, item.scheduleId) : new Set<string>();
-          const isWorkingDay = (d: Date): boolean => {
-            const dow = d.getDay();
-            if (dow === 0 && !inclSun) return false;
-            if (dow === 6 && !inclSat) return false;
-            if (isHoliday(d, patchDepHolidays)) return false;
-            return true;
-          };
-          const addWD = (date: Date, days: number): Date => {
-            const result = new Date(date);
-            let added = 0;
-            while (added < days) {
-              result.setDate(result.getDate() + 1);
-              if (isWorkingDay(result)) added++;
-            }
-            return result;
-          };
-          const skipToWorkingDay = (date: Date): Date => {
-            const result = new Date(date);
-            while (!isWorkingDay(result)) {
-              result.setDate(result.getDate() + 1);
-            }
-            return result;
-          };
-          const countWD = (start: Date, end: Date): number => {
-            let count = 0;
-            const cur = new Date(start);
-            while (cur <= end) {
-              if (isWorkingDay(cur)) count++;
-              cur.setDate(cur.getDate() + 1);
-            }
-            return count;
-          };
-          const subtractWD2 = (date: Date, days: number): Date => {
-            const result = new Date(date);
-            let removed = 0;
-            while (removed < days) {
-              result.setDate(result.getDate() - 1);
-              if (isWorkingDay(result)) removed++;
-            }
-            return result;
-          };
-          const predEnd = new Date(predecessor.endDate);
-          let newStart: Date;
-          if (parsedLag > 0) {
-            newStart = addWD(predEnd, parsedLag + 1);
-          } else if (parsedLag === 0) {
-            newStart = skipToWorkingDay(new Date(predEnd.getTime() + 86400000));
-          } else {
-            const leadWD = -(parsedLag + 1);
-            newStart = leadWD > 0
-              ? subtractWD2(predEnd, leadWD)
-              : skipToWorkingDay(new Date(predEnd.getTime() + 86400000));
-          }
-          const isValidDate = (d: Date) => d instanceof Date && !isNaN(d.getTime());
-          if (isValidDate(newStart)) {
-            if (item.startDate && item.endDate) {
-              const workDuration = countWD(new Date(item.startDate), new Date(item.endDate));
-              const newEnd = addWD(newStart, Math.max(0, workDuration - 1));
-              updateData.startDate = newStart;
-              if (isValidDate(newEnd)) updateData.endDate = newEnd;
-            } else {
-              updateData.startDate = newStart;
-            }
-          }
-        }
-      }
-
-      const updatedItem = await storage.updateScheduleItem(req.params.id, updateData);
-
-      res.json(updatedItem);
+      res.json(await saveItemLinks(req, item, updatedDependencies, "exactly"));
     } catch (error: any) {
       res.status(500).json({ 
         error: "Failed to update dependency",

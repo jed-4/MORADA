@@ -2,17 +2,17 @@
 import { Check, GripVertical } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { clearedStatus, initialsOf, scheduleStatusLook, type ScheduleStatusOption } from "@/lib/scheduleLook";
+import { clearedStatus, initialsOf, scheduleRange, scheduleStatusLook, type ScheduleStatusOption } from "@/lib/scheduleLook";
+import { varianceLabel, type Variance } from "@shared/scheduleEngine";
 import { cn } from "@/lib/utils";
 
 /** A dotless status pill, or a quiet dash when there's nothing to say. */
-export function ScheduleStatusPill({ status, options, inHouseStatus, className }: {
+export function ScheduleStatusPill({ status, options, className }: {
   status: string | null | undefined;
   options: readonly ScheduleStatusOption[];
-  inHouseStatus?: string | null;
   className?: string;
 }) {
-  const look = scheduleStatusLook(status, options, inHouseStatus);
+  const look = scheduleStatusLook(status, options);
   if (!look.label) return <span className={cn("text-xs text-muted-foreground/70", className)} aria-label="No status">—</span>;
   return (
     <span
@@ -29,23 +29,22 @@ export function ScheduleStatusPill({ status, options, inHouseStatus, className }
  * The pill, and pressing it changes it. Works on a locked schedule too, like
  * ticking an item done: Edit guards the plan, and this is how it's going.
  */
-export function StatusPicker({ status, options, inHouseStatus, onPick, name, testId, className }: {
+export function StatusPicker({ status, options, onPick, name, testId, className }: {
   status: string | null | undefined;
   options: readonly ScheduleStatusOption[];
-  inHouseStatus?: string | null;
   onPick: (status: string) => void;
   name: string;
   testId?: string;
   className?: string;
 }) {
-  const named = options.filter((o) => scheduleStatusLook(o.key, options, inHouseStatus).label);
-  const pill = <ScheduleStatusPill status={status} options={options} inHouseStatus={inHouseStatus} />;
+  const named = options.filter((o) => scheduleStatusLook(o.key, options).label);
+  const pill = <ScheduleStatusPill status={status} options={options} />;
   if (!named.length) return pill;
   const none = clearedStatus(options);
-  const isNone = !scheduleStatusLook(status, options, inHouseStatus).label;
+  const isNone = !scheduleStatusLook(status, options).label;
   const row = (key: string, on: boolean) => (
     <DropdownMenuItem key={key} onSelect={() => { if (!on) onPick(key); }} className="h-7 gap-3 text-xs" data-testid={`status-option-${key}`}>
-      <span className="flex-1"><ScheduleStatusPill status={key} options={options} inHouseStatus={inHouseStatus} /></span>
+      <span className="flex-1"><ScheduleStatusPill status={key} options={options} /></span>
       {on && <Check className="h-3 w-3 text-muted-foreground" />}
     </DropdownMenuItem>
   );
@@ -87,6 +86,29 @@ export function ProgressRing({ percent, done, total, className }: { percent: num
       </TooltipTrigger>
       <TooltipContent className="text-xs">{says}</TooltipContent>
     </Tooltip>
+  );
+}
+
+/** "+3d behind", "-2d ahead", "On track". */
+export const varianceText = (days: number) => `${varianceLabel(days)}${days > 0 ? " behind" : days < 0 ? " ahead" : ""}`;
+
+/** How an item stands against the baseline it's being compared with. */
+export function VariancePill({ variance, className }: { variance: Variance; className?: string }) {
+  const { days } = variance;
+  return (
+    <span
+      title={`Baseline: ${scheduleRange(variance.start, variance.end)} · ${varianceText(days)}`}
+      className={cn(
+        "inline-block flex-shrink-0 whitespace-nowrap rounded text-[10px] font-semibold leading-4 tabular-nums",
+        days > 0 ? "bg-[#F9E9E7] px-1.5 text-[#AE3737] dark:bg-[#AE3737]/25 dark:text-[#F0A9A0]"
+          : days < 0 ? "bg-[#E4F2EA] px-1.5 text-[#2F6F4E] dark:bg-[#2F6F4E]/30 dark:text-[#8FD0AE]"
+          : "font-normal text-muted-foreground/80",
+        className,
+      )}
+      data-testid="schedule-variance"
+    >
+      {varianceLabel(days)}
+    </span>
   );
 }
 

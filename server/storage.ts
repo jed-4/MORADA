@@ -225,6 +225,7 @@ import type { PushToken, InsertPushToken } from "@shared/schema";
 import type { Suggestion, InsertSuggestion, SuggestionWithMeta } from "@shared/schema";
 import type { PaymentTermsOption, InsertPaymentTermsOption } from "@shared/schema";
 import { syncInvoicesForItemsQuietly } from "./services/invoiceScheduleSync";
+import { SCHEDULE_INVOICES_KEY } from "@shared/scheduleVisibility";
 
 // modify the interface with any CRUD methods
 // you might need
@@ -2032,6 +2033,8 @@ export class MemStorage implements IStorage {
       // Projects category
       { key: "projects.view", name: "Projects", description: "View projects", category: "projects", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "projects.schedule", name: "Schedule", description: "Manage project schedules", category: "projects", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
+      // Deliberately given to no role: progress claims stay off the schedule until someone ticks this.
+      { key: SCHEDULE_INVOICES_KEY, name: "View Schedule Invoices", description: "See progress claims on a job's schedule: their rows, milestones, invoice numbers and amounts", category: "projects", actions: ["view"], isBuiltIn: true },
       { key: "projects.variations", name: "Variations", description: "Manage project variations", category: "projects", actions: ["view", "add", "edit", "delete", "approve"], isBuiltIn: true },
       { key: "projects.todos", name: "To Dos", description: "Manage project to-dos", category: "projects", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "projects.invoices", name: "Progress Claims", description: "Manage client invoices and progress claims", category: "projects", actions: ["view", "add", "edit", "delete", "approve", "send"], isBuiltIn: true },
@@ -7333,6 +7336,8 @@ export class DbStorage implements IStorage {
       // Projects category
       { key: "projects.view", name: "Projects", description: "View projects", category: "projects", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "projects.schedule", name: "Schedule", description: "Manage project schedules", category: "projects", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
+      // Deliberately given to no role: progress claims stay off the schedule until someone ticks this.
+      { key: SCHEDULE_INVOICES_KEY, name: "View Schedule Invoices", description: "See progress claims on a job's schedule: their rows, milestones, invoice numbers and amounts", category: "projects", actions: ["view"], isBuiltIn: true },
       { key: "projects.variations", name: "Variations", description: "Manage project variations", category: "projects", actions: ["view", "add", "edit", "delete", "approve"], isBuiltIn: true },
       { key: "projects.todos", name: "To Dos", description: "Manage project to-dos", category: "projects", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "projects.invoices", name: "Progress Claims", description: "Manage client invoices and progress claims", category: "projects", actions: ["view", "add", "edit", "delete", "approve", "send"], isBuiltIn: true },

@@ -38,13 +38,15 @@ export interface ScheduleCalendarProps {
   scale: CalendarScale;
   onScale: (s: CalendarScale) => void;
   statusOptions: ScheduleStatusOption[];
-  inHouseStatus?: string | null;
   weekStartsOn: 0 | 1 | 2 | 3 | 4 | 5 | 6;
   /** Where it opens: today, or a template's Day 1. */
   opensOn: Date;
   /** Each change of this jumps to `opensOn`'s today. */
   todayKey: number;
   openItemId: string | null;
+  /** The item last clicked, highlighted the same way as an open one. */
+  pickedId: string | null;
+  onPick: (id: string) => void;
   onOpen: (item: ScheduleItem) => void;
   /** A template counts days instead of naming dates. */
   templateDay?: (d: Date) => number | null;
@@ -123,12 +125,14 @@ function useJump(jump: number, go: () => void) {
 }
 
 function Bar({ e, p, style, cutLeft, cutRight }: { e: Event; p: GridProps; style: React.CSSProperties; cutLeft?: boolean; cutRight?: boolean }) {
-  const look = scheduleItemLook(e.item, p.statusOptions, p.inHouseStatus);
-  const open = p.openItemId === e.item.id;
+  const look = scheduleItemLook(e.item, p.statusOptions);
+  const open = p.openItemId === e.item.id || p.pickedId === e.item.id;
   return (
     <button
       type="button"
-      onClick={() => p.onOpen(e.item)}
+      // A click picks it out and a double-click opens it. A tap, or Enter on the keyboard, opens it.
+      onClick={(ev) => (p.isMobile || ev.detail === 0 ? p.onOpen(e.item) : p.onPick(e.item.id))}
+      onDoubleClick={() => p.onOpen(e.item)}
       title={[e.item.name, p.templateDay ? "" : scheduleRange(e.item.startDate, e.item.endDate), look.label, e.item.assignedToName].filter(Boolean).join(" · ")}
       className={cn(
         "absolute z-[1] flex items-center overflow-clip text-left font-medium hover:brightness-95",

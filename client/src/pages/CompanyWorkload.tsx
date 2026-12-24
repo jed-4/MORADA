@@ -70,7 +70,8 @@ const ROW_PADDING = 4;
 const DAY_WIDTH = 44; // fallback only; runtime uses container/totalDays
 const MIN_PIXELS_PER_DAY = 8;
 const PANEL_WIDTH = 200;
-const PHONE_PANEL_WIDTH = 136;
+/** Holds "Unassigned" on one line beside its warning and count. */
+const PHONE_PANEL_WIDTH = 152;
 // Narrower than this and the day names run into each other, so a phone scrolls sideways instead.
 const PHONE_DAY_WIDTH = 28;
 const NAV_STEP_DAYS = 7;
@@ -735,7 +736,7 @@ export default function CompanyWorkload({ onSwitchView, className }: CompanyWork
       <div className="flex flex-1 overflow-x-auto overflow-y-hidden">
         <div
           ref={leftPanelRef}
-          className="flex-shrink-0 border-r border-border overflow-hidden sticky left-0 z-10 bg-card"
+          className="flex-shrink-0 border-r border-border overflow-hidden sticky left-0 z-20 bg-card"
           style={{ width: isPhone ? PHONE_PANEL_WIDTH : PANEL_WIDTH }}
         >
           <div style={{ height: HEADER_HEIGHT }} className="border-b border-border flex items-end px-2 pb-1">
@@ -782,10 +783,10 @@ export default function CompanyWorkload({ onSwitchView, className }: CompanyWork
                     style={{ backgroundColor: row.color }}
                   />
                   <div className="flex-1 flex items-center gap-1 min-w-0">
-                    <span className={cn(isPhone ? "line-clamp-2 break-words text-[11px] leading-[13px]" : "truncate text-xs", isCompanyRow ? "font-bold" : "font-medium")}>
+                    <span className={cn(isPhone ? "line-clamp-2 hyphens-auto break-words text-[11px] leading-[13px]" : "truncate text-xs", isCompanyRow ? "font-bold" : "font-medium")}>
                       {row.name}
                     </span>
-                    {row.id.startsWith("team:") && (
+                    {row.id.startsWith("team:") && !isPhone && (
                       <span className="shrink-0 text-label px-1 py-px rounded bg-muted text-muted-foreground font-medium uppercase tracking-wide">
                         Team
                       </span>
