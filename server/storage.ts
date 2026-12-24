@@ -125,6 +125,7 @@ import {
 } from "@shared/schema";
 import { randomUUID } from "crypto";
 import { PasswordUtils } from "./utils/auth";
+import { normaliseEmail, pickUserByEmail } from "./userEmail";
 import { afterDoneGapDays, alreadyHasNext, generateRecurringTaskInstances, ifMissedOf, planRepeatsForToday, resolveTemplateAssignees, type ExistingRepeat, nextStandardDueDate, nextStandardTask } from "./utils/recurringTasks";
 import { db } from "./db";
 import { format } from "date-fns";
@@ -2910,9 +2911,7 @@ export class MemStorage implements IStorage {
   }
 
   async getUserByEmail(email: string): Promise<User | undefined> {
-    return Array.from(this.users.values()).find(
-      (user) => user.email === email,
-    );
+    return pickUserByEmail(Array.from(this.users.values()), email);
   }
 
   async getUserByContactId(contactId: string): Promise<User | undefined> {
@@ -9155,8 +9154,18 @@ export class DbStorage implements IStorage {
   }
 
   async getUserByEmail(email: string): Promise<User | undefined> {
-    const [user] = await db.select().from(schema.users).where(eq(schema.users.email, email)).limit(1);
+    const rows = await this.usersMatchingEmail(email);
+    const user = pickUserByEmail(rows, email);
+    if (!user && rows.length > 1) {
+      console.warn(`[getUserByEmail] ${rows.length} accounts differ only by capitals or spaces; refusing to pick one:`, rows.map((r) => r.id));
+    }
     return user;
+  }
+
+  private async usersMatchingEmail(email: string): Promise<User[]> {
+    const wanted = normaliseEmail(email);
+    if (!wanted) return [];
+    return db.select().from(schema.users).where(sql`lower(btrim(${schema.users.email})) = ${wanted}`);
   }
 
   async getUserByGoogleId(googleId: string): Promise<User | undefined> {
@@ -9210,6 +9219,13 @@ export class DbStorage implements IStorage {
       if (insertUser.password) {
         console.log(`[DbStorage.createUser] Hashing password for user: ${insertUser.email || insertUser.username}`);
         processedUser.password = await PasswordUtils.hashPassword(insertUser.password);
+      }
+      if (processedUser.email) {
+        processedUser.email = normaliseEmail(processedUser.email);
+        // The unique index is case-sensitive, so it can't catch "Sam@" vs "sam@".
+        if ((await this.usersMatchingEmail(processedUser.email)).length > 0) {
+          throw new Error("An account with this email already exists");
+        }
       }
       
       const [user] = await db.insert(schema.users).values(processedUser).returning();
@@ -9307,8 +9323,15 @@ export class DbStorage implements IStorage {
   }
 
   async updateUser(id: string, userData: Partial<InsertUser>): Promise<User | undefined> {
+    const update = { ...userData };
+    if (update.email) {
+      update.email = normaliseEmail(update.email);
+      if ((await this.usersMatchingEmail(update.email)).some((u) => u.id !== id)) {
+        throw new Error("An account with this email already exists");
+      }
+    }
     const [user] = await db.update(schema.users).set({
-      ...userData,
+      ...update,
       updatedAt: new Date()
     }).where(eq(schema.users.id, id)).returning();
     return user;
@@ -10713,6 +10736,7 @@ export class DbStorage implements IStorage {
       const [created] = await db.insert(schema.userInvitations)
         .values({
           ...invitation,
+          email: normaliseEmail(invitation.email),
           inviteToken,
           expiresAt,
           status: 'pending',
