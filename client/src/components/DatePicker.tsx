@@ -16,6 +16,8 @@ interface DatePickerProps {
   min?: string;
   max?: string;
   allowClear?: boolean;
+  /** How the picked date reads, as a date-fns pattern. */
+  displayFormat?: string;
   className?: string;
   triggerClassName?: string;
   "data-testid"?: string;
@@ -48,6 +50,7 @@ export function DatePicker({
   min,
   max,
   allowClear = false,
+  displayFormat = "d MMM yyyy",
   className,
   triggerClassName,
   "data-testid": testId,
@@ -72,7 +75,7 @@ export function DatePicker({
           data-testid={testId}
         >
           <CalendarIcon className="h-3.5 w-3.5 opacity-60 shrink-0" />
-          <span className="flex-1 truncate">{selected ? format(selected, "d MMM yyyy") : placeholder}</span>
+          <span className="flex-1 truncate">{selected ? format(selected, displayFormat) : placeholder}</span>
           {allowClear && selected && !disabled && (
             <X
               className="h-3.5 w-3.5 opacity-50 hover:opacity-100 shrink-0"

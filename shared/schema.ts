@@ -4192,6 +4192,7 @@ export const checklistTemplateItems = pgTable("checklist_template_items", {
   responseType: text("response_type").notNull().default("checkbox"), // "checkbox" | "text" | "single_choice" | "multiple_choice"
   responseOptions: json("response_options").default([]), // Array of option strings for single/multiple choice
   assignedRoleId: varchar("assigned_role_id").references(() => userRoles.id, { onDelete: "set null" }), // Default role responsible for this item
+  parentItemId: varchar("parent_item_id").references((): AnyPgColumn => checklistTemplateItems.id, { onDelete: "cascade" }), // Sub-item of (one level)
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
@@ -4278,6 +4279,12 @@ export const checklistInstanceGroups = pgTable("checklist_instance_groups", {
   completedBy: varchar("completed_by").references(() => users.id, { onDelete: "set null" }),
   completedByName: text("completed_by_name"),
   notes: text("notes"),
+  sourceTemplateGroupId: varchar("source_template_group_id").references(() => checklistTemplateGroups.id, { onDelete: "set null" }), // Template checklist it was copied from
+  statusManual: boolean("status_manual").notNull().default(false), // Status picked by hand: holds until the next tick
+  signedOffAt: timestamp("signed_off_at"),
+  signedOffBy: varchar("signed_off_by").references(() => users.id, { onDelete: "set null" }),
+  signedOffByName: text("signed_off_by_name"),
+  signatureData: text("signature_data"), // Optional drawn signature, a PNG data URL
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
@@ -4286,6 +4293,11 @@ export const insertChecklistInstanceGroupSchema = createInsertSchema(checklistIn
   id: true,
   createdAt: true,
   updatedAt: true,
+  // Only the sign-off route writes these, from the session's own user.
+  signedOffAt: true,
+  signedOffBy: true,
+  signedOffByName: true,
+  signatureData: true,
 }).extend({
   status: z.enum(["active", "in_progress", "completed"]).default("active"),
   priority: z.enum(["low", "medium", "high", "urgent"]).default("low"),
@@ -4324,10 +4336,26 @@ export const checklistInstanceItems = pgTable("checklist_instance_items", {
   completedBy: varchar("completed_by").references(() => users.id, { onDelete: "set null" }),
   completedByName: text("completed_by_name"),
   notes: text("notes"),
-  attachmentIds: json("attachment_ids").default([]), // Array of file IDs
+  attachmentIds: json("attachment_ids").default([]), // ChecklistAttachment[] (older rows: file ids)
+  parentItemId: varchar("parent_item_id").references((): AnyPgColumn => checklistInstanceItems.id, { onDelete: "cascade" }), // Sub-item of (one level)
+  dueDate: timestamp("due_date"),
+  qaResult: text("qa_result"), // "pass" | "fail"; N/A is status "na"
+  linkedTaskId: varchar("linked_task_id"),
+  linkedScheduleItemId: varchar("linked_schedule_item_id"),
+  sourceTemplateItemId: varchar("source_template_item_id").references(() => checklistTemplateItems.id, { onDelete: "set null" }), // Template item it was copied from
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
+
+export const checklistAttachmentSchema = z.object({
+  name: z.string(),
+  path: z.string(),
+  contentType: z.string().optional(),
+  size: z.number().optional(),
+  uploadedAt: z.string().optional(),
+  uploadedBy: z.string().optional(),
+});
+export type ChecklistAttachment = z.infer<typeof checklistAttachmentSchema>;
 
 export const insertChecklistInstanceItemSchema = createInsertSchema(checklistInstanceItems).omit({
   id: true,
@@ -4339,7 +4367,14 @@ export const insertChecklistInstanceItemSchema = createInsertSchema(checklistIns
   responseOptions: z.array(z.string()).optional().default([]),
   textResponse: z.string().nullish(),
   selectedResponses: z.array(z.string()).optional().default([]),
-  attachmentIds: z.array(z.string()).optional(),
+  // The app stores each file's details, not a bare id. Strings only accepted
+  // for older rows, and this used to refuse every upload.
+  attachmentIds: z.array(z.union([z.string(), checklistAttachmentSchema])).optional(),
+  parentItemId: z.string().nullish(),
+  dueDate: z.coerce.date().nullish(),
+  qaResult: z.enum(["pass", "fail"]).nullish(),
+  linkedTaskId: z.string().nullish(),
+  linkedScheduleItemId: z.string().nullish(),
   assigneeId: z.string().nullish(),
   assigneeName: z.string().nullish(),
   completedAt: z.coerce.date().nullish(),

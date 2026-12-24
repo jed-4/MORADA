@@ -1,2443 +1,697 @@
-import { useState, useMemo, useEffect, useRef } from "react";
-import { useParams, useLocation } from "wouter";
+/**
+ * A project's checklists: Group → Checklist → Items on one flat sheet.
+ * Ticking and typing happen in the rows; an item's photos, notes and result are
+ * in the panel beside them. On a phone a checklist opens as its own screen.
+ */
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useLocation, useParams, useSearch } from "wouter";
+import { useQuery } from "@tanstack/react-query";
+import { closestCenter, DndContext, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
+import { arrayMove, SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { ArrowLeft, CalendarDays, ChevronRight, Filter, GripVertical, Layers, ListChecks, Loader2, Lock, MessageSquare, MoreVertical, Paperclip, Plus, Settings2, X } from "lucide-react";
 import { PinRowButton } from "@/components/widgets/PinRowButton";
-import { useQuery, useMutation } from "@tanstack/react-query";
-import { queryClient, apiRequest } from "@/lib/queryClient";
-import { useToast } from "@/hooks/use-toast";
-import { useAuth } from "@/hooks/use-auth";
-import { usePageTitle } from "@/hooks/usePageTitle";
-import { useUpload } from "@/hooks/use-upload";
-import { format } from "date-fns";
+import { ResponsivePanel } from "@/components/morada-data-table";
+import { PageToolbar, ToolbarIconButton, ToolbarPrimaryButton, ToolbarSearchInput } from "@/components/layout/PageToolbar";
+import { usePageCrumbMeta } from "@/components/layout/PageFrame";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
-  type ChecklistInstance,
-  type ChecklistInstanceGroup,
-  type ChecklistInstanceItem,
-  type ChecklistTemplate,
-  type ChecklistTemplateGroup,
-  type ChecklistAuditLog,
-  type User,
-  type ScheduleItem,
-} from "@shared/schema";
-import { compareNames, compareCreatedAt, compareNumberedNames } from "@shared/utils";
-
-type Task = {
-  id: string;
-  title: string;
-  projectId: string | null;
-};
-
-type AssignableUser = {
-  id: string;
-  firstName: string | null;
-  lastName: string | null;
-  displayName: string;
-  email: string;
-  profileImageUrl: string | null;
-  roleId: string | null;
-  roleName: string | null;
-};
-
-import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { StatusBadge } from "@/components/StatusBadge";
-import { EmptyState } from "@/components/EmptyState";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import {
-  ListChecks,
-  Plus,
-  Search,
-  MoreVertical,
-  Pencil,
-  Trash2,
-  User as UserIcon,
-  CheckCircle2,
-  Clock,
-  AlertCircle,
-  Loader2,
-  ChevronRight,
-  ChevronDown,
-  Filter,
-  ClipboardList,
-  Check,
-  X,
-  Link2,
-  FolderOpen,
-  Square,
-  CheckSquare,
-  Info,
-  Type,
-  CircleDot,
-  StickyNote,
-  Paperclip,
-  Send,
-  MessageSquare,
-  UserPlus,
-  Lock,
-  Globe,
-} from "lucide-react";
-import { Checkbox } from "@/components/ui/checkbox";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from "@/components/ui/command";
-import { ChevronsUpDown, Layers } from "lucide-react";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Calendar } from "@/components/ui/calendar";
+import { useAuth } from "@/hooks/use-auth";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { useToast } from "@/hooks/use-toast";
+import { usePageTitle } from "@/hooks/usePageTitle";
 import { cn } from "@/lib/utils";
+import { attachmentsOf, CHECKLIST_STATUSES, inChecklistView, isItemDone, isPastDue, itemResult, personNotes, type ChecklistView } from "@shared/checklists";
+import { auDate, dayKey } from "@shared/auDate";
+import { compareCreatedAt, compareNumberedNames } from "@shared/utils";
+import {
+  BAND, DANGER, EditableTitle, FAINT, Initials, InlineInput, INK, MENU_ITEM, ON_HOVER, PersonList, PLUM, PriorityPill, ResultPill,
+  ROW_HOVER, ROW_ICON, ROW_LINE, SignedPill, SlimBar, SOFT, StatusPill, useAfterMenu, ViewPills, type Person,
+} from "@/components/checklists/checklistBits";
+import { checklistActions as act, fetchGroupItems, useGroupItems, useProjectChecklists, type ChecklistRow, type GroupRow, type ItemRow } from "@/components/checklists/checklistData";
+import { ChecklistItemList } from "@/components/checklists/ChecklistItemList";
+import { ItemDrawer, LinkPicker, noonOf } from "@/components/checklists/ItemDrawer";
+import {
+  ActivityDialog, AddGroupDialog, SaveTemplateDialog, SignOffDialog, signOffUrl, templateSyncKey, UpdateTemplateDialog, type SignOffDetails, type TemplateSync,
+} from "@/components/checklists/ChecklistDialogs";
 
-type TabType = "all" | "upcoming" | "action" | "done";
+interface Stage { id: string; name: string }
+type Dialogs =
+  | { kind: "group"; fromTemplate: boolean }
+  | { kind: "activity"; groupId: string; checklistId?: string }
+  | { kind: "signOff" | "saveTemplate" | "deleteChecklist"; checklistId: string }
+  | { kind: "updateTemplate"; checklistId: string; sync: TemplateSync }
+  | { kind: "deleteGroup"; groupId: string }
+  | { kind: "deleteItem"; item: ItemRow };
 
-type ChecklistGroupWithCounts = ChecklistInstanceGroup & {
-  completedCount?: number;
-  totalCount?: number;
-};
+const flip = (set: Set<string>, id: string) => { const next = new Set(set); if (!next.delete(id)) next.add(id); return next; };
 
-// GET /api/checklist-instances?include=groups
-type InstanceWithGroups = ChecklistInstance & {
-  completedCount?: number;
-  totalCount?: number;
-  groups?: ChecklistGroupWithCounts[];
-};
-
-function ActivityLogContent({ instanceId }: { instanceId: string }) {
-  const { data: auditLog = [], isLoading } = useQuery<ChecklistAuditLog[]>({
-    queryKey: ['/api/checklist-instances', instanceId, 'audit-log'],
-    queryFn: () => fetch(`/api/checklist-instances/${instanceId}/audit-log`).then(r => r.json()),
-    enabled: !!instanceId,
-  });
-
-  const getActionLabel = (action: string) => {
-    switch (action) {
-      case "item_status_changed": return "changed status";
-      case "item_assigned": return "assigned item";
-      case "item_created": return "added item";
-      case "item_deleted": return "removed item";
-      case "group_created": return "added group";
-      case "group_deleted": return "removed group";
-      case "checklist_created": return "created checklist";
-      default: return action.replace(/_/g, " ");
-    }
-  };
-
-  const getStatusLabel = (val: string | null) => {
-    if (!val) return "";
-    switch (val) {
-      case "completed": return "Completed";
-      case "pending": return "Pending";
-      case "na": return "N/A";
-      default: return val;
-    }
-  };
-
-  if (isLoading) {
-    return (
-      <div className="flex items-center justify-center py-8">
-        <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-      </div>
-    );
-  }
-
-  if (auditLog.length === 0) {
-    return (
-      <EmptyState variant="inline" title="No activity recorded yet." className="py-4" />
-    );
-  }
-
-  return (
-    <ScrollArea className="max-h-[400px]">
-      <div className="space-y-1">
-        {auditLog.map((entry) => (
-          <div key={entry.id} className="flex items-start gap-2 py-1.5 px-1 text-xs">
-            <div className="w-1.5 h-1.5 rounded-full bg-muted-foreground/40 mt-1.5 shrink-0" />
-            <div className="flex-1 min-w-0">
-              <span className="font-medium">{entry.userName || "System"}</span>{" "}
-              <span className="text-muted-foreground">{getActionLabel(entry.action)}</span>
-              {entry.action === "item_status_changed" && entry.previousValue && entry.newValue && (
-                <span className="text-muted-foreground">
-                  {" "}{getStatusLabel(entry.previousValue)} → {getStatusLabel(entry.newValue)}
-                </span>
-              )}
-              {entry.details && entry.action !== "item_status_changed" && (
-                <span className="text-muted-foreground block truncate">{entry.details}</span>
-              )}
-            </div>
-            <span className="text-data text-muted-foreground/60 shrink-0">
-              {format(new Date(entry.createdAt), "MMM d, h:mm a")}
-            </span>
-          </div>
-        ))}
-      </div>
-    </ScrollArea>
-  );
+/** What every row needs, so it isn't threaded through one prop at a time. */
+interface Shared {
+  projectId: string;
+  phone: boolean;
+  people: Person[];
+  stages: Stage[];
+  openItemId: string | null;
+  openItem: (item: ItemRow) => void;
+  deleteItem: (item: ItemRow) => void;
+  dialog: (d: Dialogs) => void;
+  exportPdf: (c: ChecklistRow) => void;
+  exporting: string | null;
+  duplicate: (c: ChecklistRow) => void;
 }
 
 export default function ProjectChecklists() {
-  const { projectId } = useParams<{ projectId: string }>();
-  const [location, navigate] = useLocation();
+  const { projectId = "" } = useParams<{ projectId: string }>();
+  const [path, navigate] = useLocation();
+  const params = new URLSearchParams(useSearch());
+  const phone = useIsMobile();
   const { toast } = useToast();
   const { user } = useAuth();
-  const userDisplayName = user ? `${user.firstName || ''} ${user.lastName || ''}`.trim() || user.email || 'Unknown' : 'Unknown';
-  const pageTitle = usePageTitle({ pageName: "Checklists" });
+  const userName = user ? `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "Unknown" : "Unknown";
+  usePageTitle({ pageName: "Checklists" });
 
-  // Read scopeStageId from URL params for stage-filtered view
-  const urlParams = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
-  const stageFilterId = urlParams.get('scopeStageId');
-  const [scopeStageFilter, setScopeStageFilter] = useState<string | null>(stageFilterId);
+  const { data: rows = [], isLoading, isError, refetch } = useProjectChecklists(projectId);
+  const { data: people = [] } = useQuery<Person[]>({ queryKey: ["/api/users/assignable"] });
+  const { data: stages = [] } = useQuery<Stage[]>({ queryKey: [`/api/projects/${projectId}/scope-stages`], enabled: !!projectId });
+  const { data: projects } = useQuery<{ id: string; name: string }[]>({ queryKey: ["/api/projects"] });
 
-  // Sync scopeStageFilter when URL location changes (e.g. in-app navigation)
+  const [view, setView] = useState<ChecklistView>("all");
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("all");
+  const [person, setPerson] = useState("all");
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [hideDone, setHideDone] = useState(false);
+  const [closedGroups, setClosedGroups] = useState<Set<string>>(new Set());
+  const [openLists, setOpenLists] = useState<Set<string>>(new Set());
+  /** The checklist a phone is showing on its own screen. */
+  const [screen, setScreen] = useState<string | null>(null);
+  const [drawer, setDrawer] = useState<{ id: string; checklistId: string; groupId: string } | null>(null);
+  const [dialog, setDialog] = useState<Dialogs | null>(null);
+  const [exporting, setExporting] = useState<string | null>(null);
+  const [addingTo, setAddingTo] = useState<string | null>(null);
+
+  // ── Links into the page: ?scopeStageId= ?group= ?checklist= ?item= ────────
+  const stageId = params.get("scopeStageId");
+  const wantGroup = params.get("group");
+  const wantList = params.get("checklist");
+  const wantItem = params.get("item");
+  const ready = rows.length > 0;
   useEffect(() => {
-    const params = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
-    setScopeStageFilter(params.get('scopeStageId'));
-  }, [location]);
+    if (!ready || !(wantGroup || wantList)) return;
+    const list = rows.flatMap((g) => g.groups).find((c) => c.id === wantList);
+    const group = rows.find((g) => g.id === (list?.instanceId ?? wantGroup));
+    if (!group) return;
+    const lists = list ? [list] : group.groups;
+    setClosedGroups((s) => { const next = new Set(s); next.delete(group.id); return next; });
+    setOpenLists((s) => new Set(Array.from(s).concat(lists.map((c) => c.id))));
+    if (list) setScreen(list.id);
+    if (list && wantItem) setDrawer({ id: wantItem, checklistId: list.id, groupId: group.id });
+    setTimeout(() => document.querySelector(`[data-testid="group-${group.id}"]`)?.scrollIntoView({ block: "start" }), 50);
+    // Once per link; the rows changing underneath mustn't jump the page again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, wantGroup, wantList, wantItem]);
 
-  const [activeTab, setActiveTab] = useState<TabType>("all");
-  const [searchTerm, setSearchTerm] = useState("");
-  const [searchOpen, setSearchOpen] = useState(false);
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const [showAddDialog, setShowAddDialog] = useState(false);
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState<string | null>(null);
-  const [showActivityLog, setShowActivityLog] = useState<string | null>(null);
-  const [assigneeFilter, setAssigneeFilter] = useState<string>("all");
-  const [openLinkPopover, setOpenLinkPopover] = useState<string | null>(null);
-  const [hideCompleted, setHideCompleted] = useState(false);
-  const [templatePopoverOpen, setTemplatePopoverOpen] = useState(false);
-  
-  // Collapsed state - track which are collapsed (default: all expanded)
-  const [collapsedInstances, setCollapsedInstances] = useState<Set<string>>(new Set());
-  const [expandedChecklists, setExpandedChecklists] = useState<Set<string>>(new Set());
-  const [showCompletedItems, setShowCompletedItems] = useState<Set<string>>(new Set());
-  const [newItemText, setNewItemText] = useState<Record<string, string>>({});
-  const [showNotesDialog, setShowNotesDialog] = useState<ChecklistInstanceItem | null>(null);
-  const [newNoteText, setNewNoteText] = useState("");
-  const [openAssignPopover, setOpenAssignPopover] = useState<string | null>(null);
-  const [openAttachPopover, setOpenAttachPopover] = useState<string | null>(null);
-  const [editingItemId, setEditingItemId] = useState<string | null>(null);
-  const [editingItemText, setEditingItemText] = useState("");
-  const [uploadingItemId, setUploadingItemId] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const uploadTargetRef = useRef<string | null>(null);
-  const { uploadFile, isUploading } = useUpload();
-  
-  const [formData, setFormData] = useState({
-    templateId: "",
-    name: "",
-    description: "",
-    priority: "medium" as "low" | "medium" | "high" | "urgent",
-    dueDate: "",
-    assigneeId: "",
-    visibility: "everyone" as "everyone" | "assignee_only",
-    selectedGroupIds: [] as string[],
-  });
+  // ── What shows ───────────────────────────────────────────────────────────
+  const inStage = useMemo(() => rows
+    .filter((g) => !stageId || g.scopeStageId === stageId)
+    .map((g) => ({ ...g, groups: [...(g.groups ?? [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || compareNumberedNames(a.name, b.name)) }))
+    .sort(compareCreatedAt), [rows, stageId]);
+  const allLists = useMemo(() => inStage.flatMap((g) => g.groups), [inStage]);
+  const filters = (status !== "all" ? 1 : 0) + (person !== "all" ? 1 : 0);
+  const narrowed = view !== "all" || !!search.trim() || filters > 0 || hideDone;
+  const groupIsMine = useCallback((g: GroupRow) => view === "mine" && !!user && g.assigneeId === user.id, [view, user]);
+  const shown = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return inStage.map((g) => ({
+      ...g,
+      groups: g.groups.filter((c) => (groupIsMine(g) || inChecklistView(c, view, user?.id))
+        && (status === "all" || c.status === status)
+        && (person === "all" || c.assigneeId === person || (c.itemAssigneeIds ?? []).includes(person))
+        && !(hideDone && c.status === "completed")
+        && (!q || c.name.toLowerCase().includes(q) || g.name.toLowerCase().includes(q))),
+    })).filter((g) => !narrowed || g.groups.length > 0);
+  }, [inStage, view, user?.id, status, person, hideDone, search, narrowed, groupIsMine]);
 
-  // Instances and their checklists arrive together, each checklist already
-  // carrying its completion counts. This replaces an instances request followed
-  // by one groups request per instance — and because the counts no longer come
-  // from the items, a collapsed checklist can show its progress.
-  const { data: instances = [], isLoading } = useQuery<InstanceWithGroups[]>({
-    queryKey: ["/api/checklist-instances", { projectId, include: "groups" }],
-    queryFn: async () => {
-      const res = await fetch(`/api/checklist-instances?projectId=${projectId}&include=groups`, {
-        credentials: "include",
-      });
-      if (!res.ok) throw new Error("Failed to fetch checklist groups");
-      return res.json();
-    },
-    enabled: !!projectId,
-  });
+  const countIn = (v: ChecklistView) => inStage.reduce((n, g) => n + g.groups.filter((c) => (v === "mine" && !!user && g.assigneeId === user.id) || inChecklistView(c, v, user?.id)).length, 0);
+  const views = ([["all", "All"], ["open", "Open"], ["mine", "Mine"], ["attention", phone ? "Overdue" : "Overdue / Failed"]] as const)
+    .map(([id, label]) => ({ id: id as ChecklistView, label, count: phone ? countIn(id) : undefined }));
 
-  // Fetch scope stages for this project (for linking)
-  interface ScopeStageRef { id: string; name: string; }
-  const { data: scopeStages = [] } = useQuery<ScopeStageRef[]>({
-    queryKey: [`/api/projects/${projectId}/scope-stages`],
-    enabled: !!projectId,
-  });
+  const done = allLists.reduce((n, c) => n + c.completedCount, 0);
+  const total = allLists.reduce((n, c) => n + c.totalCount, 0);
+  usePageCrumbMeta(allLists.length > 0 ? { aside: { label: "", value: `${allLists.length} checklist${allLists.length === 1 ? "" : "s"} · ${done}/${total} items complete` } } : null);
 
-  const allGroups = useMemo<ChecklistGroupWithCounts[]>(
-    () => instances.flatMap(i => i.groups ?? []),
-    [instances],
-  );
-
-  // Fetch items for expanded checklists - use stable key for invalidation
-  const expandedChecklistIds = Array.from(expandedChecklists);
-  const { data: checklistItems = {} } = useQuery<Record<string, ChecklistInstanceItem[]>>({
-    queryKey: ["/api/checklist-items", { projectId, expandedIds: expandedChecklistIds.sort().join(',') }],
-    queryFn: async () => {
-      const itemsMap: Record<string, ChecklistInstanceItem[]> = {};
-      const groupsToFetch = allGroups.filter(g => expandedChecklists.has(g.id));
-      const instanceIds = [...new Set(groupsToFetch.map(g => g.instanceId))];
-      
-      await Promise.all(instanceIds.map(async (instanceId) => {
-        const res = await fetch(`/api/checklist-instances/${instanceId}/items`, {
-          credentials: "include",
-        });
-        if (res.ok) {
-          const items: ChecklistInstanceItem[] = await res.json();
-          items.forEach(item => {
-            if (item.groupId && expandedChecklists.has(item.groupId)) {
-              if (!itemsMap[item.groupId]) {
-                itemsMap[item.groupId] = [];
-              }
-              itemsMap[item.groupId].push(item);
-            }
-          });
-        }
-      }));
-      // Authored order only. Ties keep the sequence the server sent (Array.sort
-      // is stable), which the server makes deterministic. Sorting ties by
-      // description alphabetised whole checklists whose items shared an order.
-      Object.keys(itemsMap).forEach(groupId => {
-        itemsMap[groupId].sort((a, b) =>
-          (a.order ?? 0) - (b.order ?? 0) || compareNumberedNames(a.description, b.description));
-      });
-      return itemsMap;
-    },
-    enabled: expandedChecklistIds.length > 0 && allGroups.length > 0,
-  });
-
-  const { data: templates = [] } = useQuery<ChecklistTemplate[]>({
-    queryKey: ["/api/checklist-templates"],
-  });
-
-  const { data: teamMembers = [] } = useQuery<AssignableUser[]>({
-    queryKey: ["/api/users/assignable"],
-  });
-
-  const { data: templateGroups = [] } = useQuery<ChecklistTemplateGroup[]>({
-    queryKey: ["/api/checklist-templates", formData.templateId, "groups"],
-    queryFn: async () => {
-      if (!formData.templateId) return [];
-      const res = await fetch(`/api/checklist-templates/${formData.templateId}/groups`, {
-        credentials: "include",
-      });
-      if (!res.ok) throw new Error("Failed to fetch template groups");
-      return res.json();
-    },
-    enabled: !!formData.templateId,
-  });
-
-  const { data: projectTasks = [] } = useQuery<Task[]>({
-    queryKey: ["/api/tasks", { projectId }],
-    queryFn: async () => {
-      const res = await fetch(`/api/tasks?projectId=${projectId}`, {
-        credentials: "include",
-      });
-      if (!res.ok) return [];
-      return res.json();
-    },
-    enabled: !!projectId,
-  });
-
-  const { data: scheduleItems = [] } = useQuery<ScheduleItem[]>({
-    queryKey: ["/api/projects", projectId, "schedule-items"],
-    queryFn: async () => {
-      const res = await fetch(`/api/projects/${projectId}/schedule-items`, {
-        credentials: "include",
-      });
-      if (!res.ok) return [];
-      return res.json();
-    },
-    enabled: !!projectId,
-  });
-
-  const createMutation = useMutation({
-    mutationFn: async (data: typeof formData) => {
-      const result = await apiRequest("/api/checklist-instances", "POST", {
-        ...data,
-        projectId,
-        assigneeName: teamMembers.find(u => u.id === data.assigneeId)?.displayName,
-        dueDate: data.dueDate ? new Date(data.dueDate) : null,
-        selectedGroupIds: data.selectedGroupIds.length > 0 ? data.selectedGroupIds : undefined,
-      });
-      return result;
-    },
-    onSuccess: async () => {
-      // Invalidate all checklist instances queries (covers page and widget variations)
-      await queryClient.invalidateQueries({ 
-        predicate: (query) => Array.isArray(query.queryKey) && query.queryKey[0] === "/api/checklist-instances"
-      });
-      // Then invalidate groups
-      await queryClient.invalidateQueries({ 
-        predicate: (query) => Array.isArray(query.queryKey) && query.queryKey[0] === "/api/checklist-instance-groups"
-      });
-      toast({ title: "Group created", description: "The group has been created successfully." });
-      setShowAddDialog(false);
-      setFormData({ templateId: "", name: "", description: "", priority: "medium", dueDate: "", assigneeId: "", visibility: "everyone", selectedGroupIds: [] });
-    },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to create group.", variant: "destructive" });
-    },
-  });
-
-  const deleteInstanceMutation = useMutation({
-    mutationFn: async (id: string) => {
-      await apiRequest(`/api/checklist-instances/${id}`, "DELETE");
-    },
-    onSuccess: () => {
-      // Invalidate all checklist instances queries (covers page and widget variations)
-      queryClient.invalidateQueries({ 
-        predicate: (query) => Array.isArray(query.queryKey) && query.queryKey[0] === "/api/checklist-instances"
-      });
-      queryClient.invalidateQueries({ 
-        predicate: (query) => Array.isArray(query.queryKey) && query.queryKey[0] === "/api/checklist-instance-groups"
-      });
-      toast({ title: "Group deleted", description: "The group has been deleted." });
-      setShowDeleteConfirm(null);
-    },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to delete group.", variant: "destructive" });
-    },
-  });
-
-  const updateInstanceMutation = useMutation({
-    mutationFn: async ({ id, data }: { id: string; data: Record<string, unknown> }) => {
-      await apiRequest(`/api/checklist-instances/${id}`, "PATCH", data);
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ 
-        predicate: (query) => Array.isArray(query.queryKey) && query.queryKey[0] === "/api/checklist-instances"
-      });
-    },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to update group.", variant: "destructive" });
-    },
-  });
-
-  const updateGroupMutation = useMutation({
-    mutationFn: async ({ groupId, data }: { groupId: string; data: Partial<ChecklistInstanceGroup> }) => {
-      await apiRequest(`/api/checklist-instance-groups/${groupId}`, "PATCH", data);
-    },
-    onSuccess: () => {
-      // Checklists now arrive inside the instances query, so that's the one to
-      // refresh. The standalone groups key is still invalidated for the
-      // cross-instance list other screens use for task linking.
-      queryClient.invalidateQueries({
-        predicate: (query) => Array.isArray(query.queryKey) &&
-          (query.queryKey[0] === "/api/checklist-instances" || query.queryKey[0] === "/api/checklist-instance-groups"),
-      });
-      setOpenLinkPopover(null);
-    },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to update item.", variant: "destructive" });
-      setOpenLinkPopover(null);
-    },
-  });
-
-  const updateItemMutation = useMutation({
-    mutationFn: async ({ itemId, data }: { itemId: string; data: Partial<ChecklistInstanceItem> }) => {
-      await apiRequest(`/api/checklist-instance-items/${itemId}`, "PATCH", data);
-    },
-    onMutate: async ({ itemId, data }) => {
-      await queryClient.cancelQueries({
-        predicate: (query) => Array.isArray(query.queryKey) && query.queryKey[0] === "/api/checklist-items"
-      });
-      const previousItems = queryClient.getQueriesData({
-        predicate: (query) => Array.isArray(query.queryKey) && query.queryKey[0] === "/api/checklist-items"
-      });
-      queryClient.setQueriesData(
-        { predicate: (query) => Array.isArray(query.queryKey) && query.queryKey[0] === "/api/checklist-items" },
-        (old: Record<string, ChecklistInstanceItem[]> | undefined) => {
-          if (!old) return old;
-          const updated = { ...old };
-          for (const groupId of Object.keys(updated)) {
-            updated[groupId] = updated[groupId].map(item =>
-              item.id === itemId ? { ...item, ...data } : item
-            );
-          }
-          return updated;
-        }
-      );
-      return { previousItems };
-    },
-    onError: (_err, _vars, context) => {
-      if (context?.previousItems) {
-        context.previousItems.forEach(([queryKey, data]) => {
-          queryClient.setQueryData(queryKey, data);
-        });
-      }
-      toast({ title: "Error", description: "Failed to update item.", variant: "destructive" });
-    },
-    onSettled: () => {
-      queryClient.invalidateQueries({ 
-        predicate: (query) => {
-          const key = query.queryKey;
-          if (!Array.isArray(key) || key.length === 0) return false;
-          return key[0] === "/api/checklist-items" || 
-                 key[0] === "/api/checklist-instance-groups" || 
-                 key[0] === "/api/checklist-instances";
-        }
-      });
-    },
-  });
-
-  const createItemMutation = useMutation({
-    mutationFn: async ({ instanceId, groupId, description }: { instanceId: string; groupId: string; description: string }) => {
-      return await apiRequest(`/api/checklist-instances/${instanceId}/items`, "POST", {
-        groupId,
-        description,
-        responseType: "checkbox",
-        // No order: the server appends to the end of the group. Sending a
-        // fixed 9999 gave every hand-added item the same order, so they tied
-        // and came back alphabetised instead of in the order they were typed.
-      });
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ 
-        predicate: (query) => Array.isArray(query.queryKey) && query.queryKey[0] === "/api/checklist-items"
-      });
-      queryClient.invalidateQueries({ 
-        predicate: (query) => Array.isArray(query.queryKey) && query.queryKey[0] === "/api/checklist-instance-groups"
-      });
-      queryClient.invalidateQueries({ 
-        predicate: (query) => Array.isArray(query.queryKey) && query.queryKey[0] === "/api/checklist-instances"
-      });
-      toast({ title: "Item added", description: "The checklist item has been added." });
-    },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to add item.", variant: "destructive" });
-    },
-  });
-
-  const deleteGroupMutation = useMutation({
-    mutationFn: async (groupId: string) => {
-      await apiRequest(`/api/checklist-instance-groups/${groupId}`, "DELETE");
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ 
-        predicate: (query) => Array.isArray(query.queryKey) && query.queryKey[0] === "/api/checklist-instance-groups"
-      });
-      queryClient.invalidateQueries({ 
-        predicate: (query) => Array.isArray(query.queryKey) && query.queryKey[0] === "/api/checklist-instances"
-      });
-      toast({ title: "Checklist deleted", description: "The checklist item has been removed." });
-    },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to delete checklist item.", variant: "destructive" });
-    },
-  });
-
-  const deleteItemMutation = useMutation({
-    mutationFn: async (itemId: string) => {
-      await apiRequest(`/api/checklist-instance-items/${itemId}`, "DELETE");
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ 
-        predicate: (query) => Array.isArray(query.queryKey) && query.queryKey[0] === "/api/checklist-items"
-      });
-      queryClient.invalidateQueries({ 
-        predicate: (query) => Array.isArray(query.queryKey) && query.queryKey[0] === "/api/checklist-instance-groups"
-      });
-      queryClient.invalidateQueries({ 
-        predicate: (query) => Array.isArray(query.queryKey) && query.queryKey[0] === "/api/checklist-instances"
-      });
-      toast({ title: "Item deleted", description: "The checklist item has been removed." });
-    },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to delete checklist item.", variant: "destructive" });
-    },
-  });
-
-  const handleTemplateSelect = (templateId: string) => {
-    const template = templates.find(t => t.id === templateId);
-    if (template) {
-      setFormData({
-        ...formData,
-        templateId,
-        name: template.name,
-        description: template.description || "",
-        selectedGroupIds: [],
-        visibility: (template.defaultVisibility as "everyone" | "assignee_only") || "everyone",
-      });
-    }
-  };
-
-  const toggleGroupSelection = (groupId: string) => {
-    setFormData(prev => ({
-      ...prev,
-      selectedGroupIds: prev.selectedGroupIds.includes(groupId)
-        ? prev.selectedGroupIds.filter(id => id !== groupId)
-        : [...prev.selectedGroupIds, groupId],
-    }));
-  };
-
-  const selectAllGroups = () => {
-    setFormData(prev => ({
-      ...prev,
-      selectedGroupIds: templateGroups.map(g => g.id),
-    }));
-  };
-
-  const clearGroupSelection = () => {
-    setFormData(prev => ({
-      ...prev,
-      selectedGroupIds: [],
-    }));
-  };
-
-  const handleCreateChecklist = () => {
-    if (!formData.name.trim()) {
-      toast({ title: "Name required", description: "Please enter a name.", variant: "destructive" });
-      return;
-    }
-    createMutation.mutate(formData);
-  };
-
-  const toggleInstanceCollapse = (instanceId: string) => {
-    setCollapsedInstances(prev => {
-      const next = new Set(prev);
-      if (next.has(instanceId)) {
-        next.delete(instanceId);
-      } else {
-        next.add(instanceId);
-      }
-      return next;
-    });
-  };
-
-  const parseNoteFeed = (notes: string | null | undefined) => {
-    if (!notes) return [];
+  // ── Actions ──────────────────────────────────────────────────────────────
+  const exportPdf = async (c: ChecklistRow) => {
+    setExporting(c.id);
     try {
-      const parsed = JSON.parse(notes);
-      if (Array.isArray(parsed)) return parsed;
-      return [{ author: "Previous note", date: new Date().toISOString(), text: notes }];
-    } catch {
-      return [{ author: "Previous note", date: new Date().toISOString(), text: notes }];
+      const [{ pdf }, { ChecklistPdfDocument }, items, signOff] = await Promise.all([
+        import("@react-pdf/renderer"),
+        import("@/components/checklists/ChecklistPdfDocument"),
+        fetchGroupItems(c.instanceId),
+        fetch(signOffUrl(c.id), { credentials: "include" }).then((r) => { if (!r.ok) throw new Error("The sign-off couldn't be loaded"); return r.json() as Promise<SignOffDetails>; }),
+      ]);
+      const blob = await pdf(ChecklistPdfDocument({
+        name: c.name, groupName: rows.find((g) => g.id === c.instanceId)?.name ?? "", projectName: projects?.find((p) => p.id === projectId)?.name ?? "",
+        status: c.status, dueDate: c.dueDate, assigneeName: c.assigneeName, items: items.filter((i) => i.groupId === c.id), signOff,
+      })).toBlob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${c.name.replace(/[^\w\- ]+/g, "").trim() || "Checklist"} ${auDate(new Date())}.pdf`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    } catch (e) {
+      console.error("Checklist PDF failed:", e);
+      toast({ title: "Couldn't make the PDF", description: "Please try again.", variant: "destructive" });
+    } finally {
+      setExporting(null);
     }
   };
 
-  const hasHumanNotes = (notes: string | null | undefined): boolean => {
-    const entries = parseNoteFeed(notes);
-    return entries.some((e: any) => !e.system);
+  const addChecklist = async (groupId: string, name: string) => {
+    const made = await act.addChecklist(groupId, name);
+    if (!made) return;
+    setOpenLists((s) => new Set(s).add(made.id));
+    if (phone) setScreen(made.id);
   };
 
-  const addSystemNote = (currentNotes: string | null | undefined, text: string): string => {
-    const entries = parseNoteFeed(currentNotes);
-    entries.push({
-      author: userDisplayName,
-      date: new Date().toISOString(),
-      text,
-      system: true,
-    });
-    return JSON.stringify(entries);
+  const shared: Shared = {
+    projectId, phone, people, stages, exportPdf, exporting,
+    openItemId: drawer?.id ?? null,
+    openItem: (item) => setDrawer((d) => (d?.id === item.id ? null : { id: item.id, checklistId: item.groupId!, groupId: item.instanceId })),
+    deleteItem: (item) => {
+      const kept = personNotes(item.notes).length + attachmentsOf(item.attachmentIds).length;
+      if (kept > 0) setDialog({ kind: "deleteItem", item });
+      else { if (drawer?.id === item.id) setDrawer(null); void act.deleteItem(item); }
+    },
+    dialog: setDialog,
+    duplicate: (c) => void act.duplicateChecklist(c).then((copy) => { if (copy) toast({ title: "Checklist duplicated", description: copy.name }); }),
   };
 
-  const handleAddNote = () => {
-    if (!showNotesDialog || !newNoteText.trim()) return;
-    const existingNotes = parseNoteFeed(showNotesDialog.notes);
-    const newEntry = {
-      author: userDisplayName,
-      date: new Date().toISOString(),
-      text: newNoteText.trim()
-    };
-    existingNotes.push(newEntry);
-    updateItemMutation.mutate({
-      itemId: showNotesDialog.id,
-      data: { notes: JSON.stringify(existingNotes) },
-    });
-    setShowNotesDialog({ ...showNotesDialog, notes: JSON.stringify(existingNotes) });
-    setNewNoteText("");
-  };
-
-  const handleFileUpload = async (itemId: string, files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    const allItems = Object.values(checklistItems).flat();
-    const item = allItems.find(i => i.id === itemId);
-    let currentAttachments = Array.isArray(item?.attachmentIds) ? [...(item.attachmentIds as any[])] : [];
-    if (currentAttachments.length + files.length > 3) {
-      toast({ title: "Limit reached", description: "Maximum 3 attachments per item.", variant: "destructive" });
-      return;
-    }
-    setUploadingItemId(itemId);
-    for (const file of Array.from(files)) {
-      if (file.size > 10 * 1024 * 1024) {
-        toast({ title: "File too large", description: `${file.name} exceeds 10MB limit.`, variant: "destructive" });
-        continue;
-      }
-      const response = await uploadFile(file);
-      if (response) {
-        const newAttachment = {
-          name: response.metadata.name,
-          path: response.objectPath,
-          contentType: response.metadata.contentType,
-          size: response.metadata.size,
-          uploadedAt: new Date().toISOString(),
-          uploadedBy: userDisplayName,
-        };
-        currentAttachments = [...currentAttachments, newAttachment];
-        updateItemMutation.mutate({
-          itemId,
-          data: { attachmentIds: currentAttachments }
-        });
-        toast({ title: "File attached", description: response.metadata.name });
-      }
-    }
-    setUploadingItemId(null);
-  };
-
-  const handleRemoveAttachment = (itemId: string, attachmentIndex: number) => {
-    const allItems = Object.values(checklistItems).flat();
-    const item = allItems.find(i => i.id === itemId);
-    const existingAttachments = Array.isArray(item?.attachmentIds) ? [...(item.attachmentIds as any[])] : [];
-    existingAttachments.splice(attachmentIndex, 1);
-    updateItemMutation.mutate({
-      itemId,
-      data: { attachmentIds: existingAttachments }
-    });
-  };
-
-  const toggleChecklistExpand = (checklistId: string) => {
-    setExpandedChecklists(prev => {
-      const next = new Set(prev);
-      if (next.has(checklistId)) {
-        next.delete(checklistId);
-      } else {
-        next.add(checklistId);
-      }
-      return next;
-    });
-  };
-
-  const filteredGroups = useMemo(() => {
-    return allGroups.filter(group => {
-      // "all" tab shows everything, other tabs filter by status
-      if (activeTab === "upcoming" && group.status !== "active") return false;
-      if (activeTab === "action" && group.status !== "in_progress") return false;
-      if (activeTab === "done" && group.status !== "completed") return false;
-      
-      // Hide completed filter
-      if (hideCompleted && group.status === "completed") return false;
-      
-      if (searchTerm && !group.name.toLowerCase().includes(searchTerm.toLowerCase())) return false;
-      if (assigneeFilter !== "all" && group.assigneeId !== assigneeFilter) return false;
-      
-      return true;
-    });
-  }, [allGroups, activeTab, searchTerm, assigneeFilter, hideCompleted]);
-
-  const groupedByInstance = useMemo(() => {
-    // Build lookup of groups by instance ID
-    const groupsByInstanceId: Record<string, ChecklistGroupWithCounts[]> = {};
-    filteredGroups.forEach(group => {
-      if (!groupsByInstanceId[group.instanceId]) {
-        groupsByInstanceId[group.instanceId] = [];
-      }
-      groupsByInstanceId[group.instanceId].push(group);
-    });
-    
-    // Start from instances so even those with no groups are included
-    const result = instances.map(instance => {
-      const groups = groupsByInstanceId[instance.id] || [];
-      // Authored order then leading number — matching the widget, the instance
-      // detail page and mobile. Unnumbered ties keep the server's
-      // (deterministic) sequence.
-      groups.sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || compareNumberedNames(a.name, b.name));
-      return { instance, groups };
-    });
-    
-    // When filtering by tab/search/assignee/hideCompleted, only show instances that have matching groups
-    // But on "all" tab with no filters, show all instances including empty ones
-    const hasFilters = activeTab !== "all" || searchTerm || assigneeFilter !== "all" || hideCompleted;
-    let filtered = hasFilters 
-      ? result.filter(({ groups }) => groups.length > 0)
-      : result;
-
-    // Apply scopeStageFilter if set
-    if (scopeStageFilter) {
-      filtered = filtered.filter(({ instance }) => instance.scopeStageId === scopeStageFilter);
-    }
-    
-    // Checklists have no order column of their own, so they hold the order
-    // they were added in rather than being alphabetised out of it.
-    return filtered.sort((a, b) => compareCreatedAt(a.instance, b.instance));
-  }, [filteredGroups, instances, activeTab, searchTerm, assigneeFilter, scopeStageFilter]);
-
-  const allCount = allGroups.length;
-  const upcomingCount = allGroups.filter(g => g.status === "active").length;
-  const actionCount = allGroups.filter(g => g.status === "in_progress").length;
-  const doneCount = allGroups.filter(g => g.status === "completed").length;
-
-  const getPriorityBadge = (priority: string) => {
-    const styles: Record<string, string> = {
-      low: "bg-muted/60 text-muted-foreground border-transparent",
-      medium: "bg-[hsl(var(--primary)/0.15)] text-primary border-transparent",
-      high: "bg-[hsl(var(--amber)/0.18)] text-[hsl(var(--amber))] border-transparent",
-      urgent: "bg-[hsl(var(--coral)/0.18)] text-[hsl(var(--coral))] border-transparent",
-    };
-    return (
-      <Badge className={`${styles[priority] || styles.medium} text-data px-2 py-0 capitalize font-medium`}>
-        {priority}
-      </Badge>
-    );
-  };
-
-  const getStatusLabel = (status: string) => {
-    switch (status) {
-      case "completed": return "Done";
-      case "in_progress": return "Action";
-      default: return "Upcoming";
-    }
-  };
-
-  // Maps a checklist group status onto the shared StatusBadge tone palette.
-  // "active" (upcoming) stays neutral — auto-detection would read it as success.
-  const getStatusBadgeTone = (status: string) => {
-    switch (status) {
-      case "completed": return "success" as const;
-      case "in_progress": return "warning" as const;
-      default: return "neutral" as const;
-    }
-  };
-
-  // Returns the tailwind class for the 4px left accent bar on a checklist card.
-  // sage = completed, amber = action/in_progress, primary = has-progress, border = upcoming/idle.
-  const getStatusAccentClass = (status: string, hasProgress: boolean) => {
-    switch (status) {
-      case "completed":
-        return "bg-[hsl(var(--sage))]";
-      case "in_progress":
-        return "bg-[hsl(var(--amber))]";
-      default:
-        return hasProgress ? "bg-primary" : "bg-border";
-    }
-  };
-
-  const getNextStatus = (currentStatus: string): { status: string; completionData: Partial<ChecklistInstanceGroup> } => {
-    const now = new Date().toISOString();
-    switch (currentStatus) {
-      case "active":
-        return { status: "in_progress", completionData: {} };
-      case "in_progress":
-        return { 
-          status: "completed", 
-          completionData: { 
-            completedAt: now,
-            completedBy: user?.id || null,
-            completedByName: userDisplayName,
-          } 
-        };
-      case "completed":
-        return { 
-          status: "active", 
-          completionData: { 
-            completedAt: null,
-            completedBy: null,
-            completedByName: null,
-          } 
-        };
-      default:
-        return { status: "in_progress", completionData: {} };
-    }
-  };
-
-  const checkGroupAutoComplete = (groupId: string, currentGroupStatus: string, itemId: string, newItemStatus: string) => {
-    if (currentGroupStatus === "completed") return;
-    const currentItems = checklistItems[groupId] || [];
-    if (currentItems.length === 0) return;
-    const updatedItems = currentItems.map(i =>
-      i.id === itemId ? { ...i, status: newItemStatus } : i
-    );
-    const allDone = updatedItems.every(i => i.status === "completed" || i.status === "na");
-    if (allDone) {
-      const now = new Date().toISOString();
-      updateGroupMutation.mutate({
-        groupId,
-        data: {
-          status: "completed",
-          completedAt: now,
-          completedBy: user?.id || null,
-          completedByName: userDisplayName,
-        }
-      });
-    }
-  };
-
-  if (isLoading) {
-    return (
-      <div className="flex items-center justify-center h-full">
-        <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
-      </div>
-    );
-  }
+  const listById = (id: string | undefined) => rows.flatMap((g) => g.groups).find((c) => c.id === id);
+  const groupById = (id: string) => rows.find((g) => g.id === id);
+  const onScreen = phone ? listById(screen ?? undefined) : undefined;
+  const closeDialog = () => setDialog(null);
+  const dialogList = dialog && "checklistId" in dialog ? listById(dialog.checklistId) : undefined;
+  const drawerList = listById(drawer?.checklistId);
 
   return (
-    <div className="flex flex-col h-full">
-      {/* Toolbar: Search, Filter, Options — flush h-9 row with bottom divider */}
-      <div className="h-[34px] flex items-center justify-between px-2.5 gap-2 border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
-        <div className="flex items-center gap-1.5 flex-1">
-          {/* Icon-expand search */}
-          <div className="flex items-center flex-shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setSearchOpen((o) => {
-                  const next = !o;
-                  if (next) setTimeout(() => searchInputRef.current?.focus(), 0);
-                  return next;
-                });
-              }}
-              className={cn(
-                "h-6 w-6 flex items-center justify-center rounded-md border border-border/50 hover-elevate active-elevate-2",
-                searchOpen && "bg-primary/10 text-primary border-primary/20"
-              )}
-              data-testid="button-search-toggle"
-              aria-label="Search"
-            >
-              <Search className="h-3 w-3" />
-            </button>
-            <Input
-              ref={searchInputRef}
-              placeholder="Search..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") {
-                  e.preventDefault();
-                  setSearchTerm("");
-                  setSearchOpen(false);
-                }
-              }}
-              onBlur={() => {
-                if (!searchTerm) setSearchOpen(false);
-              }}
-              aria-hidden={!searchOpen}
-              tabIndex={searchOpen ? 0 : -1}
-              className={cn(
-                "h-6 text-xs transition-all duration-200 overflow-hidden",
-                searchOpen
-                  ? "w-48 ml-1 px-2 opacity-100 border"
-                  : "w-0 ml-0 px-0 opacity-0 pointer-events-none border-0"
-              )}
-              data-testid="input-search"
-            />
+    <div className={cn("relative flex h-full min-h-0 flex-col", drawer && drawerList && "xl:pr-[420px]")} data-testid="page-project-checklists">
+      {onScreen ? (
+        <PhoneChecklist checklist={onScreen} group={groupById(onScreen.instanceId)!} shared={shared} onBack={() => setScreen(null)} />
+      ) : (
+        <>
+          <PageToolbar
+            search={<ToolbarSearchInput value={search} onChange={setSearch} placeholder="Search checklists" className="md:w-[210px]" testId="input-search" />}
+            filter={(
+              <ResponsivePanel open={filterOpen} onOpenChange={setFilterOpen} title="Filter" align="start" width={240} trigger={<ToolbarIconButton icon={Filter} label="Filter" count={filters || undefined} data-testid="button-filter" />}>
+                <FilterList title="Status" value={status} onPick={setStatus} options={[{ id: "all", label: "Any status" }, ...CHECKLIST_STATUSES]} />
+                <FilterList title="Assignee" value={person} onPick={setPerson} options={[{ id: "all", label: "Anyone" }, ...people.map((p) => ({ id: p.id, label: p.displayName }))]} />
+              </ResponsivePanel>
+            )}
+            tabs={<ViewPills views={views} active={view} onChange={setView} />}
+            right={(
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild><ToolbarIconButton icon={Settings2} label="Options" active={hideDone} data-testid="button-options" /></DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuCheckboxItem className={MENU_ITEM} checked={hideDone} onCheckedChange={setHideDone} data-testid="menu-toggle-hide-completed">Hide done checklists</DropdownMenuCheckboxItem>
+                  <DropdownMenuSeparator />
+                  {!phone && <DropdownMenuItem className={MENU_ITEM} onSelect={() => { setClosedGroups(new Set()); setOpenLists(new Set(allLists.map((c) => c.id))); }}>Expand all</DropdownMenuItem>}
+                  <DropdownMenuItem className={MENU_ITEM} onSelect={() => (phone ? setClosedGroups(new Set(rows.map((g) => g.id))) : setOpenLists(new Set()))}>Collapse all</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+            action={(
+              <>
+                <button type="button" onClick={() => setDialog({ kind: "group", fromTemplate: true })} aria-label="From template"
+                  className={cn("inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-border px-2 text-xs font-medium hover:bg-[hsl(var(--mdt-hover))]", INK)} data-testid="button-from-template">
+                  <ListChecks className="h-3.5 w-3.5 md:hidden" /><span className="hidden md:inline">From template</span>
+                </button>
+                <ToolbarPrimaryButton icon={Plus} onClick={() => setDialog({ kind: "group", fromTemplate: false })} aria-label="Add group" data-testid="button-add-group">
+                  {phone ? "Group" : "Add group"}
+                </ToolbarPrimaryButton>
+              </>
+            )}
+          />
+          {stageId && (
+            <div className={cn("flex h-9 shrink-0 items-center gap-2 border-b px-4 text-xs", ROW_LINE, BAND)} data-testid="stage-filter">
+              <Layers className="h-3.5 w-3.5 text-muted-foreground" /><span className={SOFT}>Showing stage</span>
+              <span className="min-w-0 truncate font-medium">{stages.find((s) => s.id === stageId)?.name ?? ""}</span>
+              <button type="button" className="ml-auto inline-flex h-7 items-center gap-1 rounded px-2 hover:bg-black/5 dark:hover:bg-white/10" onClick={() => navigate(path)} data-testid="clear-stage-filter"><X className="h-3 w-3" />Clear</button>
+            </div>
+          )}
+          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden pb-24" data-testid="checklists-scroll">
+            {isLoading ? <Loader2 className="mx-auto mt-16 h-5 w-5 animate-spin text-muted-foreground" />
+              : isError ? <Nothing title="Checklists couldn't be loaded"><EmptyButton onClick={() => void refetch()}>Try again</EmptyButton></Nothing>
+              : shown.length === 0 ? (rows.length === 0 ? (
+                <Nothing title="No checklists yet">
+                  <EmptyButton onClick={() => setDialog({ kind: "group", fromTemplate: true })} testId="empty-from-template">+ From template</EmptyButton>
+                  <EmptyButton primary onClick={() => setDialog({ kind: "group", fromTemplate: false })} testId="empty-add-group">+ Add group</EmptyButton>
+                </Nothing>
+              ) : (
+                <Nothing title={stageId && !narrowed ? "No checklists on this stage" : "No checklists match"}>
+                  {narrowed && <EmptyButton onClick={() => { setView("all"); setSearch(""); setStatus("all"); setPerson("all"); setHideDone(false); }}>Clear filters</EmptyButton>}
+                </Nothing>
+              )) : shown.map((g) => (
+                <GroupSection
+                  key={g.id}
+                  group={g}
+                  shared={shared}
+                  closed={closedGroups.has(g.id)}
+                  onToggle={() => setClosedGroups((s) => flip(s, g.id))}
+                  openLists={openLists}
+                  onToggleList={(id) => (phone ? setScreen(id) : setOpenLists((s) => flip(s, id)))}
+                  adding={addingTo === g.id}
+                  onAdding={(on) => { setAddingTo(on ? g.id : null); if (on) setClosedGroups((s) => { const next = new Set(s); next.delete(g.id); return next; }); }}
+                  onAdd={(name) => void addChecklist(g.id, name)}
+                  canSort={!narrowed}
+                />
+              ))}
           </div>
-          <Popover>
-            <PopoverTrigger asChild>
-              <button
-                className="relative h-6 w-6 border rounded-md hover-elevate active-elevate-2 flex items-center justify-center"
-                aria-label="Filter"
-                data-testid="button-filter"
-              >
-                <Filter className="h-3 w-3" />
-                {(activeTab !== "all" || assigneeFilter !== "all") && (
-                  <span
-                    className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-primary border border-background"
-                    data-testid="indicator-filter-active"
-                  />
-                )}
-              </button>
-            </PopoverTrigger>
-            <PopoverContent align="start" className="w-56 p-3 space-y-3">
-              <div className="space-y-1.5">
-                <div className="text-data font-medium text-muted-foreground uppercase tracking-wide">Status</div>
-                <RadioGroup
-                  value={activeTab}
-                  onValueChange={(v) => setActiveTab(v as typeof activeTab)}
-                  className="space-y-1"
-                  data-testid="filter-status-group"
-                >
-                  {([
-                    { value: "all", label: "All", count: allCount },
-                    { value: "upcoming", label: "Upcoming", count: upcomingCount },
-                    { value: "action", label: "Action", count: actionCount },
-                    { value: "done", label: "Done", count: doneCount },
-                  ] as const).map((opt) => (
-                    <label
-                      key={opt.value}
-                      htmlFor={`filter-status-${opt.value}`}
-                      className="flex items-center gap-2 text-xs cursor-pointer"
-                      data-testid={`filter-status-${opt.value}`}
-                    >
-                      <RadioGroupItem id={`filter-status-${opt.value}`} value={opt.value} />
-                      <span className="flex-1">{opt.label}</span>
-                      <Badge variant="secondary" className="h-4 px-1 text-data">{opt.count}</Badge>
-                    </label>
-                  ))}
-                </RadioGroup>
-              </div>
-              <div className="border-t border-border" />
-              <div className="space-y-1.5">
-                <div className="text-data font-medium text-muted-foreground uppercase tracking-wide">Assignee</div>
-                <Select value={assigneeFilter} onValueChange={setAssigneeFilter}>
-                  <SelectTrigger className="h-7 w-full text-xs" data-testid="filter-assignee-trigger">
-                    <SelectValue placeholder="All Assignees" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All Assignees</SelectItem>
-                    {teamMembers.map((member) => (
-                      <SelectItem key={member.id} value={member.id}>
-                        {member.displayName}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              {(activeTab !== "all" || assigneeFilter !== "all") && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="w-full h-7 text-xs"
-                  onClick={() => {
-                    setActiveTab("all");
-                    setAssigneeFilter("all");
-                  }}
-                  data-testid="button-clear-filters"
-                >
-                  <X className="h-3 w-3 mr-1" />
-                  Clear filters
-                </Button>
-              )}
-            </PopoverContent>
-          </Popover>
-        </div>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              className="h-6 w-6 border rounded-md hover-elevate active-elevate-2 flex items-center justify-center"
-              aria-label="Options"
-              data-testid="button-options"
-            >
-              <MoreVertical className="h-3 w-3" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-48">
-            <DropdownMenuItem
-              onSelect={() => setShowAddDialog(true)}
-              data-testid="menu-add-checklist"
-            >
-              <Plus className="h-4 w-4 mr-2" />
-              Add Group
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onSelect={(e) => {
-                e.preventDefault();
-                setHideCompleted(!hideCompleted);
-              }}
-              data-testid="menu-toggle-hide-completed"
-            >
-              <CheckCircle2 className="h-4 w-4 mr-2" />
-              {hideCompleted ? "Show done items" : "Hide done items"}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-
-      {/* Stage filter banner */}
-      {scopeStageFilter && (
-        <div className="flex items-center gap-2 px-4 py-2 bg-muted/60 border-b text-sm">
-          <Layers className="h-4 w-4 text-muted-foreground" />
-          <span className="text-muted-foreground">Filtered by stage:</span>
-          <span className="font-medium">{scopeStages.find(s => s.id === scopeStageFilter)?.name ?? scopeStageFilter}</span>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="ml-auto h-6 px-2 text-xs"
-            onClick={() => {
-              setScopeStageFilter(null);
-              navigate(location.replace(/[?&]scopeStageId=[^&]*/g, '').replace(/[?&]$/, '').replace(/^&/, '?'));
-            }}
-          >
-            <X className="h-3 w-3 mr-1" />
-            Clear
-          </Button>
-        </div>
+        </>
       )}
 
-      {/* Content */}
-      <div className="flex-1 overflow-auto px-6 py-6">
-        {groupedByInstance.length === 0 ? (
-          <EmptyState
-            variant="card"
-            icon={ClipboardList}
-            title={activeTab === "upcoming"
-              ? "No upcoming checklists"
-              : activeTab === "action"
-                ? "No checklists in action"
-                : "No completed checklists"}
-            action={activeTab !== "done" ? {
-              label: "Add First Group",
-              onClick: () => setShowAddDialog(true),
-              icon: Plus,
-              "data-testid": "button-add-first-checklist",
-            } : undefined}
-          />
-        ) : (
-          <div>
-            {groupedByInstance.map(({ instance, groups }, instanceIdx) => {
-              const isCollapsed = collapsedInstances.has(instance.id);
+      {drawer && drawerList && (
+        <DrawerFor id={drawer.id} checklist={drawerList} shared={shared} userName={userName} onClose={() => setDrawer(null)} onOpenItem={(id) => setDrawer({ ...drawer, id })} />
+      )}
 
-              // Aggregate the server-supplied counts across this instance's
-              // checklists. Summing the groups rather than reading the
-              // instance's own totals keeps the bar consistent with the rows
-              // beneath it when a tab filters some checklists out.
-              let stageTotalItems = 0;
-              let stageCompletedItems = 0;
-              groups.forEach((g) => {
-                stageTotalItems += g.totalCount ?? 0;
-                stageCompletedItems += g.completedCount ?? 0;
-              });
-              const stagePct = stageTotalItems > 0
-                ? Math.round((stageCompletedItems / stageTotalItems) * 100)
-                : 0;
-
-              return (
-                <div
-                  key={instance.id}
-                  className={instanceIdx === 0 ? "" : "mt-8"}
-                  data-testid={`instance-section-${instance.id}`}
-                >
-                  {/* Stage / Group header — clean section header (no heavy box) */}
-                  <div
-                    className="flex items-center gap-3 cursor-pointer group/stage select-none"
-                    onClick={() => toggleInstanceCollapse(instance.id)}
-                    data-testid={`instance-header-${instance.id}`}
-                  >
-                    <div className={`transition-transform duration-200 ${isCollapsed ? '' : 'rotate-90'}`}>
-                      <ChevronRight className="h-4 w-4 text-muted-foreground" />
-                    </div>
-                    <h2 className="text-base font-semibold flex items-center gap-1.5">
-                      {instance.name}
-                      {instance.visibility === "assignee_only" && (
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Lock
-                              className="h-3 w-3 text-muted-foreground flex-shrink-0"
-                              data-testid={`lock-icon-${instance.id}`}
-                            />
-                          </TooltipTrigger>
-                          <TooltipContent>Visible to assignee only</TooltipContent>
-                        </Tooltip>
-                      )}
-                    </h2>
-                    <span className="text-xs text-muted-foreground">
-                      {groups.length} checklist{groups.length === 1 ? '' : 's'}
-                      {stageTotalItems > 0 && ` · ${stageCompletedItems} of ${stageTotalItems} items complete`}
-                    </span>
-                    {/* Sage progress bar — flexes to fill available space */}
-                    {stageTotalItems > 0 && (
-                      <div className="flex-1 h-1 rounded-full bg-muted/60 overflow-hidden max-w-xs ml-2">
-                        <div
-                          className="h-full bg-[hsl(var(--sage))] transition-all duration-300"
-                          style={{ width: `${stagePct}%` }}
-                        />
-                      </div>
-                    )}
-                    {!stageTotalItems && <div className="flex-1" />}
-                    {instance.scopeStageId && (
-                      <Badge variant="secondary" className="text-data px-1.5 py-0 flex-shrink-0" data-testid={`stage-badge-${instance.id}`}>
-                        <Layers className="h-2.5 w-2.5 mr-1" />
-                        {scopeStages.find(s => s.id === instance.scopeStageId)?.name ?? 'Stage'}
-                      </Badge>
-                    )}
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
-                        <Button variant="ghost" size="icon" className="h-6 w-6">
-                          <MoreVertical className="h-3 w-3" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
-                        <DropdownMenuItem
-                          onSelect={(e) => {
-                            e.preventDefault();
-                            setShowActivityLog(instance.id);
-                          }}
-                        >
-                          <Clock className="h-3 w-3 mr-2" />
-                          Activity Log
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          data-testid={`toggle-visibility-${instance.id}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            const newVisibility = instance.visibility === "assignee_only" ? "everyone" : "assignee_only";
-                            updateInstanceMutation.mutate({ id: instance.id, data: { visibility: newVisibility } });
-                            toast({
-                              title: newVisibility === "assignee_only" ? "Set to Assignee Only" : "Set to Everyone",
-                              description: newVisibility === "assignee_only"
-                                ? "Only you and admins can see this checklist group."
-                                : "All project members can now see this checklist group.",
-                            });
-                          }}
-                        >
-                          {instance.visibility === "assignee_only" ? (
-                            <><Globe className="h-3 w-3 mr-2" />Make Visible to Everyone</>
-                          ) : (
-                            <><Lock className="h-3 w-3 mr-2" />Restrict to Assignee Only</>
-                          )}
-                        </DropdownMenuItem>
-                        {scopeStages.length > 0 && (
-                          <>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuSub>
-                              <DropdownMenuSubTrigger onClick={(e) => e.stopPropagation()}>
-                                <Layers className="h-3 w-3 mr-2" />
-                                {instance.scopeStageId
-                                  ? `Stage: ${scopeStages.find(s => s.id === instance.scopeStageId)?.name ?? '—'}`
-                                  : 'Link to Stage'}
-                              </DropdownMenuSubTrigger>
-                              <DropdownMenuSubContent onClick={(e) => e.stopPropagation()}>
-                                {instance.scopeStageId && (
-                                  <DropdownMenuItem
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      updateInstanceMutation.mutate({ id: instance.id, data: { scopeStageId: null } });
-                                    }}
-                                    data-testid={`unlink-stage-${instance.id}`}
-                                  >
-                                    — None (unlink)
-                                  </DropdownMenuItem>
-                                )}
-                                {scopeStages.map(stage => (
-                                  <DropdownMenuItem
-                                    key={stage.id}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      updateInstanceMutation.mutate({ id: instance.id, data: { scopeStageId: stage.id } });
-                                    }}
-                                    className={instance.scopeStageId === stage.id ? 'font-medium' : ''}
-                                    data-testid={`link-stage-${instance.id}-${stage.id}`}
-                                  >
-                                    {stage.name}
-                                  </DropdownMenuItem>
-                                ))}
-                              </DropdownMenuSubContent>
-                            </DropdownMenuSub>
-                          </>
-                        )}
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem
-                          className="text-destructive"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setShowDeleteConfirm(instance.id);
-                          }}
-                        >
-                          <Trash2 className="h-3 w-3 mr-2" />
-                          Delete Group
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </div>
-                  
-                  {/* Checklist cards — only show if stage not collapsed */}
-                  {!isCollapsed && (
-                    <div className="mt-4">
-                      {groups.map((group) => {
-                        const isExpanded = expandedChecklists.has(group.id);
-                        const items = checklistItems[group.id] || [];
-                        // Counts come from the server so they're right while
-                        // collapsed; once expanded, prefer the loaded items so
-                        // an optimistic tick updates the bar immediately.
-                        const totalItems = isExpanded && items.length > 0 ? items.length : (group.totalCount ?? 0);
-                        const completedItems = isExpanded && items.length > 0
-                          ? items.filter(i => i.status === "completed" || i.status === "na").length
-                          : (group.completedCount ?? 0);
-                        const groupPct = totalItems > 0
-                          ? Math.round((completedItems / totalItems) * 100)
-                          : 0;
-                        const accentClass = getStatusAccentClass(group.status, groupPct > 0 && group.status !== "completed");
-                        
-                        return (
-                          <div
-                            key={group.id}
-                            className="group/card relative bg-card rounded-xl mb-4 overflow-hidden shadow-sm dark:shadow-[0_2px_8px_rgba(0,0,0,0.15)] transition-all"
-                            data-testid={`checklist-card-${group.id}`}
-                          >
-                            <div
-                              className="absolute top-2 right-2 z-10 opacity-0 group-hover/card:opacity-100 transition-opacity"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <PinRowButton
-                                projectId={projectId}
-                                itemType="checklist"
-                                itemId={group.id}
-                                itemName={group.name}
-                                alwaysVisible
-                              />
-                            </div>
-                            {/* 4px left accent bar */}
-                            <div
-                              className={`absolute top-0 left-0 bottom-0 w-1 ${accentClass}`}
-                              aria-hidden="true"
-                            />
-
-                            {/* Card Header */}
-                            <div
-                              className="flex items-center gap-3 pl-6 pr-4 py-4 cursor-pointer hover-elevate"
-                              onClick={() => toggleChecklistExpand(group.id)}
-                            >
-                              {/* Left: Chevron + Title + Progress */}
-                              <div className="flex items-center gap-3 flex-1 min-w-0">
-                                <div className={`transition-transform duration-200 flex-shrink-0 ${isExpanded ? 'rotate-90' : ''}`}>
-                                  <ChevronRight className="h-4 w-4 text-muted-foreground" />
-                                </div>
-                                <div className="flex-1 min-w-0 flex items-center gap-3">
-                                  <span className="text-sm font-medium truncate">{group.name}</span>
-                                  {totalItems > 0 && (
-                                    <>
-                                      <div className="hidden sm:flex flex-1 max-w-[160px] h-1 rounded-full bg-muted/60 overflow-hidden flex-shrink-0">
-                                        <div
-                                          className="h-full bg-[hsl(var(--sage))] transition-all duration-300"
-                                          style={{ width: `${groupPct}%` }}
-                                        />
-                                      </div>
-                                      <span className="text-xs text-muted-foreground whitespace-nowrap flex-shrink-0">
-                                        {completedItems}/{totalItems}
-                                      </span>
-                                    </>
-                                  )}
-                                </div>
-                              </div>
-                              
-                              {/* Right: Chips + Assignee + Menu */}
-                              <div className="flex items-center gap-1.5 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
-                                <span
-                                  className="inline-flex cursor-pointer hover:opacity-80"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    const { status, completionData } = getNextStatus(group.status);
-                                    updateGroupMutation.mutate({
-                                      groupId: group.id,
-                                      data: { status, ...completionData }
-                                    });
-                                  }}
-                                  data-testid={`status-toggle-${group.id}`}
-                                >
-                                  <StatusBadge
-                                    status={group.status}
-                                    label={getStatusLabel(group.status)}
-                                    tone={getStatusBadgeTone(group.status)}
-                                  />
-                                </span>
-                                {getPriorityBadge(group.priority || "medium")}
-                                {(group.linkedTaskId || group.linkedScheduleItemId) && (
-                                  <span className="inline-flex items-center px-1 py-0.5 rounded bg-primary/10 text-primary">
-                                    <Link2 className="h-3 w-3" />
-                                  </span>
-                                )}
-                                {/* Assignee */}
-                                <Popover>
-                                  <PopoverTrigger asChild>
-                                    <Button variant="ghost" size="icon" className="h-6 w-6" data-testid={`button-quick-assign-${group.id}`}>
-                                      {group.assigneeName ? (
-                                        <Tooltip>
-                                          <TooltipTrigger asChild>
-                                            <Avatar className="h-5 w-5">
-                                              <AvatarFallback className="text-data bg-primary/20 text-primary">
-                                                {group.assigneeName.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase()}
-                                              </AvatarFallback>
-                                            </Avatar>
-                                          </TooltipTrigger>
-                                          <TooltipContent>{group.assigneeName}</TooltipContent>
-                                        </Tooltip>
-                                      ) : (
-                                        <Tooltip>
-                                          <TooltipTrigger asChild>
-                                            <div className="h-5 w-5 rounded-full border border-dashed border-muted-foreground/30 flex items-center justify-center">
-                                              <UserIcon className="h-3 w-3 text-muted-foreground/50" />
-                                            </div>
-                                          </TooltipTrigger>
-                                          <TooltipContent>Assign someone</TooltipContent>
-                                        </Tooltip>
-                                      )}
-                                    </Button>
-                                  </PopoverTrigger>
-                                    <PopoverContent className="w-48 p-1" align="end">
-                                      <div className="text-xs font-medium text-muted-foreground px-2 py-1">Assign to</div>
-                                      <div className="max-h-48 overflow-auto">
-                                        {group.assigneeId && (
-                                          <Button
-                                            variant="ghost"
-                                            size="sm"
-                                            className="w-full justify-start text-xs text-muted-foreground"
-                                            onClick={() => {
-                                              updateGroupMutation.mutate({ 
-                                                groupId: group.id, 
-                                                data: { assigneeId: null, assigneeName: null }
-                                              });
-                                            }}
-                                          >
-                                            <X className="h-3 w-3 mr-2" />
-                                            Unassign
-                                          </Button>
-                                        )}
-                                        {teamMembers.map((member) => (
-                                          <Button
-                                            key={member.id}
-                                            variant="ghost"
-                                            size="sm"
-                                            className={`w-full justify-start text-xs ${group.assigneeId === member.id ? 'bg-accent' : ''}`}
-                                            onClick={() => {
-                                              updateGroupMutation.mutate({ 
-                                                groupId: group.id, 
-                                                data: { assigneeId: member.id, assigneeName: member.displayName }
-                                              });
-                                            }}
-                                          >
-                                            <Avatar className="h-4 w-4 mr-2">
-                                              <AvatarFallback className="text-2xs bg-primary/20 text-primary">
-                                                {member.displayName?.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase()}
-                                              </AvatarFallback>
-                                            </Avatar>
-                                            {member.displayName}
-                                            {group.assigneeId === member.id && (
-                                              <Check className="h-3 w-3 ml-auto text-primary" />
-                                            )}
-                                          </Button>
-                                        ))}
-                                      </div>
-                                    </PopoverContent>
-                                  </Popover>
-                                  
-                                  {/* Link Popover */}
-                                  <Popover 
-                                    open={openLinkPopover === group.id} 
-                                    onOpenChange={(open) => {
-                                      if (!open) setOpenLinkPopover(null);
-                                    }}
-                                  >
-                                    <PopoverTrigger asChild>
-                                      <Button 
-                                        variant="ghost" 
-                                        size="icon" 
-                                        className="h-6 w-6"
-                                        onClick={() => setOpenLinkPopover(group.id)}
-                                        data-testid={`button-link-${group.id}`}
-                                      >
-                                        <Tooltip>
-                                          <TooltipTrigger asChild>
-                                            <Link2 className={`h-3.5 w-3.5 ${group.linkedTaskId || group.linkedScheduleItemId ? 'text-primary' : 'text-muted-foreground/50'}`} />
-                                          </TooltipTrigger>
-                                          <TooltipContent>Link to task or schedule</TooltipContent>
-                                        </Tooltip>
-                                      </Button>
-                                    </PopoverTrigger>
-                                    <PopoverContent className="w-64 p-2" align="end">
-                                      <div className="space-y-2">
-                                        <p className="text-xs font-medium text-muted-foreground px-1">Link checklist to:</p>
-                                        
-                                        {projectTasks.length > 0 && (
-                                          <div className="space-y-1">
-                                            <p className="text-data font-medium text-muted-foreground px-1 uppercase tracking-wide">Tasks</p>
-                                            <ScrollArea className="max-h-32">
-                                              <div className="space-y-0.5">
-                                                {projectTasks.map((task) => (
-                                                  <Button
-                                                    key={task.id}
-                                                    variant="ghost"
-                                                    size="sm"
-                                                    className="w-full justify-start h-7 text-xs px-1"
-                                                    disabled={updateGroupMutation.isPending}
-                                                    onClick={() => {
-                                                      updateGroupMutation.mutate({
-                                                        groupId: group.id,
-                                                        data: {
-                                                          linkedTaskId: group.linkedTaskId === task.id ? null : task.id,
-                                                          linkedScheduleItemId: null
-                                                        }
-                                                      });
-                                                    }}
-                                                  >
-                                                    <span className="truncate">{task.title}</span>
-                                                    {group.linkedTaskId === task.id && (
-                                                      <Check className="h-3 w-3 ml-auto text-primary shrink-0" />
-                                                    )}
-                                                  </Button>
-                                                ))}
-                                              </div>
-                                            </ScrollArea>
-                                          </div>
-                                        )}
-                                        
-                                        {scheduleItems.length > 0 && (
-                                          <div className="space-y-1">
-                                            <p className="text-data font-medium text-muted-foreground px-1 uppercase tracking-wide">Schedule</p>
-                                            <ScrollArea className="max-h-32">
-                                              <div className="space-y-0.5">
-                                                {scheduleItems.map((schedItem) => (
-                                                  <Button
-                                                    key={schedItem.id}
-                                                    variant="ghost"
-                                                    size="sm"
-                                                    className="w-full justify-start h-7 text-xs px-1"
-                                                    disabled={updateGroupMutation.isPending}
-                                                    onClick={() => {
-                                                      updateGroupMutation.mutate({
-                                                        groupId: group.id,
-                                                        data: {
-                                                          linkedScheduleItemId: group.linkedScheduleItemId === schedItem.id ? null : schedItem.id,
-                                                          linkedTaskId: null
-                                                        }
-                                                      });
-                                                    }}
-                                                  >
-                                                    <span className="truncate">{schedItem.name}</span>
-                                                    {group.linkedScheduleItemId === schedItem.id && (
-                                                      <Check className="h-3 w-3 ml-auto text-primary shrink-0" />
-                                                    )}
-                                                  </Button>
-                                                ))}
-                                              </div>
-                                            </ScrollArea>
-                                          </div>
-                                        )}
-                                        
-                                        {projectTasks.length === 0 && scheduleItems.length === 0 && (
-                                          <p className="text-xs text-muted-foreground px-1 py-2">
-                                            No tasks or schedule items available
-                                          </p>
-                                        )}
-                                        
-                                        {(group.linkedTaskId || group.linkedScheduleItemId) && (
-                                          <Button
-                                            variant="ghost"
-                                            size="sm"
-                                            className="w-full justify-center h-7 text-xs text-destructive hover:text-destructive"
-                                            disabled={updateGroupMutation.isPending}
-                                            onClick={() => {
-                                              updateGroupMutation.mutate({
-                                                groupId: group.id,
-                                                data: { linkedTaskId: null, linkedScheduleItemId: null }
-                                              });
-                                            }}
-                                          >
-                                            <X className="h-3 w-3 mr-1" />
-                                            Remove link
-                                          </Button>
-                                        )}
-                                      </div>
-                                    </PopoverContent>
-                                  </Popover>
-
-                                  <DropdownMenu>
-                                    <DropdownMenuTrigger asChild>
-                                      <Button variant="ghost" size="icon" className="h-6 w-6" data-testid={`group-menu-${group.id}`}>
-                                        <MoreVertical className="h-3 w-3" />
-                                      </Button>
-                                    </DropdownMenuTrigger>
-                                    <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
-                                      <div className="px-2 py-1.5">
-                                        <p className="text-xs font-medium text-muted-foreground mb-1">Priority</p>
-                                        <div className="flex gap-1">
-                                          {(["low", "medium", "high", "urgent"] as const).map((p) => (
-                                            <Button
-                                              key={p}
-                                              variant={group.priority === p ? "default" : "outline"}
-                                              size="sm"
-                                              className={`text-data px-2 h-6 ${group.priority === p ? '' : ''}`}
-                                              onClick={() => {
-                                                updateGroupMutation.mutate({
-                                                  groupId: group.id,
-                                                  data: { priority: p }
-                                                });
-                                              }}
-                                            >
-                                              {p.charAt(0).toUpperCase() + p.slice(1)}
-                                            </Button>
-                                          ))}
-                                        </div>
-                                      </div>
-                                      <DropdownMenuItem
-                                        className="text-destructive"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          deleteGroupMutation.mutate(group.id);
-                                        }}
-                                      >
-                                        <Trash2 className="h-3 w-3 mr-2" />
-                                        Delete Checklist
-                                      </DropdownMenuItem>
-                                    </DropdownMenuContent>
-                                  </DropdownMenu>
-                                </div>
-                            </div>
-                            
-                            {/* Expanded Items Panel */}
-                            {isExpanded && (() => {
-                              const activeItems = items.filter(i => !(i.status === "completed" || i.status === "na"));
-                              const completedItemsList = items.filter(i => i.status === "completed" || i.status === "na");
-                              const showCompleted = showCompletedItems.has(group.id);
-                              const itemsToRender = showCompleted ? items : activeItems;
-                              return (
-                              <div className="px-6 pb-4" onClick={(e) => e.stopPropagation()}>
-                                {items.length === 0 ? (
-                                  <div
-                                    className="flex items-center gap-2 px-3 py-2.5 rounded-md border border-dashed border-border/60 hover-elevate cursor-text group/add"
-                                    onClick={() => {
-                                      const el = document.getElementById(`ghost-add-input-empty-${group.id}`);
-                                      el?.focus();
-                                    }}
-                                  >
-                                    <Plus className="h-4 w-4 text-muted-foreground/60 group-hover/add:text-muted-foreground" />
-                                    <input
-                                      id={`ghost-add-input-empty-${group.id}`}
-                                      type="text"
-                                      placeholder="Add checklist item"
-                                      value={newItemText[group.id] || ""}
-                                      onChange={(e) => setNewItemText(prev => ({ ...prev, [group.id]: e.target.value }))}
-                                      onKeyDown={(e) => {
-                                        if (e.key === "Enter" && newItemText[group.id]?.trim()) {
-                                          createItemMutation.mutate({
-                                            instanceId: group.instanceId,
-                                            groupId: group.id,
-                                            description: newItemText[group.id].trim(),
-                                          });
-                                          setNewItemText(prev => ({ ...prev, [group.id]: "" }));
-                                        }
-                                      }}
-                                      className="flex-1 bg-transparent border-0 outline-none text-sm text-muted-foreground placeholder:text-muted-foreground/60 focus:text-foreground"
-                                      data-testid={`add-item-input-empty-${group.id}`}
-                                    />
-                                  </div>
-                                ) : (
-                                  <div className="rounded-md overflow-hidden border border-border/40">
-                                    {/* Collapsed completed-items row (only when there are completed items) */}
-                                    {completedItemsList.length > 0 && (
-                                      <button
-                                        type="button"
-                                        className="w-full flex items-center gap-2 px-3 py-2.5 bg-muted/20 hover-elevate text-left transition-colors"
-                                        onClick={() => {
-                                          setShowCompletedItems(prev => {
-                                            const next = new Set(prev);
-                                            if (next.has(group.id)) next.delete(group.id);
-                                            else next.add(group.id);
-                                            return next;
-                                          });
-                                        }}
-                                        data-testid={`toggle-completed-items-${group.id}`}
-                                      >
-                                        <ChevronRight className={`h-3.5 w-3.5 text-muted-foreground transition-transform ${showCompleted ? 'rotate-90' : ''}`} />
-                                        <CheckCircle2 className="h-3.5 w-3.5 text-[hsl(var(--sage))]" />
-                                        <span className="text-xs text-muted-foreground">
-                                          {completedItemsList.length} completed item{completedItemsList.length === 1 ? '' : 's'}
-                                          {!showCompleted && ' (hidden)'}
-                                        </span>
-                                      </button>
-                                    )}
-                                    {itemsToRender.map((item, itemIdx) => {
-                                      const responseType = (item.responseType as string) || "checkbox";
-                                      const responseOptions = (item.responseOptions as string[]) || [];
-                                      const selectedResponses = (item.selectedResponses as string[]) || [];
-                                      const textResponse = item.textResponse || "";
-                                      const isAnswered = responseType === "checkbox" 
-                                        ? (item.status === "completed" || item.status === "na")
-                                        : responseType === "text" 
-                                        ? !!textResponse 
-                                        : selectedResponses.length > 0;
-
-                                      return (
-                                        <div
-                                          key={item.id}
-                                          className={`group/item min-h-[52px] px-3 py-2.5 transition-colors ${
-                                            itemIdx % 2 === 1 ? 'bg-muted/20' : 'bg-transparent'
-                                          } ${
-                                            (itemIdx > 0 || completedItemsList.length > 0) ? 'border-t border-border/40' : ''
-                                          } ${isAnswered ? 'opacity-80' : ''}`}
-                                        >
-                                          <div className="flex items-start gap-3">
-                                            <span className="text-data text-muted-foreground/60 w-6 text-right select-none mt-0.5 font-mono shrink-0 tabular-nums">
-                                              {String(itemIdx + 1).padStart(2, '0')}
-                                            </span>
-                                            {/* Response Type Icon/Input */}
-                                            {responseType === "checkbox" && (
-                                              <Checkbox
-                                                checked={item.status === "completed"}
-                                                onCheckedChange={(checked) => {
-                                                  const newStatus = checked ? "completed" : "pending";
-                                                  const updatedNotes = checked
-                                                    ? addSystemNote(item.notes, `Completed by ${userDisplayName}`)
-                                                    : addSystemNote(item.notes, `Reopened by ${userDisplayName}`);
-                                                  updateItemMutation.mutate({
-                                                    itemId: item.id,
-                                                    data: { 
-                                                      status: newStatus,
-                                                      completedAt: checked ? new Date().toISOString() : null,
-                                                      completedBy: checked ? user?.id : null,
-                                                      completedByName: checked ? userDisplayName : null,
-                                                      notes: updatedNotes,
-                                                    }
-                                                  });
-                                                  if (checked) {
-                                                    checkGroupAutoComplete(group.id, group.status, item.id, newStatus);
-                                                  }
-                                                }}
-                                                className="mt-0.5 data-[state=checked]:bg-primary data-[state=checked]:border-primary"
-                                              />
-                                            )}
-                                            {responseType === "text" && (
-                                              <Type className="h-4 w-4 text-muted-foreground mt-0.5 shrink-0" />
-                                            )}
-                                            {responseType === "single_choice" && (
-                                              <CircleDot className="h-4 w-4 text-muted-foreground mt-0.5 shrink-0" />
-                                            )}
-                                            {responseType === "multiple_choice" && (
-                                              <ListChecks className="h-4 w-4 text-muted-foreground mt-0.5 shrink-0" />
-                                            )}
-                                            
-                                            <div className="flex-1 min-w-0">
-                                              <div className="flex items-center gap-2 flex-wrap">
-                                                {editingItemId === item.id ? (
-                                                  <Input
-                                                    autoFocus
-                                                    value={editingItemText}
-                                                    onChange={(e) => setEditingItemText(e.target.value)}
-                                                    onKeyDown={(e) => {
-                                                      if (e.key === "Enter" && editingItemText.trim()) {
-                                                        updateItemMutation.mutate({ itemId: item.id, data: { description: editingItemText.trim() } });
-                                                        setEditingItemId(null);
-                                                      }
-                                                      if (e.key === "Escape") setEditingItemId(null);
-                                                    }}
-                                                    onBlur={() => {
-                                                      if (editingItemText.trim() && editingItemText.trim() !== item.description) {
-                                                        updateItemMutation.mutate({ itemId: item.id, data: { description: editingItemText.trim() } });
-                                                      }
-                                                      setEditingItemId(null);
-                                                    }}
-                                                    className="h-7 text-sm"
-                                                  />
-                                                ) : (
-                                                  <span className={`text-sm ${isAnswered && responseType === "checkbox" ? 'line-through text-muted-foreground' : ''}`}>
-                                                    {item.description}
-                                                  </span>
-                                                )}
-                                                {item.tooltip && (
-                                                  <Tooltip>
-                                                    <TooltipTrigger asChild>
-                                                      <button className="text-muted-foreground hover:text-foreground transition-colors">
-                                                        <Info className="h-3.5 w-3.5" />
-                                                      </button>
-                                                    </TooltipTrigger>
-                                                    <TooltipContent side="top" className="max-w-xs">
-                                                      <p className="text-xs">{item.tooltip}</p>
-                                                    </TooltipContent>
-                                                  </Tooltip>
-                                                )}
-                                                {item.isRequired && (
-                                                  <Badge variant="outline" className="text-label px-1 py-0 text-status-warning border-status-warning/30">
-                                                    Required
-                                                  </Badge>
-                                                )}
-                                                <div className="flex items-center gap-1 ml-auto">
-                                                  <Tooltip>
-                                                    <TooltipTrigger asChild>
-                                                      <button
-                                                        className="p-0.5 rounded hover:bg-muted/60 transition-colors"
-                                                        onClick={(e) => { e.stopPropagation(); setShowNotesDialog(item); }}
-                                                      >
-                                                        <MessageSquare className={`h-3.5 w-3.5 shrink-0 ${hasHumanNotes(item.notes) ? 'text-primary fill-primary' : 'text-muted-foreground/40'}`} />
-                                                      </button>
-                                                    </TooltipTrigger>
-                                                    <TooltipContent side="top">
-                                                      <p className="text-xs">{item.notes ? 'View notes' : 'Add note'}</p>
-                                                    </TooltipContent>
-                                                  </Tooltip>
-                                                  <Popover open={openAssignPopover === item.id} onOpenChange={(open) => setOpenAssignPopover(open ? item.id : null)}>
-                                                    <PopoverTrigger asChild>
-                                                      <button className="p-0.5 rounded hover:bg-muted/60 transition-colors" onClick={(e) => e.stopPropagation()}>
-                                                        {item.assigneeName ? (
-                                                          <Avatar className="h-5 w-5">
-                                                            <AvatarFallback className="text-label bg-primary/20 text-primary">
-                                                              {item.assigneeName.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase()}
-                                                            </AvatarFallback>
-                                                          </Avatar>
-                                                        ) : (
-                                                          <UserPlus className="h-3.5 w-3.5 text-muted-foreground/40 shrink-0" />
-                                                        )}
-                                                      </button>
-                                                    </PopoverTrigger>
-                                                    <PopoverContent className="w-48 p-1" align="end" onClick={(e) => e.stopPropagation()}>
-                                                      <div className="space-y-0.5">
-                                                        {item.assigneeId && (
-                                                          <button
-                                                            className="w-full text-left px-2 py-1.5 text-xs rounded hover:bg-muted/60 text-muted-foreground"
-                                                            onClick={() => {
-                                                              updateItemMutation.mutate({ itemId: item.id, data: { assigneeId: null, assigneeName: null } });
-                                                              setOpenAssignPopover(null);
-                                                            }}
-                                                          >
-                                                            Unassign
-                                                          </button>
-                                                        )}
-                                                        {teamMembers.map((member) => (
-                                                          <button
-                                                            key={member.id}
-                                                            className={`w-full text-left px-2 py-1.5 text-xs rounded hover:bg-muted/60 flex items-center gap-2 ${item.assigneeId === member.id ? 'bg-muted/40' : ''}`}
-                                                            onClick={() => {
-                                                              updateItemMutation.mutate({ itemId: item.id, data: { assigneeId: member.id, assigneeName: member.displayName } });
-                                                              setOpenAssignPopover(null);
-                                                            }}
-                                                          >
-                                                            <Avatar className="h-4 w-4">
-                                                              <AvatarFallback className="text-2xs bg-primary/20 text-primary">
-                                                                {member.displayName?.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase()}
-                                                              </AvatarFallback>
-                                                            </Avatar>
-                                                            {member.displayName}
-                                                            {item.assigneeId === member.id && <Check className="h-3 w-3 ml-auto text-primary" />}
-                                                          </button>
-                                                        ))}
-                                                      </div>
-                                                    </PopoverContent>
-                                                  </Popover>
-                                                  <Popover open={openAttachPopover === item.id} onOpenChange={(open) => { setOpenAttachPopover(open ? item.id : null); if (!open) { uploadTargetRef.current = null; } }}>
-                                                    <PopoverTrigger asChild>
-                                                      <button className="p-0.5 rounded hover:bg-muted/60 transition-colors" onClick={(e) => e.stopPropagation()}>
-                                                        {uploadingItemId === item.id ? (
-                                                          <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-                                                        ) : (
-                                                          <Paperclip className={`h-3.5 w-3.5 shrink-0 ${Array.isArray(item.attachmentIds) && (item.attachmentIds as any[]).length > 0 ? 'text-primary' : 'text-muted-foreground/40'}`} />
-                                                        )}
-                                                      </button>
-                                                    </PopoverTrigger>
-                                                    <PopoverContent className="w-56 p-2" align="end" onClick={(e) => e.stopPropagation()}>
-                                                      <div className="space-y-2">
-                                                        <div className="flex items-center justify-between">
-                                                          <p className="text-xs font-medium text-muted-foreground">Attachments</p>
-                                                          <Button
-                                                            variant="ghost"
-                                                            size="sm"
-                                                            className="h-6 text-xs"
-                                                            onClick={(e) => {
-                                                              e.stopPropagation();
-                                                              uploadTargetRef.current = item.id;
-                                                              setUploadingItemId(item.id);
-                                                              fileInputRef.current?.click();
-                                                            }}
-                                                            disabled={isUploading}
-                                                          >
-                                                            <Plus className="h-3 w-3 mr-1" />
-                                                            Add
-                                                          </Button>
-                                                        </div>
-                                                        {Array.isArray(item.attachmentIds) && (item.attachmentIds as any[]).length > 0 ? (
-                                                          <div className="space-y-1">
-                                                            {(item.attachmentIds as any[]).map((att: any, idx: number) => (
-                                                              <div key={idx} className="flex items-center gap-2 p-1.5 rounded bg-muted/30 text-xs">
-                                                                <Paperclip className="h-3 w-3 text-muted-foreground shrink-0" />
-                                                                <span className="flex-1 truncate">{att.name || 'File'}</span>
-                                                                <button
-                                                                  className="p-0.5 rounded hover:bg-destructive/10 text-muted-foreground hover:text-destructive transition-colors"
-                                                                  onClick={(e) => { e.stopPropagation(); handleRemoveAttachment(item.id, idx); }}
-                                                                >
-                                                                  <X className="h-3 w-3" />
-                                                                </button>
-                                                              </div>
-                                                            ))}
-                                                          </div>
-                                                        ) : (
-                                                          <p className="text-table text-muted-foreground text-center py-2">No attachments</p>
-                                                        )}
-                                                        <p className="text-data text-muted-foreground">Max 3 files, 10MB each</p>
-                                                      </div>
-                                                    </PopoverContent>
-                                                  </Popover>
-                                                  {item.completedByName && item.status === "completed" && (
-                                                    <Tooltip>
-                                                      <TooltipTrigger asChild>
-                                                        <div className="flex items-center gap-1 text-status-success">
-                                                          <CheckCircle2 className="h-3.5 w-3.5" />
-                                                          <span className="text-data">{item.completedByName}</span>
-                                                        </div>
-                                                      </TooltipTrigger>
-                                                      <TooltipContent side="top">
-                                                        <p className="text-xs">
-                                                          Completed by {item.completedByName}
-                                                          {item.completedAt && ` on ${new Date(item.completedAt).toLocaleDateString()}`}
-                                                        </p>
-                                                      </TooltipContent>
-                                                    </Tooltip>
-                                                  )}
-                                                </div>
-                                              </div>
-
-                                              {/* Text Response Input */}
-                                              {responseType === "text" && (
-                                                <div className="mt-2">
-                                                  <Input
-                                                    placeholder="Enter your response..."
-                                                    value={textResponse}
-                                                    onChange={(e) => {
-                                                      updateItemMutation.mutate({
-                                                        itemId: item.id,
-                                                        data: { 
-                                                          textResponse: e.target.value,
-                                                          status: e.target.value ? "completed" : "pending",
-                                                          completedAt: e.target.value ? new Date().toISOString() : null,
-                                                          completedBy: e.target.value ? user?.id : null,
-                                                          completedByName: e.target.value ? userDisplayName : null,
-                                                        }
-                                                      });
-                                                    }}
-                                                    className="h-8 text-sm"
-                                                  />
-                                                </div>
-                                              )}
-
-                                              {/* Single Choice Radio Buttons */}
-                                              {responseType === "single_choice" && responseOptions.length > 0 && (
-                                                <RadioGroup
-                                                  value={selectedResponses[0] || ""}
-                                                  onValueChange={(value) => {
-                                                    updateItemMutation.mutate({
-                                                      itemId: item.id,
-                                                      data: { 
-                                                        selectedResponses: [value],
-                                                        status: "completed",
-                                                        completedAt: new Date().toISOString(),
-                                                        completedBy: user?.id,
-                                                        completedByName: userDisplayName,
-                                                      }
-                                                    });
-                                                    checkGroupAutoComplete(group.id, group.status, item.id, "completed");
-                                                  }}
-                                                  className="mt-2 flex flex-wrap gap-3"
-                                                >
-                                                  {responseOptions.map((option, idx) => (
-                                                    <div key={idx} className="flex items-center gap-1.5">
-                                                      <RadioGroupItem 
-                                                        value={option} 
-                                                        id={`${item.id}-${idx}`}
-                                                        className="h-3.5 w-3.5 border-muted-foreground/50 data-[state=checked]:border-primary data-[state=checked]:text-primary"
-                                                      />
-                                                      <label 
-                                                        htmlFor={`${item.id}-${idx}`}
-                                                        className="text-xs cursor-pointer"
-                                                      >
-                                                        {option}
-                                                      </label>
-                                                    </div>
-                                                  ))}
-                                                </RadioGroup>
-                                              )}
-
-                                              {/* Multiple Choice Checkboxes */}
-                                              {responseType === "multiple_choice" && responseOptions.length > 0 && (
-                                                <div className="mt-2 flex flex-wrap gap-3">
-                                                  {responseOptions.map((option, idx) => {
-                                                    const isSelected = selectedResponses.includes(option);
-                                                    return (
-                                                      <div key={idx} className="flex items-center gap-1.5">
-                                                        <Checkbox
-                                                          id={`${item.id}-mc-${idx}`}
-                                                          checked={isSelected}
-                                                          onCheckedChange={(checked) => {
-                                                            const newSelected = checked
-                                                              ? [...selectedResponses, option]
-                                                              : selectedResponses.filter(s => s !== option);
-                                                            const newItemStatus = newSelected.length > 0 ? "completed" : "pending";
-                                                            updateItemMutation.mutate({
-                                                              itemId: item.id,
-                                                              data: { 
-                                                                selectedResponses: newSelected,
-                                                                status: newItemStatus,
-                                                                completedAt: newSelected.length > 0 ? new Date().toISOString() : null,
-                                                                completedBy: newSelected.length > 0 ? user?.id : null,
-                                                                completedByName: newSelected.length > 0 ? userDisplayName : null,
-                                                              }
-                                                            });
-                                                            if (checked) {
-                                                              checkGroupAutoComplete(group.id, group.status, item.id, "completed");
-                                                            }
-                                                          }}
-                                                          className="h-3.5 w-3.5 data-[state=checked]:bg-primary data-[state=checked]:border-primary"
-                                                        />
-                                                        <label 
-                                                          htmlFor={`${item.id}-mc-${idx}`}
-                                                          className="text-xs cursor-pointer"
-                                                        >
-                                                          {option}
-                                                        </label>
-                                                      </div>
-                                                    );
-                                                  })}
-                                                </div>
-                                              )}
-                                            </div>
-                                            
-                                            <DropdownMenu>
-                                              <DropdownMenuTrigger asChild>
-                                                <Button
-                                                  variant="ghost"
-                                                  size="icon"
-                                                  className="h-5 w-5 shrink-0 text-muted-foreground self-start mt-0.5 opacity-0 group-hover/item:opacity-100 transition-opacity"
-                                                  onClick={(e) => e.stopPropagation()}
-                                                  data-testid={`item-menu-${item.id}`}
-                                                >
-                                                  <MoreVertical className="h-3 w-3" />
-                                                </Button>
-                                              </DropdownMenuTrigger>
-                                              <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
-                                                <DropdownMenuItem
-                                                  onClick={() => {
-                                                    setEditingItemId(item.id);
-                                                    setEditingItemText(item.description);
-                                                  }}
-                                                >
-                                                  <Pencil className="h-3 w-3 mr-2" />
-                                                  Rename
-                                                </DropdownMenuItem>
-                                                <DropdownMenuItem
-                                                  className="text-destructive"
-                                                  onClick={() => deleteItemMutation.mutate(item.id)}
-                                                  disabled={deleteItemMutation.isPending}
-                                                >
-                                                  <Trash2 className="h-3 w-3 mr-2" />
-                                                  Delete
-                                                </DropdownMenuItem>
-                                              </DropdownMenuContent>
-                                            </DropdownMenu>
-                                          </div>
-                                        </div>
-                                      );
-                                    })}
-                                    
-                                    {/* Ghost Add Item Row */}
-                                    <div
-                                      className="flex items-center gap-2 px-3 py-2.5 border-t border-border/40 hover-elevate cursor-text group/add"
-                                      onClick={() => {
-                                        const el = document.getElementById(`ghost-add-input-${group.id}`);
-                                        el?.focus();
-                                      }}
-                                    >
-                                      <Plus className="h-4 w-4 text-muted-foreground/60 group-hover/add:text-muted-foreground" />
-                                      <input
-                                        id={`ghost-add-input-${group.id}`}
-                                        type="text"
-                                        placeholder="Add checklist item"
-                                        value={newItemText[group.id] || ""}
-                                        onChange={(e) => setNewItemText(prev => ({ ...prev, [group.id]: e.target.value }))}
-                                        onKeyDown={(e) => {
-                                          if (e.key === "Enter" && newItemText[group.id]?.trim()) {
-                                            createItemMutation.mutate({
-                                              instanceId: group.instanceId,
-                                              groupId: group.id,
-                                              description: newItemText[group.id].trim(),
-                                            });
-                                            setNewItemText(prev => ({ ...prev, [group.id]: "" }));
-                                          }
-                                        }}
-                                        className="flex-1 bg-transparent border-0 outline-none text-sm text-muted-foreground placeholder:text-muted-foreground/60 focus:text-foreground"
-                                        data-testid={`add-item-input-${group.id}`}
-                                      />
-                                    </div>
-                                  </div>
-                                )}
-                              </div>
-                              );
-                            })()}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* Add Checklist Dialog */}
-      <Dialog open={showAddDialog} onOpenChange={setShowAddDialog}>
-        <DialogContent data-testid="dialog-add-checklist">
-          <DialogHeader>
-            <DialogTitle>Add Group</DialogTitle>
-            <DialogDescription>
-              Create a new group from a template or from scratch.
-            </DialogDescription>
-          </DialogHeader>
-          
-          <div className="space-y-4 py-4">
-            {templates.length > 0 && (
-              <div className="space-y-2">
-                <Label>Start from Template (optional)</Label>
-                <Popover open={templatePopoverOpen} onOpenChange={setTemplatePopoverOpen}>
-                  <PopoverTrigger asChild>
-                    <Button
-                      variant="outline"
-                      role="combobox"
-                      aria-expanded={templatePopoverOpen}
-                      className="w-full justify-between font-normal"
-                      data-testid="select-template"
-                    >
-                      {formData.templateId
-                        ? templates.find((t) => t.id === formData.templateId)?.name
-                        : "Select a template..."}
-                      <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
-                    <Command>
-                      <CommandInput placeholder="Search templates..." />
-                      <CommandList>
-                        <CommandEmpty>No template found.</CommandEmpty>
-                        <CommandGroup>
-                          {[...templates]
-                            .sort((a, b) => compareNames(a.name, b.name))
-                            .map((template) => (
-                              <CommandItem
-                                key={template.id}
-                                value={template.name}
-                                onSelect={() => {
-                                  handleTemplateSelect(template.id);
-                                  setTemplatePopoverOpen(false);
-                                }}
-                                data-testid={`template-option-${template.id}`}
-                              >
-                                <Check
-                                  className={cn(
-                                    "mr-2 h-4 w-4",
-                                    formData.templateId === template.id ? "opacity-100" : "opacity-0"
-                                  )}
-                                />
-                                {template.name}
-                              </CommandItem>
-                            ))}
-                        </CommandGroup>
-                      </CommandList>
-                    </Command>
-                  </PopoverContent>
-                </Popover>
-              </div>
-            )}
-
-            {formData.templateId && templateGroups.length > 0 && (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <Label>Select Checklists to Include</Label>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="h-6 text-xs px-2"
-                      onClick={selectAllGroups}
-                      data-testid="button-select-all-groups"
-                    >
-                      Select All
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="h-6 text-xs px-2"
-                      onClick={clearGroupSelection}
-                      data-testid="button-clear-groups"
-                    >
-                      Clear
-                    </Button>
-                  </div>
-                </div>
-                <div className="border rounded-md">
-                  <ScrollArea className="h-[140px]">
-                    <div className="p-2 space-y-1">
-                      {templateGroups.map((group) => (
-                        <div
-                          key={group.id}
-                          className="flex items-center gap-2 p-2 rounded hover:bg-muted/50 cursor-pointer"
-                          onClick={() => toggleGroupSelection(group.id)}
-                          data-testid={`group-checkbox-${group.id}`}
-                        >
-                          <Checkbox
-                            checked={formData.selectedGroupIds.includes(group.id)}
-                            onCheckedChange={() => toggleGroupSelection(group.id)}
-                            onClick={(e) => e.stopPropagation()}
-                          />
-                          <span className="text-sm">{group.name}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </ScrollArea>
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  {formData.selectedGroupIds.length === 0
-                    ? "All checklists will be included"
-                    : `${formData.selectedGroupIds.length} of ${templateGroups.length} checklists selected`}
-                </p>
-              </div>
-            )}
-
-            <div className="space-y-2">
-              <Label htmlFor="name">Name *</Label>
-              <Input
-                id="name"
-                value={formData.name}
-                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                placeholder="e.g., Frame Stage Inspection"
-                data-testid="input-checklist-name"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="description">Description</Label>
-              <Textarea
-                id="description"
-                value={formData.description}
-                onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                placeholder="Brief description..."
-                rows={2}
-                data-testid="textarea-description"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label>Visibility</Label>
-              <div className="flex gap-3">
-                <button
-                  type="button"
-                  onClick={() => setFormData({ ...formData, visibility: "everyone" })}
-                  className={`flex-1 flex items-center gap-2 rounded-md border px-3 py-2 text-sm transition-colors ${
-                    formData.visibility === "everyone"
-                      ? "border-primary bg-primary/10 text-foreground"
-                      : "border-border text-muted-foreground hover-elevate"
-                  }`}
-                  data-testid="visibility-everyone"
-                >
-                  <div className={`h-3.5 w-3.5 rounded-full border-2 flex-shrink-0 ${
-                    formData.visibility === "everyone" ? "border-primary bg-primary" : "border-muted-foreground"
-                  }`} />
-                  <div>
-                    <div className="font-medium">Everyone</div>
-                    <div className="text-xs text-muted-foreground">Visible to all project members</div>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFormData({ ...formData, visibility: "assignee_only" })}
-                  className={`flex-1 flex items-center gap-2 rounded-md border px-3 py-2 text-sm transition-colors ${
-                    formData.visibility === "assignee_only"
-                      ? "border-primary bg-primary/10 text-foreground"
-                      : "border-border text-muted-foreground hover-elevate"
-                  }`}
-                  data-testid="visibility-assignee-only"
-                >
-                  <div className={`h-3.5 w-3.5 rounded-full border-2 flex-shrink-0 ${
-                    formData.visibility === "assignee_only" ? "border-primary bg-primary" : "border-muted-foreground"
-                  }`} />
-                  <div>
-                    <div className="font-medium flex items-center gap-1">
-                      <Lock className="h-3 w-3" /> Assignee Only
-                    </div>
-                    <div className="text-xs text-muted-foreground">Only visible to the assignee</div>
-                  </div>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setShowAddDialog(false)}>
-              Cancel
-            </Button>
-            <Button
-              onClick={handleCreateChecklist}
-              disabled={createMutation.isPending}
-              className="bg-primary hover:bg-primary/90"
-              data-testid="button-create-checklist"
-            >
-              {createMutation.isPending ? (
-                <>
-                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                  Creating...
-                </>
-              ) : (
-                "Create Group"
-              )}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Activity Log Dialog */}
-      <Dialog open={!!showActivityLog} onOpenChange={() => setShowActivityLog(null)}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Clock className="h-4 w-4" />
-              Activity Log
-            </DialogTitle>
-            <DialogDescription>
-              Recent activity for this checklist
-            </DialogDescription>
-          </DialogHeader>
-          {showActivityLog && <ActivityLogContent instanceId={showActivityLog} />}
-        </DialogContent>
-      </Dialog>
-
-      {/* Notes Dialog - Feed Style */}
-      <Dialog open={!!showNotesDialog} onOpenChange={() => { setShowNotesDialog(null); setNewNoteText(""); }}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-sm">Notes</DialogTitle>
-            <DialogDescription className="text-xs">
-              {showNotesDialog?.description}
-            </DialogDescription>
-          </DialogHeader>
-          
-          <div className="flex flex-col h-[300px]">
-            <ScrollArea className="flex-1 pr-2">
-              {(() => {
-                const noteEntries = parseNoteFeed(showNotesDialog?.notes);
-                
-                if (noteEntries.length === 0) {
-                  return (
-                    <EmptyState variant="inline" title="No notes yet" className="h-full" />
-                  );
-                }
-                
-                return (
-                  <div className="space-y-3 py-2">
-                    {noteEntries.map((entry: any, idx: number) => (
-                      entry.system ? (
-                        <div key={idx} className="flex items-center gap-2 py-1 px-2 rounded bg-muted/40">
-                          <CheckCircle2 className="h-3 w-3 text-muted-foreground shrink-0" />
-                          <span className="text-table text-muted-foreground italic">{entry.text}</span>
-                          <span className="text-data text-muted-foreground/60 ml-auto shrink-0">
-                            {format(new Date(entry.date), "MMM d 'at' h:mm a")}
-                          </span>
-                        </div>
-                      ) : (
-                        <div key={idx} className="flex gap-2">
-                          <Avatar className="h-6 w-6 shrink-0">
-                            <AvatarFallback className="text-label bg-primary/20 text-primary">
-                              {entry.author.split(' ').map((n: string) => n[0]).join('').slice(0, 2).toUpperCase()}
-                            </AvatarFallback>
-                          </Avatar>
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-baseline gap-2 flex-wrap">
-                              <span className="text-xs font-medium">{entry.author}</span>
-                              <span className="text-data text-muted-foreground">
-                                {format(new Date(entry.date), "MMM d 'at' h:mm a")}
-                              </span>
-                            </div>
-                            <p className="text-xs text-foreground mt-0.5 whitespace-pre-wrap">{entry.text}</p>
-                          </div>
-                        </div>
-                      )
-                    ))}
-                  </div>
-                );
-              })()}
-            </ScrollArea>
-            
-            <div className="border-t pt-3 mt-2">
-              <div className="flex gap-2">
-                <Textarea
-                  value={newNoteText}
-                  onChange={(e) => setNewNoteText(e.target.value)}
-                  placeholder="Add a note..."
-                  rows={2}
-                  className="text-xs resize-none"
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                      handleAddNote();
-                    }
-                  }}
-                />
-                <Button
-                  size="icon"
-                  className="shrink-0 self-end bg-primary"
-                  onClick={handleAddNote}
-                  disabled={!newNoteText.trim() || updateItemMutation.isPending}
-                >
-                  {updateItemMutation.isPending ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <Send className="h-3 w-3" />
-                  )}
-                </Button>
-              </div>
-              <p className="text-data text-muted-foreground mt-1">Press Cmd+Enter to send</p>
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
-
-      {/* Delete Confirmation */}
-      <AlertDialog open={!!showDeleteConfirm} onOpenChange={() => setShowDeleteConfirm(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete Group</AlertDialogTitle>
-            <AlertDialogDescription>
-              Are you sure you want to delete this group and all its checklists? This action cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => showDeleteConfirm && deleteInstanceMutation.mutate(showDeleteConfirm)}
-            >
-              Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      <input
-        type="file"
-        ref={fileInputRef}
-        className="hidden"
-        onChange={(e) => {
-          const targetId = uploadTargetRef.current;
-          if (targetId) {
-            handleFileUpload(targetId, e.target.files);
-            uploadTargetRef.current = null;
-          }
-          e.target.value = '';
+      {dialog?.kind === "group" && <AddGroupDialog projectId={projectId} fromTemplate={dialog.fromTemplate} onClose={closeDialog} onCreated={(id) => { closeDialog(); setView("all"); setTimeout(() => document.querySelector(`[data-testid="group-${id}"]`)?.scrollIntoView({ block: "center" }), 100); }} />}
+      {dialog?.kind === "activity" && groupById(dialog.groupId) && <ActivityDialog group={groupById(dialog.groupId)!} checklist={listById(dialog.checklistId)} onClose={closeDialog} />}
+      {dialog?.kind === "signOff" && dialogList && <SignOffDialog checklist={dialogList} userName={userName} onClose={closeDialog} />}
+      {dialog?.kind === "saveTemplate" && dialogList && <SaveTemplateDialog checklist={dialogList} onClose={closeDialog} />}
+      {dialog?.kind === "updateTemplate" && dialogList && <UpdateTemplateDialog checklist={dialogList} sync={dialog.sync} onClose={closeDialog} />}
+      <ConfirmDialog
+        open={dialog?.kind === "deleteChecklist" || dialog?.kind === "deleteGroup" || dialog?.kind === "deleteItem"}
+        onOpenChange={(o) => { if (!o) closeDialog(); }}
+        title={dialog?.kind === "deleteGroup" ? `Delete "${groupById(dialog.groupId)?.name ?? ""}"?` : dialog?.kind === "deleteItem" ? `Delete "${dialog.item.description}"?` : `Delete "${dialogList?.name ?? ""}"?`}
+        description={dialog?.kind === "deleteGroup" ? "Every checklist in this group goes with it. This can't be undone."
+          : dialog?.kind === "deleteItem" ? "Its notes and photos go with it. This can't be undone." : "Its items, notes and photos go with it. This can't be undone."}
+        confirmLabel="Delete"
+        destructive
+        onConfirm={() => {
+          if (dialog?.kind === "deleteGroup") { if (drawer?.groupId === dialog.groupId) setDrawer(null); void act.deleteGroup(dialog.groupId); }
+          if (dialog?.kind === "deleteItem") { if (drawer?.id === dialog.item.id) setDrawer(null); void act.deleteItem(dialog.item); }
+          if (dialog?.kind === "deleteChecklist" && dialogList) { if (drawer?.checklistId === dialogList.id) setDrawer(null); setScreen(null); void act.deleteChecklist(dialogList); }
+          closeDialog();
         }}
-        accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt"
       />
     </div>
   );
 }
+
+// ── Group ───────────────────────────────────────────────────────────────────
+function GroupSection({ group, shared, closed, onToggle, openLists, onToggleList, adding, onAdding, onAdd, canSort }: {
+  group: GroupRow;
+  shared: Shared;
+  closed: boolean;
+  onToggle: () => void;
+  openLists: Set<string>;
+  onToggleList: (id: string) => void;
+  adding: boolean;
+  onAdding: (on: boolean) => void;
+  onAdd: (name: string) => void;
+  canSort: boolean;
+}) {
+  const { phone, stages } = shared;
+  const [renaming, setRenaming] = useState(false);
+  const menu = useAfterMenu();
+  const [draft, setDraft] = useState(0);
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
+  const done = group.groups.reduce((n, c) => n + c.completedCount, 0);
+  const total = group.groups.reduce((n, c) => n + c.totalCount, 0);
+  const stage = stages.find((s) => s.id === group.scopeStageId);
+  const hidden = group.visibility === "assignee_only";
+  return (
+    <section data-testid={`group-${group.id}`}>
+      <div className={cn("group/row flex cursor-pointer items-center gap-2 border-b", ROW_LINE, BAND, phone ? "min-h-11 px-3 py-1.5" : "h-9 pl-4 pr-3")} onClick={onToggle} data-testid={`group-header-${group.id}`}>
+        <button type="button" aria-expanded={!closed} aria-label={`${closed ? "Expand" : "Collapse"} ${group.name}`} className={cn("shrink-0", FAINT)} onClick={(e) => { e.stopPropagation(); onToggle(); }}>
+          <ChevronRight className={cn("h-3.5 w-3.5 transition-transform", !closed && "rotate-90")} />
+        </button>
+        <div className={cn("min-w-0", phone ? "flex-1" : "flex items-center gap-2.5")}>
+          <EditableTitle value={group.name} onRename={(name) => void act.updateGroup(group.id, { name })} editing={renaming} onEditingChange={setRenaming}
+            className={cn("font-semibold", INK, phone ? "block w-full break-words text-[13px] leading-[18px]" : "truncate text-[11.5px]")} testId={`group-title-${group.id}`} />
+          <span className={cn("flex shrink-0 items-center gap-2 text-[11px] tabular-nums", FAINT)} data-testid={`group-count-${group.id}`}>
+            {group.groups.length} checklist{group.groups.length === 1 ? "" : "s"}{total > 0 && ` · ${done}/${total}`}
+            {total > 0 && !phone && <SlimBar done={done} total={total} className="w-[76px]" />}
+          </span>
+        </div>
+        {hidden && <Lock className={cn("h-3 w-3 shrink-0", FAINT)} aria-label="Visible to the assignee only" />}
+        {stage && !phone && <span className={cn("inline-flex min-w-0 items-center gap-1 text-[11px]", FAINT)}><Layers className="h-3 w-3 shrink-0" /><span className="truncate">{stage.name}</span></span>}
+        {!phone && <span className="flex-1" />}
+        <button type="button" className={cn("shrink-0 whitespace-nowrap rounded-md px-1.5 text-[11.5px] font-medium hover:bg-black/5 dark:hover:bg-white/10", PLUM, phone ? "h-9" : "h-6")} onClick={(e) => { e.stopPropagation(); setDraft((n) => n + 1); onAdding(true); }} data-testid={`add-checklist-${group.id}`}>
+          {phone ? "+ Checklist" : "+ Add checklist"}
+        </button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild><button type="button" aria-label={`More for ${group.name}`} className={cn(ROW_ICON, phone && "h-9 w-8")} onClick={(e) => e.stopPropagation()} data-testid={`group-menu-${group.id}`}><MoreVertical className="h-3.5 w-3.5" /></button></DropdownMenuTrigger>
+          <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()} onCloseAutoFocus={menu.onCloseAutoFocus}>
+            <DropdownMenuItem className={MENU_ITEM} onSelect={menu.after(() => setRenaming(true))}>Rename</DropdownMenuItem>
+            <DropdownMenuItem className={MENU_ITEM} onSelect={() => shared.dialog({ kind: "activity", groupId: group.id })} data-testid={`group-activity-${group.id}`}>Activity log</DropdownMenuItem>
+            <DropdownMenuItem className={MENU_ITEM} onSelect={() => void act.updateGroup(group.id, { visibility: hidden ? "everyone" : "assignee_only" })} data-testid={`toggle-visibility-${group.id}`}>
+              {hidden ? "Show to everyone" : "Show to assignee only"}
+            </DropdownMenuItem>
+            {stages.length > 0 && (
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger className={MENU_ITEM}>{stage ? `Stage: ${stage.name}` : "Link to stage"}</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="max-h-72 overflow-y-auto">
+                  {stage && <DropdownMenuItem className={MENU_ITEM} onSelect={() => void act.updateGroup(group.id, { scopeStageId: null })}>Unlink</DropdownMenuItem>}
+                  {stages.map((s) => <DropdownMenuItem key={s.id} className={cn(MENU_ITEM, s.id === stage?.id && "font-medium")} onSelect={() => void act.updateGroup(group.id, { scopeStageId: s.id })}>{s.name}</DropdownMenuItem>)}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            )}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem className={cn(MENU_ITEM, DANGER)} onSelect={() => shared.dialog({ kind: "deleteGroup", groupId: group.id })}>Delete group</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+      {!closed && (
+        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={({ active, over }) => {
+          const ids = group.groups.map((c) => c.id);
+          if (over && active.id !== over.id) void act.placeChecklists(group.id, arrayMove(ids, ids.indexOf(String(active.id)), ids.indexOf(String(over.id))));
+        }}>
+          <SortableContext items={group.groups.map((c) => c.id)} strategy={verticalListSortingStrategy}>
+            {group.groups.map((c) => <ChecklistSection key={c.id} checklist={c} shared={shared} open={openLists.has(c.id)} onToggle={() => onToggleList(c.id)} canSort={canSort} />)}
+          </SortableContext>
+        </DndContext>
+      )}
+      {adding && (
+        <div className={cn("flex min-h-[42px] items-center border-b", ROW_LINE, phone ? "px-4" : "pl-[50px] pr-4")}>
+          <InlineInput
+            key={draft}
+            initial=""
+            placeholder="Checklist name"
+            className={cn("font-semibold", INK, phone ? "text-base" : "text-[13px]")}
+            onSave={(name) => { onAdding(false); onAdd(name); }}
+            onCancel={() => onAdding(false)}
+            testId="input-new-checklist"
+          />
+        </div>
+      )}
+    </section>
+  );
+}
+
+// ── Checklist ───────────────────────────────────────────────────────────────
+function ChecklistSection({ checklist: c, shared, open, onToggle, canSort }: { checklist: ChecklistRow; shared: Shared; open: boolean; onToggle: () => void; canSort: boolean }) {
+  const { phone, projectId } = shared;
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: c.id, disabled: !canSort });
+  const [renaming, setRenaming] = useState(false);
+  const [addSignal, setAddSignal] = useState(0);
+  const addItem = () => { if (!open) onToggle(); setAddSignal((n) => n + 1); };
+
+  if (phone) {
+    return (
+      <div ref={setNodeRef} className={cn("border-b px-4 py-2.5", ROW_LINE)} data-testid={`checklist-${c.id}`}>
+        <button type="button" className={cn("block w-full break-words text-left text-[14px] font-semibold leading-5", INK)} onClick={onToggle} data-testid={`checklist-title-${c.id}`}>{c.name}</button>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+          <Progress c={c} className="w-14" />
+          <StatusPill status={c.status} onPick={(status) => void act.updateChecklist(c.id, { status })} testId={`status-${c.id}`} />
+          <PriorityPill priority={c.priority} onPick={(priority) => void act.updateChecklist(c.id, { priority })} testId={`priority-${c.id}`} />
+          <DueLabel c={c} />
+          {c.signedOffAt && <SignedPill />}
+          {c.assigneeName && <Initials name={c.assigneeName} className="ml-auto" />}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div ref={setNodeRef} style={{ transform: CSS.Translate.toString(transform), transition }} className={cn(isDragging && "relative z-10 bg-[hsl(var(--sheet))] shadow-md")} data-testid={`checklist-${c.id}`}>
+      <div className={cn("group/row group flex h-[42px] cursor-pointer items-center gap-2 border-b pl-2 pr-3", ROW_LINE, ROW_HOVER)} onClick={onToggle} data-testid={`checklist-row-${c.id}`}>
+        <button type="button" ref={setActivatorNodeRef} {...attributes} {...listeners} aria-label={`Move ${c.name}`} onClick={(e) => e.stopPropagation()}
+          className={cn("flex h-6 w-3 shrink-0 cursor-grab touch-none items-center justify-center active:cursor-grabbing", FAINT, canSort ? ON_HOVER : "invisible")} data-testid={`drag-checklist-${c.id}`}><GripVertical className="h-3.5 w-3.5" /></button>
+        <button type="button" aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${c.name}`} className={cn("shrink-0", FAINT)} onClick={(e) => { e.stopPropagation(); onToggle(); }} data-testid={`toggle-${c.id}`}>
+          <ChevronRight className={cn("h-3.5 w-3.5 transition-transform", open && "rotate-90")} />
+        </button>
+        <div className="flex min-w-0 flex-1 items-center gap-3">
+          <EditableTitle value={c.name} onRename={(name) => void act.updateChecklist(c.id, { name })} editing={renaming} onEditingChange={setRenaming} className={cn("truncate text-[13px] font-semibold", INK)} testId={`checklist-title-${c.id}`} />
+          <Progress c={c} className="w-[58px]" />
+        </div>
+        <DueLabel c={c} />
+        <span className="flex w-[52px] shrink-0 justify-center" onClick={(e) => e.stopPropagation()}>
+          {c.signedOffAt ? <button type="button" onClick={() => shared.dialog({ kind: "signOff", checklistId: c.id })} title={`Signed off by ${c.signedOffByName}`} data-testid={`signed-${c.id}`}><SignedPill /></button>
+            : c.status === "completed" && <button type="button" onClick={() => shared.exportPdf(c)} disabled={shared.exporting === c.id} className={cn("h-[18px] rounded px-1.5 text-[11px] font-medium hover:bg-black/5 dark:hover:bg-white/10", PLUM)} data-testid={`pdf-${c.id}`}>{shared.exporting === c.id ? "…" : "PDF"}</button>}
+        </span>
+        <span className="flex w-[92px] shrink-0 justify-center"><StatusPill status={c.status} onPick={(status) => void act.updateChecklist(c.id, { status })} testId={`status-${c.id}`} /></span>
+        <span className="flex w-[58px] shrink-0 justify-center"><PriorityPill priority={c.priority} onPick={(priority) => void act.updateChecklist(c.id, { priority })} testId={`priority-${c.id}`} /></span>
+        <AssigneeCell c={c} people={shared.people} />
+        <span className={cn("flex w-6 shrink-0 justify-center", ON_HOVER)}><PinRowButton projectId={projectId} itemType="checklist" itemId={c.id} itemName={c.name} alwaysVisible /></span>
+        <ChecklistMenu c={c} shared={shared} onAddItem={addItem} onRename={() => setRenaming(true)} />
+      </div>
+      {open && <Items checklist={c} shared={shared} addSignal={addSignal} addRow />}
+    </div>
+  );
+}
+
+const Progress = ({ c, className }: { c: ChecklistRow; className: string }) => (c.totalCount === 0 ? null : (
+  <span className="flex shrink-0 items-center gap-2">
+    <SlimBar done={c.completedCount} total={c.totalCount} className={className} />
+    <span className={cn("text-[11.5px] tabular-nums", SOFT)} data-testid={`count-${c.id}`}>{c.completedCount}/{c.totalCount}</span>
+  </span>
+));
+
+function DueLabel({ c }: { c: ChecklistRow }) {
+  if (!c.dueDate) return null;
+  const late = isPastDue(c.dueDate, c.status === "completed");
+  return <span className={cn("inline-flex shrink-0 items-center gap-1 text-[11.5px] tabular-nums", late ? DANGER : SOFT)} data-testid={`due-${c.id}`}><CalendarDays className="h-3 w-3" />{auDate(c.dueDate)}</span>;
+}
+
+function AssigneeCell({ c, people }: { c: ChecklistRow; people: Person[] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <span className="flex w-7 shrink-0 justify-center" onClick={(e) => e.stopPropagation()}>
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <button type="button" aria-label={c.assigneeName ? `Assigned to ${c.assigneeName}` : "Assign"} className={cn(!c.assigneeName && cn("h-[22px] w-[22px] rounded-full border border-dashed border-[#C8C2B8] text-[11px] leading-none dark:border-[#6B655E]", FAINT, ON_HOVER))} data-testid={`assign-checklist-${c.id}`}>
+            {c.assigneeName ? <Initials name={c.assigneeName} /> : "+"}
+          </button>
+        </PopoverTrigger>
+        <PopoverContent align="end" className="w-56 p-1">
+          <PersonList people={people} value={c.assigneeId} onPick={(p) => { setOpen(false); void act.updateChecklist(c.id, { assigneeId: p?.id ?? null, assigneeName: p?.displayName ?? null }); }} />
+        </PopoverContent>
+      </Popover>
+    </span>
+  );
+}
+
+function ChecklistMenu({ c, shared, onAddItem, onRename }: { c: ChecklistRow; shared: Shared; onAddItem?: () => void; onRename?: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [panel, setPanel] = useState<"due" | "assign" | null>(null);
+  const [linking, setLinking] = useState(false);
+  const menu = useAfterMenu();
+  const template = useQuery<TemplateSync>({ queryKey: templateSyncKey(c.id), enabled: open, staleTime: 0 });
+  // Last time's answer can be wrong by now (items added, template updated): wait for this one.
+  const sync = template.isFetching ? undefined : template.data;
+  const { phone } = shared;
+  return (
+    <span className="relative flex shrink-0" onClick={(e) => e.stopPropagation()}>
+      <DropdownMenu open={open} onOpenChange={setOpen}>
+        <DropdownMenuTrigger asChild><button type="button" aria-label={`More for ${c.name}`} className={cn(ROW_ICON, phone && "h-10 w-10")} data-testid={`checklist-menu-${c.id}`}><MoreVertical className="h-3.5 w-3.5" /></button></DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="max-w-[300px]" onCloseAutoFocus={menu.onCloseAutoFocus}>
+          {onAddItem && <DropdownMenuItem className={MENU_ITEM} onSelect={menu.after(onAddItem)}>Add item</DropdownMenuItem>}
+          {onRename && <DropdownMenuItem className={MENU_ITEM} onSelect={menu.after(onRename)}>Rename</DropdownMenuItem>}
+          <DropdownMenuItem className={MENU_ITEM} onSelect={menu.after(() => setPanel("due"))}>{c.dueDate ? `Due ${auDate(c.dueDate)}` : "Set due date"}</DropdownMenuItem>
+          {phone && <DropdownMenuItem className={MENU_ITEM} onSelect={menu.after(() => setPanel("assign"))}>{c.assigneeName ? `Assigned to ${c.assigneeName}` : "Assign"}</DropdownMenuItem>}
+          <DropdownMenuItem className={MENU_ITEM} onSelect={menu.after(() => setLinking(true))}>{c.linkedTaskId || c.linkedScheduleItemId ? "Change link" : "Link to schedule or task"}</DropdownMenuItem>
+          <DropdownMenuItem className={MENU_ITEM} onSelect={() => shared.duplicate(c)} data-testid="menu-duplicate">Duplicate checklist</DropdownMenuItem>
+          <DropdownMenuSeparator />
+          {sync?.templateName && (
+            <DropdownMenuItem className={cn(MENU_ITEM, "justify-between gap-3")} onSelect={() => shared.dialog({ kind: "updateTemplate", checklistId: c.id, sync })} data-testid="menu-update-template">
+              <span className="truncate">Update template ("{sync.templateName}")</span>
+              {sync.newItems.length > 0 && <span className={cn("shrink-0 rounded-full bg-[#F2EDF7] px-1.5 text-[10.5px] font-medium dark:bg-white/10", PLUM)}>+{sync.newItems.length} new item{sync.newItems.length === 1 ? "" : "s"}</span>}
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem className={MENU_ITEM} onSelect={() => shared.dialog({ kind: "saveTemplate", checklistId: c.id })} data-testid="menu-save-template">Save as new template...</DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem className={MENU_ITEM} onSelect={() => shared.exportPdf(c)} data-testid="menu-export-pdf">Export PDF</DropdownMenuItem>
+          <DropdownMenuItem className={MENU_ITEM} onSelect={() => shared.dialog({ kind: "signOff", checklistId: c.id })} data-testid="menu-sign-off">{c.signedOffAt ? "View sign-off" : "Sign off checklist"}</DropdownMenuItem>
+          <DropdownMenuItem className={MENU_ITEM} onSelect={() => shared.dialog({ kind: "activity", groupId: c.instanceId, checklistId: c.id })}>Activity log</DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem className={cn(MENU_ITEM, DANGER)} onSelect={() => shared.dialog({ kind: "deleteChecklist", checklistId: c.id })} data-testid="menu-delete-checklist">Delete checklist</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Popover open={!!panel} onOpenChange={(o) => { if (!o) setPanel(null); }}>
+        <PopoverTrigger asChild><span className="pointer-events-none absolute bottom-0 right-0 h-0 w-0" aria-hidden /></PopoverTrigger>
+        <PopoverContent align="end" className={panel === "assign" ? "w-56 p-1" : "w-auto p-0"}>
+          {panel !== "assign" ? (
+            <>
+              <Calendar mode="single" selected={c.dueDate ? new Date(c.dueDate) : undefined} defaultMonth={c.dueDate ? new Date(c.dueDate) : undefined}
+                onSelect={(d) => { setPanel(null); if (d) void act.updateChecklist(c.id, { dueDate: noonOf(dayKey(d)) }); }} initialFocus />
+              {c.dueDate && <button type="button" className="w-full border-t py-2 text-center text-xs text-muted-foreground hover:bg-[hsl(var(--mdt-hover))]" onClick={() => { setPanel(null); void act.updateChecklist(c.id, { dueDate: null }); }}>Clear date</button>}
+            </>
+          ) : <PersonList people={shared.people} value={c.assigneeId} onPick={(p) => { setPanel(null); void act.updateChecklist(c.id, { assigneeId: p?.id ?? null, assigneeName: p?.displayName ?? null }); }} />}
+        </PopoverContent>
+      </Popover>
+      <LinkPicker projectId={shared.projectId} taskId={linking ? c.linkedTaskId : null} scheduleItemId={linking ? c.linkedScheduleItemId : null} open={linking} onOpenChange={setLinking} onPick={(l) => void act.updateChecklist(c.id, { ...l })} testId={`link-${c.id}`}>
+        <span className="pointer-events-none absolute bottom-0 right-0 h-0 w-0" aria-hidden />
+      </LinkPicker>
+    </span>
+  );
+}
+
+// ── Items ───────────────────────────────────────────────────────────────────
+function useItemsOf(c: ChecklistRow) {
+  const query = useGroupItems(c.instanceId);
+  const items = useMemo(() => (query.data ?? []).filter((i) => i.groupId === c.id), [query.data, c.id]);
+  return { ...query, items };
+}
+
+function Items({ checklist: c, shared, addSignal, addRow }: { checklist: ChecklistRow; shared: Shared; addSignal?: number; addRow: boolean }) {
+  const { items, isLoading, isError, refetch } = useItemsOf(c);
+  const { phone } = shared;
+  if (isLoading) return <div className={cn("flex h-[37px] items-center border-b pl-[54px]", ROW_LINE)}><Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" /></div>;
+  if (isError) return <button type="button" className={cn("h-[37px] w-full border-b pl-[54px] text-left text-xs", ROW_LINE, DANGER)} onClick={() => void refetch()}>These items couldn't be loaded. Try again</button>;
+  return (
+    <ChecklistItemList
+      items={items}
+      name={c.name}
+      phone={phone}
+      onToggle={(i) => void act.updateItem(i, { status: isItemDone(i) ? "pending" : "completed" })}
+      onRename={(i, description) => void act.updateItem(i, { description })}
+      onAdd={(n) => void act.addItem(c, n)}
+      onDelete={shared.deleteItem}
+      onPlace={(placed) => void act.placeItems(c, placed)}
+      onOpen={shared.openItem}
+      selectedId={shared.openItemId}
+      badges={(i) => <Badges item={i} phone={phone} onOpen={() => shared.openItem(i)} />}
+      below={(i) => <Answer item={i} />}
+      grip={phone ? "none" : "hover"}
+      addRow={addRow}
+      addSignal={addSignal}
+    />
+  );
+}
+
+/** Only what's filled in. */
+function Badges({ item, phone, onOpen }: { item: ItemRow; phone: boolean; onOpen: () => void }) {
+  const notes = personNotes(item.notes).length;
+  const files = attachmentsOf(item.attachmentIds).length;
+  const result = itemResult(item);
+  const late = isPastDue(item.dueDate, isItemDone(item));
+  if (!item.dueDate && !notes && !files && !result && !item.assigneeName && !item.isRequired) return null;
+  const count = cn("inline-flex h-5 items-center gap-1 rounded px-1 text-[11px] tabular-nums hover:bg-black/5 dark:hover:bg-white/10", SOFT);
+  return (
+    <span className={cn("flex shrink-0 items-center gap-1.5", phone && "mt-1.5 flex-wrap")} data-testid={`badges-${item.id}`}>
+      {item.isRequired && !isItemDone(item) && <span className="text-[11px] text-[#B26A1F] dark:text-[#E5B071]">Required</span>}
+      {item.dueDate && <span className={cn("text-[11px] tabular-nums", late ? DANGER : SOFT)}>{auDate(item.dueDate)}</span>}
+      {notes > 0 && <button type="button" className={count} onClick={onOpen} aria-label={`${notes} note${notes === 1 ? "" : "s"}`} data-testid={`notes-${item.id}`}><MessageSquare className="h-3 w-3" />{notes}</button>}
+      {files > 0 && <button type="button" className={count} onClick={onOpen} aria-label={`${files} attachment${files === 1 ? "" : "s"}`} data-testid={`files-${item.id}`}><Paperclip className="h-3 w-3" />{files}</button>}
+      {result && <ResultPill result={result} />}
+      {item.assigneeName && <Initials name={item.assigneeName} className="h-5 w-5 text-[9px]" />}
+    </span>
+  );
+}
+
+/** The answer an item asks for. Answering ticks it; clearing the answer reopens it. */
+function Answer({ item }: { item: ItemRow }) {
+  const saved = item.textResponse ?? "";
+  const [text, setText] = useState(saved);
+  useEffect(() => setText(saved), [saved]);
+  const options = Array.isArray(item.responseOptions) ? (item.responseOptions as string[]) : [];
+  const picked = Array.isArray(item.selectedResponses) ? (item.selectedResponses as string[]) : [];
+  const box = "mt-1.5 rounded-md border border-[#E5E2DC] dark:border-[hsl(var(--sheet-border))]";
+  if (item.responseType === "text") {
+    return (
+      <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Type an answer" aria-label={`Answer to ${item.description}`}
+        onBlur={() => { const t = text.trim(); if (t !== saved) void act.updateItem(item, { textResponse: t || null, status: t ? "completed" : "pending" }); }}
+        onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+        className={cn(box, "block h-7 w-full max-w-md bg-transparent px-2 text-[12px] outline-none focus:border-[#87749A] max-md:h-10 max-md:text-base", INK)} data-testid={`answer-${item.id}`} />
+    );
+  }
+  if ((item.responseType !== "single_choice" && item.responseType !== "multiple_choice") || options.length === 0) return null;
+  return (
+    <span className="mt-1.5 flex flex-wrap gap-1.5">
+      {options.map((o) => {
+        const on = picked.includes(o);
+        return (
+          <button key={o} type="button" aria-pressed={on} className={cn(box, "mt-0 h-6 px-2 text-[11.5px] max-md:h-9", on ? "border-[#87749A] bg-[#F2EDF7] dark:border-[#87749A] dark:bg-white/10" : SOFT)}
+            onClick={() => {
+              const next = item.responseType === "single_choice" ? (on ? [] : [o]) : on ? picked.filter((p) => p !== o) : [...picked, o];
+              void act.updateItem(item, { selectedResponses: next, status: next.length > 0 ? "completed" : "pending" });
+            }}>{o}</button>
+        );
+      })}
+    </span>
+  );
+}
+
+function DrawerFor({ id, checklist, shared, userName, onClose, onOpenItem }: { id: string; checklist: ChecklistRow; shared: Shared; userName: string; onClose: () => void; onOpenItem: (id: string) => void }) {
+  const { items } = useItemsOf(checklist);
+  const item = items.find((i) => i.id === id);
+  if (!item) return null;
+  return (
+    <ItemDrawer item={item} items={items} checklist={checklist} projectId={shared.projectId} people={shared.people} userName={userName} phone={shared.phone}
+      onClose={onClose} onOpenItem={onOpenItem} onExport={() => shared.exportPdf(checklist)} exporting={shared.exporting === checklist.id}
+      onSignOff={() => shared.dialog({ kind: "signOff", checklistId: checklist.id })} />
+  );
+}
+
+// ── Phone: one checklist, one screen ────────────────────────────────────────
+function PhoneChecklist({ checklist: c, group, shared, onBack }: { checklist: ChecklistRow; group: GroupRow; shared: Shared; onBack: () => void }) {
+  const [text, setText] = useState("");
+  const add = () => {
+    if (!text.trim()) return;
+    void act.addItem(c, { id: crypto.randomUUID(), description: text.trim(), parentItemId: null, afterItemId: null });
+    setText("");
+  };
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="phone-checklist">
+      <div className={cn("shrink-0 border-b px-2 pb-2.5 pt-1", BAND, ROW_LINE)}>
+        <div className="flex items-center">
+          <button type="button" className={cn(ROW_ICON, "h-10 w-10")} onClick={onBack} aria-label="Back to checklists" data-testid="phone-back"><ArrowLeft className="h-4 w-4" /></button>
+          <span className={cn("min-w-0 flex-1 truncate text-[12px]", SOFT)}>{group.name}</span>
+          <ChecklistMenu c={c} shared={shared} />
+        </div>
+        <div className="px-2">
+          <EditableTitle value={c.name} onRename={(name) => void act.updateChecklist(c.id, { name })} className={cn("block w-full break-words text-[17px] font-semibold leading-6", INK)} testId="phone-title" />
+          <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+            <Progress c={c} className="w-14" />
+            <StatusPill status={c.status} onPick={(status) => void act.updateChecklist(c.id, { status })} testId={`status-${c.id}`} />
+            <PriorityPill priority={c.priority} onPick={(priority) => void act.updateChecklist(c.id, { priority })} testId={`priority-${c.id}`} />
+            <DueLabel c={c} />
+            {c.signedOffAt && <button type="button" onClick={() => shared.dialog({ kind: "signOff", checklistId: c.id })}><SignedPill /></button>}
+            {c.assigneeName && <Initials name={c.assigneeName} />}
+            <button type="button" className={cn("ml-auto h-7 rounded px-2 text-[12px] font-medium", PLUM)} onClick={() => shared.exportPdf(c)} disabled={shared.exporting === c.id}>{shared.exporting === c.id ? "Preparing…" : "PDF"}</button>
+          </div>
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden"><Items checklist={c} shared={shared} addRow={false} /></div>
+      <form className={cn("flex shrink-0 gap-2 border-t bg-[hsl(var(--sheet))] p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]", ROW_LINE)} onSubmit={(e) => { e.preventDefault(); add(); }} data-testid="phone-add-bar">
+        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="+ Add item to checklist..." aria-label="Add item to checklist" enterKeyHint="next"
+          className="h-11 min-w-0 flex-1 rounded-lg border border-[#E5E2DC] bg-transparent px-3 text-base outline-none focus:border-[#87749A] placeholder:text-[#8C8680] dark:border-[hsl(var(--sheet-border))]" data-testid="phone-add-input" />
+        <button type="submit" disabled={!text.trim()} className="h-11 shrink-0 rounded-lg bg-primary px-4 text-[14px] font-medium text-primary-foreground disabled:opacity-40" data-testid="phone-add-button">Add</button>
+      </form>
+    </div>
+  );
+}
+
+// ── Small things ────────────────────────────────────────────────────────────
+function FilterList({ title, value, onPick, options }: { title: string; value: string; onPick: (v: string) => void; options: { id: string; label: string }[] }) {
+  return (
+    <div className="px-2 py-1.5" role="radiogroup" aria-label={title}>
+      <p className={cn("pb-1 text-[11px] font-medium", FAINT)}>{title}</p>
+      {options.map((o) => (
+        <button key={o.id} type="button" role="radio" aria-checked={value === o.id} onClick={() => onPick(o.id)}
+          className={cn("flex h-7 w-full items-center rounded px-2 text-left text-xs hover:bg-[hsl(var(--mdt-hover))] max-md:h-10 max-md:text-sm", value === o.id && "bg-[hsl(var(--mdt-selected))] font-medium")} data-testid={`filter-${title.toLowerCase()}-${o.id}`}>
+          <span className="truncate">{o.label}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const Nothing = ({ title, children }: { title: string; children?: React.ReactNode }) => (
+  <div className="flex flex-col items-center px-6 pt-20 text-center" data-testid="checklists-empty">
+    <ListChecks className={cn("mb-3 h-7 w-7", FAINT)} strokeWidth={1.5} />
+    <p className={cn("text-sm font-medium", INK)}>{title}</p>
+    <div className="mt-3 flex gap-2">{children}</div>
+  </div>
+);
+
+const EmptyButton = ({ primary, onClick, children, testId }: { primary?: boolean; onClick: () => void; children: React.ReactNode; testId?: string }) => (
+  <button type="button" onClick={onClick} className={cn("h-7 rounded-md px-3 text-xs font-medium max-md:h-10", primary ? "bg-primary text-primary-foreground hover:bg-primary/90" : "border border-border hover:bg-[hsl(var(--mdt-hover))]")} data-testid={testId}>{children}</button>
+);

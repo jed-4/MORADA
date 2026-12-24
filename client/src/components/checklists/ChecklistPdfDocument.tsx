@@ -1,285 +1,101 @@
-import { Document, Page, Text, View, StyleSheet } from "@react-pdf/renderer";
-import type { ChecklistInstance, ChecklistInstanceItem } from "@shared/schema";
+import { Document, Image, Page, StyleSheet, Text, View } from "@react-pdf/renderer";
+import type { ChecklistInstanceItem } from "@shared/schema";
 import { registerPdfFonts, PDF_FONT_FAMILY } from "@/components/pdf/shared/registerPdfFonts";
 import { PDF_COLORS } from "@/components/pdf/shared/pdfTokens";
+import { auDate } from "@shared/auDate";
+import { attachmentsOf, auStamp, buildItemTree, checklistStatusLabel, itemNumber, itemProgress, itemResult, personNotes, RESULT_LABEL } from "@shared/checklists";
 
 registerPdfFonts();
 
-/** The app's positive accent, deepened so a white tick stays legible on the
- *  fill. Was Tailwind's green-500, which appears nowhere else in Morada. */
-const PDF_DONE = "#3F7D5C";
+const GREEN = "#3B8160";
+const RED = "#AE3737";
+const RESULT_COLOUR = { pass: GREEN, fail: RED, na: PDF_COLORS.inkMuted };
 
-// #A890D4 was the FIGMA swatch, not the colour the app ships. Every other
-// document takes the company's own brand colour; these internal ones had
-// no brandColor prop at all, so they printed in a purple from nowhere.
-const PDF_PRIMARY = PDF_COLORS.brandFallback;
-
-const styles = StyleSheet.create({
-  page: {
-    padding: 40,
-    fontSize: 10,
-    fontFamily: PDF_FONT_FAMILY,
-  },
-  header: {
-    marginBottom: 20,
-    borderBottom: `2 solid ${PDF_PRIMARY}`,
-    paddingBottom: 10,
-  },
-  title: {
-    fontSize: 18,
-    fontFamily: PDF_FONT_FAMILY, fontWeight: 600,
-    color: PDF_COLORS.ink,
-    marginBottom: 4,
-  },
-  subtitle: {
-    fontSize: 11,
-    color: PDF_COLORS.inkMuted,
-  },
-  meta: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    marginTop: 6,
-    fontSize: 9,
-    color: PDF_COLORS.inkFaint,
-  },
-  groupHeader: {
-    backgroundColor: PDF_COLORS.surfaceSubtle,
-    padding: 8,
-    marginTop: 12,
-    marginBottom: 4,
-    borderRadius: 3,
-    borderLeft: `3 solid ${PDF_PRIMARY}`,
-  },
-  groupTitle: {
-    fontSize: 12,
-    fontFamily: PDF_FONT_FAMILY, fontWeight: 600,
-    color: PDF_COLORS.ink,
-  },
-  groupAssignee: {
-    fontSize: 8,
-    color: PDF_COLORS.inkFaint,
-    marginTop: 2,
-  },
-  itemRow: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    padding: 6,
-    paddingLeft: 16,
-    borderBottom: `0.5 solid ${PDF_COLORS.border}`,
-  },
-  checkbox: {
-    width: 12,
-    height: 12,
-    border: `1 solid ${PDF_COLORS.border}`,
-    borderRadius: 2,
-    marginRight: 8,
-    marginTop: 1,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  checkboxChecked: {
-    width: 12,
-    height: 12,
-    border: `1 solid ${PDF_DONE}`,
-    backgroundColor: PDF_DONE,
-    borderRadius: 2,
-    marginRight: 8,
-    marginTop: 1,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  checkboxNA: {
-    width: 12,
-    height: 12,
-    border: `1 solid ${PDF_COLORS.inkFaint}`,
-    backgroundColor: PDF_COLORS.surfaceMuted,
-    borderRadius: 2,
-    marginRight: 8,
-    marginTop: 1,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  checkmark: {
-    fontSize: 8,
-    color: "#ffffff",
-    fontFamily: PDF_FONT_FAMILY, fontWeight: 600,
-  },
-  naText: {
-    fontSize: 7,
-    color: PDF_COLORS.inkMuted,
-    fontFamily: PDF_FONT_FAMILY, fontWeight: 600,
-  },
-  itemContent: {
-    flex: 1,
-  },
-  itemDescription: {
-    fontSize: 10,
-    color: PDF_COLORS.ink,
-  },
-  itemDescriptionCompleted: {
-    fontSize: 10,
-    color: PDF_COLORS.inkFaint,
-    textDecoration: "line-through",
-  },
-  itemMeta: {
-    flexDirection: "row",
-    gap: 12,
-    marginTop: 2,
-    fontSize: 8,
-    color: PDF_COLORS.inkFaint,
-  },
-  itemNotes: {
-    fontSize: 8,
-    color: PDF_COLORS.inkMuted,
-    marginTop: 3,
-    paddingLeft: 4,
-    borderLeft: `1 solid ${PDF_COLORS.border}`,
-  },
-  summary: {
-    marginTop: 20,
-    padding: 12,
-    backgroundColor: PDF_COLORS.surfaceSubtle,
-    borderRadius: 4,
-  },
-  summaryTitle: {
-    fontSize: 12,
-    fontFamily: PDF_FONT_FAMILY, fontWeight: 600,
-    color: PDF_COLORS.ink,
-    marginBottom: 6,
-  },
-  summaryRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    paddingVertical: 2,
-    fontSize: 10,
-  },
-  progressBar: {
-    height: 6,
-    backgroundColor: PDF_COLORS.border,
-    borderRadius: 3,
-    marginTop: 6,
-    overflow: "hidden",
-  },
-  progressFill: {
-    height: 6,
-    backgroundColor: PDF_PRIMARY,
-    borderRadius: 3,
-  },
-  footer: {
-    position: "absolute",
-    bottom: 20,
-    left: 40,
-    right: 40,
-    flexDirection: "row",
-    justifyContent: "space-between",
-    fontSize: 8,
-    color: PDF_COLORS.inkFaint,
-  },
+const s = StyleSheet.create({
+  page: { padding: 40, paddingBottom: 52, fontSize: 9.5, fontFamily: PDF_FONT_FAMILY, color: PDF_COLORS.ink },
+  kicker: { fontSize: 9, color: PDF_COLORS.inkMuted, marginBottom: 3 },
+  title: { fontSize: 17, fontWeight: 600 },
+  meta: { flexDirection: "row", flexWrap: "wrap", gap: 14, marginTop: 7, paddingBottom: 9, fontSize: 9, color: PDF_COLORS.inkMuted, borderBottom: `1 solid ${PDF_COLORS.border}` },
+  row: { flexDirection: "row", alignItems: "flex-start", paddingVertical: 5.5, borderBottom: `0.5 solid ${PDF_COLORS.border}` },
+  sub: { paddingLeft: 24, paddingVertical: 4 },
+  circle: { width: 11, height: 11, borderRadius: 5.5, border: `1 solid ${PDF_COLORS.inkFaint}`, marginRight: 8, marginTop: 1 },
+  ticked: { backgroundColor: GREEN, border: `1 solid ${GREEN}` },
+  skipped: { backgroundColor: PDF_COLORS.inkFaint },
+  number: { color: PDF_COLORS.inkFaint, marginRight: 4 },
+  body: { flex: 1 },
+  small: { fontSize: 8, color: PDF_COLORS.inkMuted, marginTop: 2 },
+  note: { fontSize: 8.5, marginTop: 3, paddingLeft: 6, borderLeft: `1 solid ${PDF_COLORS.border}` },
+  result: { fontSize: 8.5, fontWeight: 600, marginLeft: 8, width: 26, textAlign: "right" },
+  signOff: { marginTop: 18, padding: 12, border: `1 solid ${PDF_COLORS.border}`, borderRadius: 4 },
+  signature: { height: 60, width: 200, objectFit: "contain", objectPositionX: 0, marginTop: 6 },
+  footer: { position: "absolute", bottom: 22, left: 40, right: 40, flexDirection: "row", justifyContent: "space-between", fontSize: 8, color: PDF_COLORS.inkFaint },
 });
 
-interface GroupData {
-  id: string;
+export interface ChecklistPdfProps {
   name: string;
-  // Nullable, because that is what the columns are: an unassigned item has a
-  // null name, not a missing key. Typed as string-only, the caller had to
-  // launder every value and TypeScript could not help.
+  groupName: string;
+  projectName: string;
+  status: string;
+  dueDate?: Date | string | null;
   assigneeName?: string | null;
-  // ChecklistInstanceItem already carries assigneeName and completedByName,
-  // both nullable. The old intersection re-declared them as `string`, which
-  // contradicted the row type and made every caller launder its values.
   items: ChecklistInstanceItem[];
+  signOff: { signedOffAt: Date | string | null; signedOffByName: string | null; signatureData: string | null };
 }
 
-interface ChecklistPdfProps {
-  checklist: ChecklistInstance;
-  groups: GroupData[];
-  projectName?: string;
-  exportDate: string;
-}
+export function ChecklistPdfDocument({ name, groupName, projectName, status, dueDate, assigneeName, items, signOff }: ChecklistPdfProps) {
+  const { done, total } = itemProgress(items);
 
-export function ChecklistPdfDocument({ checklist, groups, projectName, exportDate }: ChecklistPdfProps) {
-  const allItems = groups.flatMap(g => g.items);
-  const totalItems = allItems.length;
-  const completedItems = allItems.filter(i => i.status === "completed").length;
-  const naItems = allItems.filter(i => i.status === "na").length;
-  const pendingItems = totalItems - completedItems - naItems;
-  const progressPct = totalItems > 0 ? Math.round((completedItems / totalItems) * 100) : 0;
+  const line = (item: ChecklistInstanceItem, number: string | null, sub: boolean) => {
+    const result = itemResult(item);
+    const photos = attachmentsOf(item.attachmentIds).length;
+    const answer = item.textResponse || (Array.isArray(item.selectedResponses) ? item.selectedResponses.join(", ") : "");
+    const facts = [
+      item.status === "completed" && `Done${item.completedByName ? ` by ${item.completedByName}` : ""}${item.completedAt ? `, ${auStamp(item.completedAt)}` : ""}`,
+      item.assigneeName && `Assigned to ${item.assigneeName}`,
+      item.dueDate && `Due ${auDate(item.dueDate)}`,
+      photos > 0 && `${photos} attachment${photos === 1 ? "" : "s"}`,
+    ].filter(Boolean).join("  ·  ");
+    return (
+      <View key={item.id} style={sub ? [s.row, s.sub] : s.row} wrap={false}>
+        <View style={item.status === "completed" ? [s.circle, s.ticked] : item.status === "na" ? [s.circle, s.skipped] : s.circle} />
+        {number && <Text style={s.number}>{number}</Text>}
+        <View style={s.body}>
+          <Text>{item.description}</Text>
+          {!!answer && <Text style={s.small}>Answer: {answer}</Text>}
+          {!!facts && <Text style={s.small}>{facts}</Text>}
+          {personNotes(item.notes).map((n, i) => (
+            <Text key={i} style={s.note}>{n.text}  ({n.author}{n.date ? `, ${auStamp(n.date)}` : ""})</Text>
+          ))}
+        </View>
+        {result && <Text style={[s.result, { color: RESULT_COLOUR[result] }]}>{RESULT_LABEL[result]}</Text>}
+      </View>
+    );
+  };
 
   return (
-    <Document>
-      <Page size="A4" style={styles.page}>
-        <View style={styles.header}>
-          <Text style={styles.title}>{checklist.name}</Text>
-          {projectName && <Text style={styles.subtitle}>{projectName}</Text>}
-          <View style={styles.meta}>
-            <Text>Priority: {(checklist.priority || "medium").charAt(0).toUpperCase() + (checklist.priority || "medium").slice(1)}</Text>
-            <Text>Status: {checklist.status === "completed" ? "Completed" : checklist.status === "in_progress" ? "In Progress" : "Not Started"}</Text>
-            <Text>Exported: {exportDate}</Text>
-          </View>
+    <Document title={name}>
+      <Page size="A4" style={s.page}>
+        <Text style={s.kicker}>{[projectName, groupName].filter(Boolean).join("  ›  ")}</Text>
+        <Text style={s.title}>{name}</Text>
+        <View style={s.meta}>
+          <Text>{checklistStatusLabel(status)}</Text>
+          <Text>{done}/{total} items complete</Text>
+          {dueDate && <Text>Due {auDate(dueDate)}</Text>}
+          {assigneeName && <Text>Assigned to {assigneeName}</Text>}
+          <Text>Exported {auStamp(new Date())}</Text>
         </View>
-
-        <View style={styles.summary}>
-          <Text style={styles.summaryTitle}>Summary</Text>
-          <View style={styles.summaryRow}>
-            <Text>Total Items: {totalItems}</Text>
-            <Text>Completed: {completedItems}</Text>
-            <Text>N/A: {naItems}</Text>
-            <Text>Pending: {pendingItems}</Text>
-          </View>
-          <View style={styles.progressBar}>
-            <View style={[styles.progressFill, { width: `${progressPct}%` }]} />
-          </View>
-          <Text style={{ fontSize: 8, color: PDF_COLORS.inkFaint, marginTop: 3, textAlign: "right" }}>{progressPct}% complete</Text>
+        {buildItemTree(items).flatMap((n, i) => [line(n, itemNumber(n.description, i), false), ...n.children.map((c) => line(c, null, true))])}
+        <View style={s.signOff} wrap={false}>
+          {signOff.signedOffAt ? (
+            <>
+              <Text style={{ fontWeight: 600 }}>Signed off by {signOff.signedOffByName}</Text>
+              <Text style={s.small}>{auStamp(signOff.signedOffAt)}</Text>
+              {signOff.signatureData && <Image src={signOff.signatureData} style={s.signature} />}
+            </>
+          ) : <Text style={{ color: PDF_COLORS.inkMuted }}>Not signed off</Text>}
         </View>
-
-        {groups.map((group) => (
-          <View key={group.id} wrap={false}>
-            <View style={styles.groupHeader}>
-              <Text style={styles.groupTitle}>{group.name}</Text>
-              {group.assigneeName && (
-                <Text style={styles.groupAssignee}>Assigned to: {group.assigneeName}</Text>
-              )}
-            </View>
-            {group.items.map((item) => (
-              <View key={item.id} style={styles.itemRow}>
-                {item.status === "completed" ? (
-                  <View style={styles.checkboxChecked}>
-                    <Text style={styles.checkmark}>✓</Text>
-                  </View>
-                ) : item.status === "na" ? (
-                  <View style={styles.checkboxNA}>
-                    <Text style={styles.naText}>NA</Text>
-                  </View>
-                ) : (
-                  <View style={styles.checkbox} />
-                )}
-                <View style={styles.itemContent}>
-                  <Text style={item.status === "completed" ? styles.itemDescriptionCompleted : styles.itemDescription}>
-                    {item.description}
-                  </Text>
-                  <View style={styles.itemMeta}>
-                    {item.assigneeName && <Text>Assigned: {item.assigneeName}</Text>}
-                    {item.status === "completed" && item.completedByName && (
-                      <Text>Completed by: {item.completedByName}</Text>
-                    )}
-                    {/* No per-item due date: checklist_instance_items has no
-                        such column — only the checklist itself has one — so
-                        this always rendered nothing. It survived because the
-                        item type here re-declared two fields in a way that
-                        contradicted the row and made TypeScript stop checking
-                        the rest. */}
-                  </View>
-                  {item.notes && (
-                    <Text style={styles.itemNotes}>{item.notes}</Text>
-                  )}
-                </View>
-              </View>
-            ))}
-          </View>
-        ))}
-
-        <View style={styles.footer} fixed>
-          <Text>Morada - Checklist Report</Text>
+        <View style={s.footer} fixed>
+          <Text>{name}</Text>
           <Text render={({ pageNumber, totalPages }) => `Page ${pageNumber} of ${totalPages}`} />
         </View>
       </Page>
