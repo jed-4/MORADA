@@ -25,6 +25,7 @@ import {
   User,
   Home
 } from "lucide-react";
+import { DialogTitle } from "@/components/ui/dialog";
 import type { Project, Contact, Task } from "@shared/schema";
 
 interface GlobalSearchProps {
@@ -128,6 +129,7 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
 
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange}>
+      <DialogTitle className="sr-only">Search</DialogTitle>
       <CommandInput 
         placeholder="Search projects, contacts, tasks..." 
         value={search}

@@ -22,7 +22,7 @@ import {
   Tag,
   ExternalLink,
 } from "lucide-react";
-import { format } from "date-fns";
+import { auDate } from "@shared/auDate";
 import { type ColumnDef } from "@tanstack/react-table";
 import { type DataTableColumnMeta } from "@/components/morada-data-table";
 import { MoradaPageHeader } from "@/components/morada-data-table";
@@ -245,7 +245,7 @@ export default function ChecklistTemplates() {
       accessorFn: (t) => (t.createdAt ? new Date(t.createdAt).getTime() : 0),
       cell: ({ row }) => (
         <span className="text-xs text-muted-foreground" data-testid={`cell-created-${row.original.id}`}>
-          {row.original.createdAt ? format(new Date(row.original.createdAt), "MMM d, yyyy") : "—"}
+          {row.original.createdAt ? auDate(row.original.createdAt) : "—"}
         </span>
       ),
       size: 120,
@@ -298,10 +298,10 @@ export default function ChecklistTemplates() {
         testIdPrefix="templates"
         actions={
           <>
-            <ToolbarButton icon={Download} label="Export" onClick={handleExport} data-testid="button-export-csv" />
-            <ToolbarButton icon={Upload} label="Import" onClick={() => setIsImportOpen(true)} data-testid="button-import-csv" />
-            <ToolbarPrimaryButton icon={Plus} onClick={() => setIsAddingTemplate(true)} data-testid="button-add-template">
-              New checklist group
+            <ToolbarButton icon={Download} label={isMobile ? undefined : "Export"} aria-label="Export" onClick={handleExport} data-testid="button-export-csv" />
+            <ToolbarButton icon={Upload} label={isMobile ? undefined : "Import"} aria-label="Import" onClick={() => setIsImportOpen(true)} data-testid="button-import-csv" />
+            <ToolbarPrimaryButton icon={Plus} onClick={() => setIsAddingTemplate(true)} aria-label="New checklist group" data-testid="button-add-template">
+              {isMobile ? "New" : "New checklist group"}
             </ToolbarPrimaryButton>
           </>
         }

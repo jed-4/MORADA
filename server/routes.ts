@@ -13,6 +13,12 @@ import { summariseEstimates } from "./lib/estimateSummaries";
 import { groupDepth, MAX_GROUP_DEPTH } from "@shared/estimateTree";
 import { filterScopeItemsForRole } from "@shared/scopeVisibility";
 import { reopenStageChecklists, syncScopeStages } from "./scopeStageSync";
+import { effectiveStatus, statusFromProgress } from "@shared/checklists";
+import {
+  checklistActor, checklistFlags, copyTemplateItems, copyTemplateToInstance, duplicateChecklist, logChecklistActivity,
+  openSlotAfter, pushNewItemsToTemplate, readSignature, reorderChecklistItems, reorderChecklists, reorderTemplateItems,
+  saveChecklistAsTemplate, setSignOff, syncChecklistStatus, syncGroupStatus, templateSyncState, type PlacedItem,
+} from "./services/checklists";
 import { canRecordDecision, isDecided, statusOnReopen } from "@shared/proposalLifecycle";
 import { respondAuthStoreUnavailable } from "./authSession";
 import { sessionUser } from "./sessionPrefetch";
@@ -575,42 +581,6 @@ function inAuthoredOrder<T extends { order?: number | null }>(
   return [...rows].sort(
     (a, b) => (a.order ?? 0) - (b.order ?? 0) || compareNumberedNames(nameOf(a), nameOf(b)),
   );
-}
-
-/**
- * Snapshot the answerable configuration of a checklist template item onto a new
- * instance item. Every field the template author can set must be listed here —
- * previously only description/tooltip/order were copied, so a template item
- * configured as a text or choice question silently became a plain checkbox the
- * moment it was instantiated, and the template editor's response-type UI had no
- * effect on any live checklist.
- *
- * Not carried across: `assignedRoleId`. Template items name a *role*, instance
- * items hold a concrete `assigneeId` (a user), and there is no column to keep
- * the role on the instance — resolving role → user needs a product decision.
- *
- * Used by both instantiation paths (manual create, and status-trigger
- * auto-create) so they can't drift apart again.
- */
-function instanceItemFieldsFromTemplate(templateItem: {
-  description: string;
-  tooltip?: string | null;
-  order?: number | null;
-  responseType?: string | null;
-  responseOptions?: unknown;
-}, order?: number) {
-  return {
-    description: templateItem.description,
-    tooltip: templateItem.tooltip ?? null,
-    order: order ?? templateItem.order ?? 0,
-    responseType: (templateItem.responseType ?? "checkbox") as
-      "checkbox" | "text" | "single_choice" | "multiple_choice",
-    responseOptions: Array.isArray(templateItem.responseOptions)
-      ? (templateItem.responseOptions as string[])
-      : [],
-    selectedResponses: [],
-    status: "pending" as const,
-  };
 }
 
 /**
@@ -7892,37 +7862,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
                   assigneeId: null,
                 } as any);
 
-                const groups = inAuthoredOrder(
-                  await storage.getChecklistTemplateGroups(template.id),
-                  g => g.name,
-                );
-                for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
-                  const group = groups[groupIndex];
-                  const instanceGroup = await storage.createChecklistInstanceGroup({
-                    instanceId: instance.id,
-                    name: group.name,
-                    // Renumber from position rather than copying the template's
-                    // order, which is 0 on every row of a legacy template.
-                    order: groupIndex,
-                    status: "active",
-                    priority: "low",
-                  });
-
-                  const templateItems = inAuthoredOrder(
-                    await storage.getChecklistTemplateItems(group.id),
-                    i => i.description,
-                  );
-                  for (let itemIndex = 0; itemIndex < templateItems.length; itemIndex++) {
-                    const templateItem = templateItems[itemIndex];
-                    await storage.createChecklistInstanceItem({
-                      instanceId: instance.id,
-                      groupId: instanceGroup.id,
-                      groupName: group.name,
-                      groupOrder: groupIndex,
-                      ...instanceItemFieldsFromTemplate(templateItem, itemIndex),
-                    });
-                  }
-                }
+                await copyTemplateToInstance(instance.id, await storage.getChecklistTemplateGroups(template.id));
 
                 console.log(`[PATCH /api/projects/:id] Auto-created checklist "${template.name}" for project ${project.id} (trigger: ${trigger.id})`);
               } catch (triggerError) {
@@ -39533,6 +39473,37 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return group;
   };
 
+  // A row id the screen made up front, so typing Enter, Enter, Enter can place
+  // each new row under one that is still saving.
+  const newChecklistRowId = (raw: unknown): { id?: string } =>
+    typeof raw === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(raw) ? { id: raw } : {};
+  // [{ id, parentItemId }] in screen order, or the older plain list of ids.
+  const readPlacedItems = (body: any): PlacedItem[] | null => {
+    const list = Array.isArray(body?.items) ? body.items
+      : Array.isArray(body?.orderedItemIds) ? body.orderedItemIds.map((id: unknown) => ({ id })) : null;
+    if (!list || list.length === 0 || !list.every((i: any) => typeof i?.id === "string")) return null;
+    return list.map((i: any) => ({ id: i.id, parentItemId: typeof i.parentItemId === "string" ? i.parentItemId : null }));
+  };
+  // Progress, status and flags the way every list sends them. The signature
+  // image stays out of lists; the sign-off route returns it.
+  const presentChecklist = (
+    group: any,
+    counts: { total: number; completed: number } | undefined,
+    flags?: { overdueCount: number; failedCount: number; itemAssigneeIds: string[] },
+  ) => {
+    const { signatureData, ...row } = group;
+    const total = counts?.total ?? 0;
+    const completed = counts?.completed ?? 0;
+    return {
+      ...row,
+      status: effectiveStatus(group, completed, total),
+      hasSignature: !!signatureData,
+      completedCount: completed,
+      totalCount: total,
+      ...(flags ?? {}),
+    };
+  };
+
   app.get("/api/checklist-templates", async (req, res) => {
     try {
       const { filterByRole } = req.query;
@@ -39733,28 +39704,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
           order: groupIndex,
         });
         
-        const items = inAuthoredOrder(
-          await storage.getChecklistTemplateItems(group.id),
-          i => i.description,
-        );
-        for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
-          const item = items[itemIndex];
-          // Copy the whole item, not just description/order — a duplicate that
-          // silently drops response types, options, tooltips and role
-          // assignments isn't a duplicate.
-          await storage.createChecklistTemplateItem({
-            groupId: duplicateGroup.id,
-            description: item.description,
-            tooltip: item.tooltip ?? null,
-            order: itemIndex,
-            responseType: (item.responseType ?? "checkbox") as
-              "checkbox" | "text" | "single_choice" | "multiple_choice",
-            responseOptions: Array.isArray(item.responseOptions)
-              ? (item.responseOptions as string[])
-              : [],
-            assignedRoleId: item.assignedRoleId ?? null,
-          });
-        }
+        // The whole item, sub-items included: a duplicate that silently drops
+        // response types, options, tooltips or roles isn't a duplicate.
+        await copyTemplateItems(group.id, duplicateGroup.id);
       }
       
       res.json(duplicateTemplate);
@@ -40005,12 +39957,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // every surface fell back to sorting alphabetically. Assign the order
       // server-side so it's right regardless of caller.
       const data = { ...validationResult.data };
+      if (data.parentItemId) {
+        const parent = await storage.getChecklistTemplateItem(data.parentItemId);
+        if (!parent || parent.groupId !== data.groupId || parent.parentItemId) {
+          return res.status(400).json({ error: "A sub-item needs a top-level item in the same checklist" });
+        }
+      }
       if (req.body.order === undefined) {
-        const siblings = await storage.getChecklistTemplateItems(validationResult.data.groupId);
-        data.order = siblings.reduce((max, s) => Math.max(max, s.order ?? 0), -1) + 1;
+        data.order = await openSlotAfter("template", data.groupId, data.parentItemId ?? null,
+          typeof req.body.afterItemId === "string" ? req.body.afterItemId : null);
       }
 
-      const item = await storage.createChecklistTemplateItem(data);
+      const item = await storage.createChecklistTemplateItem({ ...data, ...newChecklistRowId(req.body.id) } as any);
       res.status(201).json(item);
     } catch (error: any) {
       res.status(500).json({ 
@@ -40038,7 +39996,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (!targetGroup) return;
       }
 
-      const item = await storage.updateChecklistTemplateItem(req.params.id, validationResult.data);
+      // Nesting is changed by the reorder route, which checks the whole list.
+      const { parentItemId: _parent, ...changes } = validationResult.data;
+      const item = await storage.updateChecklistTemplateItem(req.params.id, changes);
       if (!item) {
         return res.status(404).json({ error: "Item not found" });
       }
@@ -40054,23 +40014,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Reorder items within a checklist template group.
   app.post("/api/checklist-template-groups/:groupId/items/reorder", async (req, res) => {
     try {
-      const { orderedItemIds } = req.body;
-      if (!Array.isArray(orderedItemIds) || orderedItemIds.length === 0) {
-        return res.status(400).json({ error: "orderedItemIds must be a non-empty array" });
+      const placed = readPlacedItems(req.body);
+      if (!placed) {
+        return res.status(400).json({ error: "items must be a non-empty array" });
       }
 
       const ownedGroup = await getOwnedGroup(req, res, req.params.groupId);
       if (!ownedGroup) return;
 
-      // Only reorder items that actually belong to this (owned) group, so a
-      // cross-company item id can't be smuggled into the array.
-      const groupItems = await storage.getChecklistTemplateItems(req.params.groupId);
-      const ownedItemIds = new Set(groupItems.map(i => i.id));
-
-      for (let i = 0; i < orderedItemIds.length; i++) {
-        if (!ownedItemIds.has(orderedItemIds[i])) continue;
-        await storage.updateChecklistTemplateItem(orderedItemIds[i], { order: i });
-      }
+      // Ids from outside this (owned) group are ignored.
+      await reorderTemplateItems(req.params.groupId, placed);
 
       res.json(await storage.getChecklistTemplateItems(req.params.groupId));
     } catch (error: any) {
@@ -40303,17 +40256,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const instanceIds = instances.map(i => i.id);
 
       // One grouped query for every instance, instead of one query per instance.
-      const [counts, allGroups] = await Promise.all([
+      // "Today" is the caller's, so late means late where they are.
+      const askedToday = String(req.query.today ?? "");
+      const today = /^\d{4}-\d{2}-\d{2}$/.test(askedToday) && !Number.isNaN(Date.parse(askedToday))
+        ? askedToday : new Date().toISOString().slice(0, 10);
+      const [counts, allGroups, flags] = await Promise.all([
         storage.getChecklistItemCounts(instanceIds),
         wantsGroups ? storage.getChecklistInstanceGroupsForInstances(instanceIds) : Promise.resolve([]),
+        checklistFlags(wantsGroups ? instanceIds : [], today),
       ]);
       const zero = { total: 0, completed: 0 };
 
       const groupsByInstance = new Map<string, any[]>();
       for (const group of allGroups) {
-        const groupCounts = counts.byGroup[group.id] ?? zero;
         const bucket = groupsByInstance.get(group.instanceId) ?? [];
-        bucket.push({ ...group, completedCount: groupCounts.completed, totalCount: groupCounts.total });
+        bucket.push(presentChecklist(group, counts.byGroup[group.id],
+          flags.get(group.id) ?? { overdueCount: 0, failedCount: 0, itemAssigneeIds: [] }));
         groupsByInstance.set(group.instanceId, bucket);
       }
 
@@ -40385,36 +40343,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           ? groups.filter(g => selectedGroupIds.includes(g.id))
           : groups;
         
-        const orderedGroups = inAuthoredOrder(filteredGroups, g => g.name);
-        for (let groupIndex = 0; groupIndex < orderedGroups.length; groupIndex++) {
-          const group = orderedGroups[groupIndex];
-          // Create the instance group record. Its order is the position in the
-          // sorted copy, not the template's own order — a legacy template
-          // carries 0 on every group and can't express a sequence at all.
-          const instanceGroup = await storage.createChecklistInstanceGroup({
-            instanceId: instance.id,
-            name: group.name,
-            order: groupIndex,
-            status: "active",
-            priority: "low",
-          });
-          
-          // Create items linked to this group
-          const templateItems = inAuthoredOrder(
-            await storage.getChecklistTemplateItems(group.id),
-            i => i.description,
-          );
-          for (let itemIndex = 0; itemIndex < templateItems.length; itemIndex++) {
-            const templateItem = templateItems[itemIndex];
-            await storage.createChecklistInstanceItem({
-              instanceId: instance.id,
-              groupId: instanceGroup.id,
-              groupName: group.name,
-              groupOrder: groupIndex,
-              ...instanceItemFieldsFromTemplate(templateItem, itemIndex),
-            });
-          }
-        }
+        await copyTemplateToInstance(instance.id, filteredGroups);
       }
 
       res.status(201).json(instance);
@@ -40502,8 +40431,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(groups.map(g => {
         const instance = instanceById.get(g.instanceId);
+        const { signatureData, ...row } = g;
         return {
-          ...g,
+          ...row,
           instanceName: instance?.name, // Parent instance name for context
           projectId: instance?.projectId, // For filtering in the task modal
         };
@@ -40526,11 +40456,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // it had expanded it and fetched the items.
         storage.getChecklistItemCounts([req.params.instanceId]),
       ]);
-      res.json(groups.map(g => ({
-        ...g,
-        completedCount: counts.byGroup[g.id]?.completed ?? 0,
-        totalCount: counts.byGroup[g.id]?.total ?? 0,
-      })));
+      res.json(groups.map(g => presentChecklist(g, counts.byGroup[g.id])));
     } catch (error: any) {
       res.status(500).json({ 
         error: "Failed to fetch checklist groups",
@@ -40554,8 +40480,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/checklist-instances/:instanceId/groups", async (req, res) => {
     try {
-      if (!(await getOwnedInstance(req, res, req.params.instanceId))) return;
-      const validationResult = insertChecklistInstanceGroupSchema.safeParse({
+      const instance = await getOwnedInstance(req, res, req.params.instanceId);
+      if (!instance) return;
+      const validationResult = insertChecklistInstanceGroupSchema.omit({ sourceTemplateGroupId: true, statusManual: true }).safeParse({
         ...req.body,
         instanceId: req.params.instanceId,
       });
@@ -40566,7 +40493,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
 
-      const group = await storage.createChecklistInstanceGroup(validationResult.data);
+      const data = { ...validationResult.data };
+      // Goes last. It used to land on order 0, level with the first one.
+      if (req.body.order === undefined) {
+        const siblings = await storage.getChecklistInstanceGroups(req.params.instanceId);
+        data.order = siblings.reduce((max, s) => Math.max(max, s.order ?? 0), -1) + 1;
+      }
+      const group = await storage.createChecklistInstanceGroup(data);
+      const actor = checklistActor(req.user);
+      await Promise.all([
+        syncGroupStatus(req.params.instanceId, actor),
+        logChecklistActivity(actor, {
+          projectId: instance.projectId, instanceId: instance.id, groupId: group.id,
+          action: "checklist_created", details: `Checklist "${group.name}" added`,
+        }),
+      ]);
       res.status(201).json(group);
     } catch (error: any) {
       res.status(500).json({ 
@@ -40578,7 +40519,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.patch("/api/checklist-instance-groups/:id", async (req, res) => {
     try {
-      const validationResult = insertChecklistInstanceGroupSchema.partial().safeParse(req.body);
+      const validationResult = insertChecklistInstanceGroupSchema
+        .omit({ sourceTemplateGroupId: true, statusManual: true }).partial().safeParse(req.body);
       if (!validationResult.success) {
         return res.status(400).json({ 
           error: "Validation failed", 
@@ -40593,9 +40535,39 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (!(await getOwnedInstance(req, res, validationResult.data.instanceId))) return;
       }
 
-      const group = await storage.updateChecklistInstanceGroup(req.params.id, validationResult.data);
+      const changes: Record<string, unknown> = { ...validationResult.data };
+      const actor = checklistActor(req.user);
+      const nextStatus = validationResult.data.status;
+      let shownStatus: string | undefined;
+      if (nextStatus) {
+        const counts = (await storage.getChecklistItemCounts([existingGroup.instanceId])).byGroup[existingGroup.id];
+        const done = counts?.completed ?? 0;
+        const total = counts?.total ?? 0;
+        shownStatus = effectiveStatus(existingGroup, done, total);
+        // Picked by hand: it holds until the next tick. Picking what the ticks
+        // already say isn't an override.
+        const fromTicks = statusFromProgress(done, total);
+        changes.statusManual = fromTicks !== null && fromTicks !== nextStatus;
+        if (nextStatus !== existingGroup.status) {
+          const finished = nextStatus === "completed";
+          changes.completedAt = finished ? new Date() : null;
+          changes.completedBy = finished ? actor.id : null;
+          changes.completedByName = finished ? actor.name : null;
+        }
+      }
+
+      const group = await storage.updateChecklistInstanceGroup(req.params.id, changes as any);
       if (!group) {
         return res.status(404).json({ error: "Checklist group not found" });
+      }
+      if (nextStatus && nextStatus !== shownStatus) {
+        await Promise.all([
+          syncGroupStatus(group.instanceId, actor).catch((e) => console.error("Checklist group status sync failed:", e)),
+          logChecklistActivity(actor, {
+            instanceId: group.instanceId, groupId: group.id, action: "checklist_status_changed",
+            details: `Checklist "${group.name}" status changed`, previousValue: shownStatus, newValue: nextStatus,
+          }),
+        ]);
       }
 
       if (validationResult.data.assigneeId && validationResult.data.assigneeId !== existingGroup?.assigneeId) {
@@ -40621,9 +40593,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
-      res.json(group);
+      const { signatureData, ...saved } = group;
+      res.json(saved);
     } catch (error: any) {
-      res.status(500).json({ 
+      res.status(500).json({
         error: "Failed to update checklist group",
         details: error.message 
       });
@@ -40632,17 +40605,152 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.delete("/api/checklist-instance-groups/:id", async (req, res) => {
     try {
-      if (!(await getOwnedInstanceGroup(req, res, req.params.id))) return;
+      const doomed = await getOwnedInstanceGroup(req, res, req.params.id);
+      if (!doomed) return;
       const success = await storage.deleteChecklistInstanceGroup(req.params.id);
       if (!success) {
         return res.status(404).json({ error: "Checklist group not found" });
       }
+      const actor = checklistActor(req.user);
+      await Promise.all([
+        syncGroupStatus(doomed.instanceId, actor).catch((e) => console.error("Checklist group status sync failed:", e)),
+        logChecklistActivity(actor, {
+          instanceId: doomed.instanceId, groupId: doomed.id, action: "checklist_deleted", details: `Checklist "${doomed.name}" removed`,
+        }),
+      ]);
       res.status(204).send();
     } catch (error: any) {
       res.status(500).json({ 
         error: "Failed to delete checklist group",
         details: error.message 
       });
+    }
+  });
+
+  // The order of the checklists inside one group.
+  app.post("/api/checklist-instances/:instanceId/groups/reorder", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      if (!(await getOwnedInstance(req, res, req.params.instanceId))) return;
+      const ids = req.body?.orderedGroupIds;
+      if (!Array.isArray(ids) || ids.length === 0 || !ids.every((id) => typeof id === "string")) {
+        return res.status(400).json({ error: "orderedGroupIds must be a non-empty array" });
+      }
+      await reorderChecklists(req.params.instanceId, ids);
+      res.status(204).send();
+    } catch (error: any) {
+      res.status(500).json({ error: "Failed to reorder checklists", details: error.message });
+    }
+  });
+
+  // The order and nesting of a checklist's items.
+  app.post("/api/checklist-instance-groups/:id/items/reorder", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const group = await getOwnedInstanceGroup(req, res, req.params.id);
+      if (!group) return;
+      const placed = readPlacedItems(req.body);
+      if (!placed) return res.status(400).json({ error: "items must be a non-empty array" });
+      await reorderChecklistItems(group, placed);
+      // Indenting changes what counts towards 27/32.
+      await syncChecklistStatus(group.id, checklistActor(req.user), { onlyIfChanged: true });
+      res.status(204).send();
+    } catch (error: any) {
+      res.status(500).json({ error: "Failed to reorder items", details: error.message });
+    }
+  });
+
+  app.post("/api/checklist-instance-groups/:id/duplicate", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const group = await getOwnedInstanceGroup(req, res, req.params.id);
+      if (!group) return;
+      const copy = await duplicateChecklist(group);
+      const actor = checklistActor(req.user);
+      await Promise.all([
+        syncGroupStatus(group.instanceId, actor),
+        logChecklistActivity(actor, { instanceId: group.instanceId, groupId: copy.id, action: "checklist_created", details: `Checklist "${copy.name}" added` }),
+      ]);
+      res.status(201).json(copy);
+    } catch (error: any) {
+      res.status(500).json({ error: "Failed to duplicate checklist", details: error.message });
+    }
+  });
+
+  // What this checklist has that the template it came from doesn't.
+  app.get("/api/checklist-instance-groups/:id/template", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const group = await getOwnedInstanceGroup(req, res, req.params.id);
+      if (!group) return;
+      res.json(await templateSyncState(group, checklistActor(req.user).companyId));
+    } catch (error: any) {
+      res.status(500).json({ error: "Failed to check the template", details: error.message });
+    }
+  });
+
+  app.post("/api/checklist-instance-groups/:id/template", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const group = await getOwnedInstanceGroup(req, res, req.params.id);
+      if (!group) return;
+      const result = await pushNewItemsToTemplate(group, checklistActor(req.user).companyId);
+      if (!result) return res.status(404).json({ error: "This checklist's template no longer exists" });
+      res.json(result);
+    } catch (error: any) {
+      res.status(500).json({ error: "Failed to update the template", details: error.message });
+    }
+  });
+
+  app.post("/api/checklist-instance-groups/:id/save-as-template", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const group = await getOwnedInstanceGroup(req, res, req.params.id);
+      if (!group) return;
+      const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+      if (!name) return res.status(400).json({ error: "A template needs a name" });
+      res.status(201).json(await saveChecklistAsTemplate(group, name, checklistActor(req.user)));
+    } catch (error: any) {
+      res.status(500).json({ error: "Failed to save the template", details: error.message });
+    }
+  });
+
+  // The sign-off with its signature, which lists leave out.
+  app.get("/api/checklist-instance-groups/:id/sign-off", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const group = await getOwnedInstanceGroup(req, res, req.params.id);
+      if (!group) return;
+      res.json({ signedOffAt: group.signedOffAt, signedOffByName: group.signedOffByName, signatureData: group.signatureData });
+    } catch (error: any) {
+      res.status(500).json({ error: "Failed to load the sign-off", details: error.message });
+    }
+  });
+
+  // Signed by whoever is signed in, now. Neither comes from the request.
+  app.post("/api/checklist-instance-groups/:id/sign-off", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const group = await getOwnedInstanceGroup(req, res, req.params.id);
+      if (!group) return;
+      if (group.signedOffAt) return res.status(409).json({ error: `Already signed off by ${group.signedOffByName ?? "someone"}` });
+      const signature = readSignature(req.body?.signature);
+      if (!signature.ok) return res.status(400).json({ error: "That signature couldn't be read" });
+      const actor = checklistActor(req.user);
+      const signed = await setSignOff(group.id, actor, signature.value);
+      await logChecklistActivity(actor, {
+        instanceId: group.instanceId, groupId: group.id, action: "checklist_signed_off", details: `Checklist "${group.name}" signed off`,
+      });
+      res.json(signed);
+    } catch (error: any) {
+      res.status(500).json({ error: "Failed to sign off checklist", details: error.message });
+    }
+  });
+
+  app.delete("/api/checklist-instance-groups/:id/sign-off", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const group = await getOwnedInstanceGroup(req, res, req.params.id);
+      if (!group) return;
+      await setSignOff(group.id, null, null);
+      await logChecklistActivity(checklistActor(req.user), {
+        instanceId: group.instanceId, groupId: group.id, action: "checklist_sign_off_removed",
+        details: `Checklist "${group.name}" sign-off removed`, previousValue: group.signedOffByName,
+      });
+      res.status(204).send();
+    } catch (error: any) {
+      res.status(500).json({ error: "Failed to remove the sign-off", details: error.message });
     }
   });
 
@@ -40676,7 +40784,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/checklist-instances/:instanceId/items", async (req, res) => {
     try {
       if (!(await getOwnedInstance(req, res, req.params.instanceId))) return;
-      const validationResult = insertChecklistInstanceItemSchema.safeParse({
+      const validationResult = insertChecklistInstanceItemSchema.omit({ sourceTemplateItemId: true }).safeParse({
         ...req.body,
         instanceId: req.params.instanceId,
       });
@@ -40699,14 +40807,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // position. Callers used to hardcode groupOrder 0, which shunted every
         // hand-added item up into the first section.
         data.groupOrder = targetGroup.order ?? 0;
+        data.groupName = data.groupName ?? targetGroup.name;
 
-        // Append to the end of the group, the same way template items do.
+        // One level of sub-items, inside the same checklist.
+        if (data.parentItemId) {
+          const parent = await storage.getChecklistInstanceItem(data.parentItemId);
+          if (!parent || parent.groupId !== data.groupId || parent.parentItemId) {
+            return res.status(400).json({ error: "A sub-item needs a top-level item in the same checklist" });
+          }
+        }
+
+        // Append to the end of the group, or go right under `afterItemId`.
         // One caller sent order 9999 for every item and another counted items
         // across the whole instance, so hand-added items all tied on order and
         // the display sort fell back to alphabetical.
         if (req.body.order === undefined) {
-          const siblings = await storage.getChecklistInstanceItemsByGroup(data.groupId);
-          data.order = siblings.reduce((max, s) => Math.max(max, s.order ?? 0), -1) + 1;
+          data.order = await openSlotAfter("instance", data.groupId, data.parentItemId ?? null,
+            typeof req.body.afterItemId === "string" ? req.body.afterItemId : null);
         }
       } else if (req.body.order === undefined || req.body.groupOrder === undefined) {
         // The instance-detail dialog files items by groupName rather than
@@ -40722,7 +40839,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
-      const item = await storage.createChecklistInstanceItem(data);
+      if (!data.groupId) data.parentItemId = null;
+      const item = await storage.createChecklistInstanceItem({ ...data, ...newChecklistRowId(req.body.id) } as any);
+      const actor = checklistActor(req.user);
+      await Promise.all([
+        item.groupId ? syncChecklistStatus(item.groupId, actor) : undefined,
+        logChecklistActivity(actor, {
+          instanceId: item.instanceId, groupId: item.groupId, itemId: item.id, action: "item_created", details: `Item "${item.description}" added`,
+        }),
+      ]);
       res.status(201).json(item);
     } catch (error: any) {
       res.status(500).json({ 
@@ -40734,137 +40859,96 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.patch("/api/checklist-instance-items/:id", async (req, res) => {
     try {
-      const validationResult = insertChecklistInstanceItemSchema.partial().safeParse(req.body);
+      const validationResult = insertChecklistInstanceItemSchema
+        .omit({ instanceId: true, sourceTemplateItemId: true }).partial().safeParse(req.body);
       if (!validationResult.success) {
-        return res.status(400).json({ 
-          error: "Validation failed", 
-          details: fromZodError(validationResult.error).toString() 
+        return res.status(400).json({
+          error: "Validation failed",
+          details: fromZodError(validationResult.error).toString()
         });
       }
+      const data = { ...validationResult.data };
 
       const existingItem = await storage.getChecklistInstanceItem(req.params.id);
       if (!existingItem) {
         return res.status(404).json({ error: "Checklist instance item not found" });
       }
       // Ownership: item → instance → companyId.
-      if (!(await getOwnedInstance(req, res, existingItem.instanceId, "Checklist instance item not found"))) return;
+      const instance = await getOwnedInstance(req, res, existingItem.instanceId, "Checklist instance item not found");
+      if (!instance) return;
 
-      const item = await storage.updateChecklistInstanceItem(req.params.id, validationResult.data);
+      // Moving to another checklist: only one in the same group, and as a
+      // top-level item. Unchecked, any checklist id was accepted here.
+      if (data.groupId && data.groupId !== existingItem.groupId) {
+        const target = await getOwnedInstanceGroup(req, res, data.groupId);
+        if (!target) return;
+        if (target.instanceId !== existingItem.instanceId) return res.status(404).json({ error: "Checklist group not found" });
+        data.parentItemId = null;
+      }
+      if (data.parentItemId && data.parentItemId !== existingItem.parentItemId) {
+        const [parent, siblings] = await Promise.all([
+          storage.getChecklistInstanceItem(data.parentItemId),
+          storage.getChecklistInstanceItems(existingItem.instanceId),
+        ]);
+        if (!parent || parent.id === existingItem.id || parent.groupId !== existingItem.groupId || parent.parentItemId
+          || siblings.some((i) => i.parentItemId === existingItem.id)) {
+          return res.status(400).json({ error: "A sub-item needs a top-level item in the same checklist" });
+        }
+      }
+
+      const actor = checklistActor(req.user);
+      const statusChanged = !!data.status && data.status !== existingItem.status;
+      if (statusChanged) {
+        // Who comes from the session. The phone may say when, for a tick made
+        // with no signal.
+        const done = data.status !== "pending";
+        data.completedAt = done ? data.completedAt ?? new Date() : null;
+        data.completedBy = done ? actor.id : null;
+        data.completedByName = done ? actor.name : null;
+      }
+
+      const item = await storage.updateChecklistInstanceItem(req.params.id, data);
       if (!item) {
         return res.status(404).json({ error: "Checklist instance item not found" });
       }
 
-      const currentUser = (req as any).user;
-      if (currentUser && existingItem) {
-        try {
-          const instance = item.instanceId ? await storage.getChecklistInstance(item.instanceId) : null;
-          if (validationResult.data.status && validationResult.data.status !== existingItem.status) {
-            await storage.createChecklistAuditEntry({
-              companyId: currentUser.companyId,
-              projectId: instance?.projectId || null,
-              instanceId: item.instanceId,
-              itemId: item.id,
-              action: "item_status_changed",
-              details: `Item "${item.description}" status changed`,
-              previousValue: existingItem.status || "pending",
-              newValue: validationResult.data.status,
-              userId: currentUser.id,
-              userName: `${currentUser.firstName || ''} ${currentUser.lastName || ''}`.trim(),
-            });
-          }
-          if (validationResult.data.assigneeId && validationResult.data.assigneeId !== existingItem.assigneeId) {
-            await storage.createChecklistAuditEntry({
-              companyId: currentUser.companyId,
-              projectId: instance?.projectId || null,
-              instanceId: item.instanceId,
-              itemId: item.id,
-              action: "item_assigned",
-              details: `Item "${item.description}" assigned`,
-              previousValue: existingItem.assigneeId || "",
-              newValue: validationResult.data.assigneeId,
-              userId: currentUser.id,
-              userName: `${currentUser.firstName || ''} ${currentUser.lastName || ''}`.trim(),
-            });
-          }
-        } catch (auditError) {
-          console.error("Failed to create checklist audit entry:", auditError);
+      const log = (action: string, details: string, previousValue?: string | null, newValue?: string | null) =>
+        logChecklistActivity(actor, {
+          projectId: instance.projectId, instanceId: item.instanceId, groupId: item.groupId, itemId: item.id,
+          action, details, previousValue, newValue,
+        });
+      const after: Promise<unknown>[] = [];
+      if (statusChanged) {
+        after.push(log("item_status_changed", `Item "${item.description}" status changed`, existingItem.status || "pending", item.status));
+      }
+      if (data.qaResult !== undefined && (data.qaResult ?? null) !== existingItem.qaResult) {
+        after.push(log("item_result_changed", `Item "${item.description}" inspected`, existingItem.qaResult, item.qaResult));
+      }
+      if (data.description !== undefined && item.description !== existingItem.description) {
+        after.push(log("item_renamed", `Item renamed to "${item.description}"`, existingItem.description, item.description));
+      }
+      if (data.assigneeId && data.assigneeId !== existingItem.assigneeId) {
+        after.push(log("item_assigned", `Item "${item.description}" assigned`, existingItem.assigneeId || "", data.assigneeId));
+        if (data.assigneeId !== actor.id) {
+          after.push(storage.createNotification({
+            userId: data.assigneeId,
+            companyId: actor.companyId,
+            type: "checklist_item_assigned",
+            title: "Checklist item assigned to you",
+            message: `You have been assigned to checklist item "${item.description}"`,
+            link: `/projects/${instance.projectId}/checklists/${instance.id}`,
+            entityType: "checklist_item",
+            entityId: item.id,
+            isRead: false,
+            createdByUserId: actor.id,
+          }).catch((e) => console.error("Failed to create checklist item assignment notification:", e)));
         }
       }
-
-      if (validationResult.data.assigneeId && validationResult.data.assigneeId !== existingItem?.assigneeId) {
-        try {
-          if (currentUser && validationResult.data.assigneeId !== currentUser.id) {
-            const instance = item.instanceId ? await storage.getChecklistInstance(item.instanceId) : null;
-            await storage.createNotification({
-              userId: validationResult.data.assigneeId,
-              companyId: currentUser.companyId,
-              type: "checklist_item_assigned",
-              title: "Checklist item assigned to you",
-              message: `You have been assigned to checklist item "${item.description}"`,
-              link: instance ? `/projects/${instance.projectId}/checklists/${instance.id}` : undefined,
-              entityType: "checklist_item",
-              entityId: item.id,
-              isRead: false,
-              createdByUserId: currentUser.id,
-            });
-          }
-        } catch (notifError) {
-          console.error("Failed to create checklist item assignment notification:", notifError);
-        }
+      if (item.groupId && (statusChanged || item.parentItemId !== existingItem.parentItemId || item.groupId !== existingItem.groupId)) {
+        after.push(syncChecklistStatus(item.groupId, actor));
+        if (existingItem.groupId && existingItem.groupId !== item.groupId) after.push(syncChecklistStatus(existingItem.groupId, actor));
       }
-
-      if (validationResult.data.status && validationResult.data.status !== existingItem?.status && item.groupId) {
-        try {
-          const actingUser = (req as any).user;
-          const groupItems = await storage.getChecklistInstanceItemsByGroup(item.groupId);
-          const allItemsDone = groupItems.length > 0 && groupItems.every(i => i.status === "completed" || i.status === "na");
-          const group = await storage.getChecklistInstanceGroup(item.groupId);
-          
-          if (allItemsDone && group && group.status !== "completed") {
-            await storage.updateChecklistInstanceGroup(item.groupId, {
-              status: "completed",
-              // A Date, not an ISO string: these go straight to a Drizzle
-              // timestamp column, which calls .toISOString() on the value. A
-              // string threw, and the throw was swallowed by the catch below —
-              // so checklists never actually auto-completed.
-              completedAt: new Date(),
-              completedBy: actingUser?.id || null,
-              completedByName: actingUser ? `${actingUser.firstName || ''} ${actingUser.lastName || ''}`.trim() : null,
-            } as any);
-          } else if (!allItemsDone && group && group.status === "completed") {
-            await storage.updateChecklistInstanceGroup(item.groupId, {
-              status: "in_progress",
-              completedAt: null,
-              completedBy: null,
-              completedByName: null,
-            } as any);
-          }
-
-          if (item.instanceId) {
-            const freshGroups = await storage.getChecklistInstanceGroups(item.instanceId);
-            const allGroupsDone = freshGroups.length > 0 && freshGroups.every(g => g.status === "completed");
-            const instance = await storage.getChecklistInstance(item.instanceId);
-            
-            if (allGroupsDone && instance && instance.status !== "completed") {
-              await storage.updateChecklistInstance(item.instanceId, {
-                status: "completed",
-                completedAt: new Date(),
-                completedBy: actingUser?.id || null,
-                completedByName: actingUser ? `${actingUser.firstName || ''} ${actingUser.lastName || ''}`.trim() : null,
-              } as any);
-            } else if (!allGroupsDone && instance && instance.status === "completed") {
-              await storage.updateChecklistInstance(item.instanceId, {
-                status: "in_progress",
-                completedAt: null,
-                completedBy: null,
-                completedByName: null,
-              } as any);
-            }
-          }
-        } catch (autoCompleteError) {
-          console.error("Failed to auto-update group/instance status:", autoCompleteError);
-        }
-      }
+      await Promise.all(after);
 
       res.json(item);
     } catch (error: any) {
@@ -40888,6 +40972,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!success) {
         return res.status(404).json({ error: "Checklist instance item not found" });
       }
+      const actor = checklistActor(req.user);
+      await Promise.all([
+        existingItem.groupId ? syncChecklistStatus(existingItem.groupId, actor) : undefined,
+        logChecklistActivity(actor, {
+          instanceId: existingItem.instanceId, groupId: existingItem.groupId, itemId: existingItem.id,
+          action: "item_deleted", details: `Item "${existingItem.description}" removed`,
+        }),
+      ]);
       res.status(204).send();
     } catch (error: any) {
       res.status(500).json({ 

@@ -22721,7 +22721,11 @@ export class DbStorage implements IStorage {
         count: sql<number>`count(*)::int`,
       })
         .from(schema.checklistInstanceItems)
-        .where(inArray(schema.checklistInstanceItems.instanceId, instanceIds))
+        // Sub-items show as 1/2 on their own item, not in the checklist's 27/32.
+        .where(and(
+          inArray(schema.checklistInstanceItems.instanceId, instanceIds),
+          isNull(schema.checklistInstanceItems.parentItemId),
+        ))
         .groupBy(
           schema.checklistInstanceItems.instanceId,
           schema.checklistInstanceItems.groupId,

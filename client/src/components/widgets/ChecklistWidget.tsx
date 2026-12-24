@@ -757,7 +757,7 @@ export default function ChecklistWidget({ widget, onUpdate, isConfiguring, onClo
               hideCompletedChecklists={hideCompletedChecklists}
               hideCompletedItems={hideCompletedItems}
               currentUser={currentUser as { id: string; name?: string | null } | null}
-              onOpenPage={() => setLocation(`/projects/${currentProject.id}/checklists/${activeInstance.id}`)}
+              onOpenPage={() => setLocation(`/projects/${currentProject.id}/checklists?group=${activeInstance.id}`)}
             />
           )}
         </SheetContent>

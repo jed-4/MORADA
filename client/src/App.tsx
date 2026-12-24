@@ -152,7 +152,6 @@ const ProjectTeam = lazy(() => import("@/pages/ProjectTeam"));
 const PurchaseOrders = lazy(() => import("@/pages/PurchaseOrders"));
 const PurchaseOrderDetail = lazy(() => import("@/pages/PurchaseOrderDetail"));
 const ProjectChecklists = lazy(() => import("@/pages/ProjectChecklists"));
-const ChecklistInstanceDetail = lazy(() => import("@/pages/ChecklistInstanceDetail"));
 const ProjectFiles = lazy(() => import("@/pages/ProjectFiles"));
 const ProjectActivity = lazy(() => import("@/pages/ProjectActivity"));
 const LabourEstimate = lazy(() => import("@/pages/LabourEstimate"));
@@ -223,6 +222,7 @@ function Router() {
       <Route path="/business" component={Business} />
       <Route path="/business/projects" component={Business} />
       <Route path="/business/tasks" component={Business} />
+      <Route path="/business/checklists">{() => <Redirect to="/checklist-templates" replace />}</Route>
       <Route path="/business/calendar" component={Business} />
       <Route path="/business/schedule" component={Business} />
       <Route path="/business/files" component={Business} />
@@ -274,7 +274,10 @@ function Router() {
       <Route path="/projects/:projectId/bills/:id" component={BillDetail} />
       <Route path="/projects/:projectId/client-invoices/new" component={ClientInvoiceDetailRoute} />
       <Route path="/projects/:projectId/client-invoices/:invoiceId" component={ClientInvoiceDetailRoute} />
-      <Route path="/projects/:projectId/checklists/:checklistId" component={ChecklistInstanceDetail} />
+      {/* One group used to have its own page. */}
+      <Route path="/projects/:projectId/checklists/:checklistId">
+        {(p) => <Redirect to={`/projects/${p.projectId}/checklists?group=${p.checklistId}`} replace />}
+      </Route>
       
       {/* Tab routes - all render inline within Dashboard/CustomizableProjectOverview */}
       <Route path="/projects/:projectId" component={Dashboard} />
@@ -395,7 +398,7 @@ function Router() {
       {user?.isPlatformStaff && (
         <Route path="/suggestions-review" component={SuggestionsReview} />
       )}
-      <Route path="/checklists">{() => <ComingSoonPage section="checklists" />}</Route>
+      <Route path="/checklists">{() => <Redirect to="/checklist-templates" replace />}</Route>
       <Route path="/emails" component={EmailLog} />
       <Route path="/crm">{() => <ComingSoonPage section="crm" />}</Route>
       <Route path="/business-team">{() => <ComingSoonPage section="business-team" />}</Route>
