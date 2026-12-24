@@ -8,6 +8,7 @@ import { noGoogleAccountMessage } from './userEmail';
 import { OAuth2Client } from 'google-auth-library';
 import * as signature from 'cookie-signature';
 import { registerAppleAuthRoutes } from './appleAuth';
+import { isAllowedMobileRedirect, mobileRedirectWith } from './mobileRedirect';
 import { registerAccountDeletionRoutes } from './accountDeletion';
 import { impersonationExpiry, impersonationReadOnlyGuard } from './impersonation';
 import { guardSessionIdentity } from './sessionIdentityGuard';
@@ -228,6 +229,13 @@ export async function setupAuth(app: Express) {
       return res.status(500).json({ message: 'Google OAuth not configured' });
     }
 
+    const isMobileFlow = req.query.mobile === 'true';
+    const mobileRedirectUri = req.query.redirect_uri;
+    if (isMobileFlow && mobileRedirectUri !== undefined && !isAllowedMobileRedirect(mobileRedirectUri)) {
+      console.warn('[Auth] Mobile sign-in refused: redirect_uri is not the app');
+      return res.status(400).json({ message: 'Invalid redirect address' });
+    }
+
     // Use https in production (behind proxy) or respect x-forwarded-proto header
     const protocol = req.get('x-forwarded-proto') || req.protocol;
     const redirectUri = `${protocol}://${req.get('host')}/api/auth/google/callback`;
@@ -256,10 +264,11 @@ export async function setupAuth(app: Express) {
       (req.session as any).authRedirect = redirectTo;
     }
 
-    const isMobileFlow = req.query.mobile === 'true';
+    // Start clean: an earlier attempt that was abandoned leaves these behind.
+    delete (req.session as any).mobileOAuth;
+    delete (req.session as any).mobileRedirectUri;
     if (isMobileFlow) {
       (req.session as any).mobileOAuth = true;
-      const mobileRedirectUri = req.query.redirect_uri as string;
       if (mobileRedirectUri) {
         (req.session as any).mobileRedirectUri = mobileRedirectUri;
       }
@@ -289,13 +298,7 @@ export async function setupAuth(app: Express) {
       const isMobileOAuth = (req.session as any).mobileOAuth;
       const mobileRedirectUri = (req.session as any).mobileRedirectUri;
 
-      const getMobileRedirect = (params: string) => {
-        if (mobileRedirectUri) {
-          const separator = mobileRedirectUri.includes('?') ? '&' : '?';
-          return `${mobileRedirectUri}${separator}${params}`;
-        }
-        return `buildpro://auth?${params}`;
-      };
+      const getMobileRedirect = (params: string) => mobileRedirectWith(mobileRedirectUri, params);
 
       const errorRedirect = (errCode: string) => {
         if (isMobileOAuth) {
@@ -433,6 +436,13 @@ export async function setupAuth(app: Express) {
       });
     } catch (error) {
       console.error('[Auth] Google callback error:', error);
+      // On a phone, go back to the app rather than strand them on the web login.
+      const { mobileOAuth, mobileRedirectUri } = req.session as any;
+      if (mobileOAuth) {
+        delete (req.session as any).mobileOAuth;
+        delete (req.session as any).mobileRedirectUri;
+        return res.redirect(mobileRedirectWith(mobileRedirectUri, 'error=callback_failed'));
+      }
       res.redirect('/auth?error=callback_failed');
     }
   });
