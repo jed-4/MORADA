@@ -221,7 +221,7 @@ export default function AuthPage() {
             {errorParam === 'callback_failed' && 'Authentication callback failed. Please try again.'}
             {errorParam === 'session_failed' && 'Session creation failed. Please try again.'}
             {errorParam === 'terms_required' &&
-              'To create an account with Google, please accept the Terms of Service and Privacy Policy below, then continue with Google.'}
+              'No Morada account uses that Google email. If you already have an account, go to Login and try another Google account. To create a new one, accept the Terms of Service and Privacy Policy below, then continue with Google.'}
             {errorParam === 'invalid_state' && 'Security check failed. Please try logging in again.'}
             {!['google_auth_failed', 'callback_failed', 'session_failed', 'invalid_state', 'terms_required'].includes(errorParam) && 'An error occurred. Please try again.'}
           </div>
