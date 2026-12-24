@@ -4,9 +4,11 @@ import type { Express, RequestHandler, Request, Response, NextFunction } from 'e
 import connectPg from 'connect-pg-simple';
 import { storage } from './storage';
 import { PasswordUtils } from './utils/auth';
+import { noGoogleAccountMessage } from './userEmail';
 import { OAuth2Client } from 'google-auth-library';
 import * as signature from 'cookie-signature';
 import { registerAppleAuthRoutes } from './appleAuth';
+import { isAllowedMobileRedirect, mobileRedirectWith } from './mobileRedirect';
 import { registerAccountDeletionRoutes } from './accountDeletion';
 import { impersonationExpiry, impersonationReadOnlyGuard } from './impersonation';
 import { guardSessionIdentity } from './sessionIdentityGuard';
@@ -227,6 +229,13 @@ export async function setupAuth(app: Express) {
       return res.status(500).json({ message: 'Google OAuth not configured' });
     }
 
+    const isMobileFlow = req.query.mobile === 'true';
+    const mobileRedirectUri = req.query.redirect_uri;
+    if (isMobileFlow && mobileRedirectUri !== undefined && !isAllowedMobileRedirect(mobileRedirectUri)) {
+      console.warn('[Auth] Mobile sign-in refused: redirect_uri is not the app');
+      return res.status(400).json({ message: 'Invalid redirect address' });
+    }
+
     // Use https in production (behind proxy) or respect x-forwarded-proto header
     const protocol = req.get('x-forwarded-proto') || req.protocol;
     const redirectUri = `${protocol}://${req.get('host')}/api/auth/google/callback`;
@@ -255,10 +264,11 @@ export async function setupAuth(app: Express) {
       (req.session as any).authRedirect = redirectTo;
     }
 
-    const isMobileFlow = req.query.mobile === 'true';
+    // Start clean: an earlier attempt that was abandoned leaves these behind.
+    delete (req.session as any).mobileOAuth;
+    delete (req.session as any).mobileRedirectUri;
     if (isMobileFlow) {
       (req.session as any).mobileOAuth = true;
-      const mobileRedirectUri = req.query.redirect_uri as string;
       if (mobileRedirectUri) {
         (req.session as any).mobileRedirectUri = mobileRedirectUri;
       }
@@ -267,7 +277,9 @@ export async function setupAuth(app: Express) {
     const authUrl = oauth2Client.generateAuthUrl({
       access_type: 'offline',
       scope: ['openid', 'email', 'profile'],
-      prompt: 'consent',
+      // Always show the account picker: a phone signed in to one Google
+      // account would otherwise reuse it without asking.
+      prompt: 'select_account consent',
       state,
     });
 
@@ -286,19 +298,13 @@ export async function setupAuth(app: Express) {
       const isMobileOAuth = (req.session as any).mobileOAuth;
       const mobileRedirectUri = (req.session as any).mobileRedirectUri;
 
-      const getMobileRedirect = (params: string) => {
-        if (mobileRedirectUri) {
-          const separator = mobileRedirectUri.includes('?') ? '&' : '?';
-          return `${mobileRedirectUri}${separator}${params}`;
-        }
-        return `buildpro://auth?${params}`;
-      };
+      const getMobileRedirect = (params: string) => mobileRedirectWith(mobileRedirectUri, params);
 
       const errorRedirect = (errCode: string) => {
         if (isMobileOAuth) {
           delete (req.session as any).mobileOAuth;
           delete (req.session as any).mobileRedirectUri;
-          return res.redirect(getMobileRedirect(`error=${errCode}`));
+          return res.redirect(getMobileRedirect(`error=${encodeURIComponent(errCode)}`));
         }
         return res.redirect(`/auth?error=${errCode}`);
       };
@@ -356,7 +362,8 @@ export async function setupAuth(app: Express) {
       // Find or create user
       let user = await storage.getUserByGoogleId(googleId);
 
-      if (!user && email) {
+      // Only an address Google has verified may claim an existing account.
+      if (!user && email && payload.email_verified) {
         // Check if user exists by email (link Google to existing account)
         user = await storage.getUserByEmail(email);
         if (user) {
@@ -378,7 +385,9 @@ export async function setupAuth(app: Express) {
         // checkbox), so refuse rather than stamp a consent never given.
         if (!termsAccepted) {
           console.warn(`[Auth] Google signup refused — terms not accepted: ${email}`);
-          return errorRedirect('terms_required');
+          // The phone can't take consent and shows the error as is, so send it
+          // a sentence. The web page has its own wording for the code.
+          return errorRedirect(isMobileOAuth ? noGoogleAccountMessage(email) : 'terms_required');
         }
         user = await storage.createUser({
           email: email || null,
@@ -427,6 +436,13 @@ export async function setupAuth(app: Express) {
       });
     } catch (error) {
       console.error('[Auth] Google callback error:', error);
+      // On a phone, go back to the app rather than strand them on the web login.
+      const { mobileOAuth, mobileRedirectUri } = req.session as any;
+      if (mobileOAuth) {
+        delete (req.session as any).mobileOAuth;
+        delete (req.session as any).mobileRedirectUri;
+        return res.redirect(mobileRedirectWith(mobileRedirectUri, 'error=callback_failed'));
+      }
       res.redirect('/auth?error=callback_failed');
     }
   });
@@ -461,7 +477,8 @@ export async function setupAuth(app: Express) {
 
       let user = await storage.getUserByGoogleId(googleId);
 
-      if (!user && email) {
+      // Only an address Google has verified may claim an existing account.
+      if (!user && email && payload.email_verified) {
         user = await storage.getUserByEmail(email);
         if (user) {
           await storage.linkGoogleAccount(user.id, googleId);
@@ -475,7 +492,7 @@ export async function setupAuth(app: Express) {
         if (req.body?.agreeToTerms !== true) {
           console.warn(`[Auth] Mobile Google signup refused — terms not accepted: ${email}`);
           return res.status(403).json({
-            message: 'You must accept the Terms of Service and Privacy Policy to create an account',
+            message: noGoogleAccountMessage(email),
             code: 'terms_required',
           });
         }
