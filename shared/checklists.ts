@@ -68,9 +68,12 @@ export function itemProgress(items: { status?: string | null; parentItemId?: str
   return { done: top.filter(isItemDone).length, total: top.length };
 }
 
-/** "07. Send Deposit", "3) Frame", "1.2 Footings": the title brings its own number. */
+/**
+ * "07. Send Deposit", "05 Confirm approval", "3) Frame", "1.2 Footings", "4.Slab":
+ * the title brings its own number. "90mm studs" and "10-12mm gap" are sizes.
+ */
 export const hasOwnNumber = (title: string): boolean =>
-  /^\s*\d+(\.\d+)*\s?[.):-](\s|$)/.test(title) || /^\s*\d+(\.\d+)+\s/.test(title);
+  /^\s*\d+(\.\d+)*(\s|$|\s?[.):–-](\s|$)|[.):][A-Za-z])/.test(title);
 
 /** The number to print before an item, or null when its title already has one. */
 export const itemNumber = (title: string, index: number): string | null => (hasOwnNumber(title) ? null : `${index + 1}.`);
