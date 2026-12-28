@@ -2,7 +2,7 @@
  * A schedule's baselines: snapshots of the dates as they were, to see how far
  * things have moved since. Save one, compare with one, rename or delete it.
  */
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Bookmark, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import type { ScheduleBaseline } from "@shared/schema";
@@ -29,6 +29,8 @@ export function BaselineManager({ open, onOpenChange, scheduleId, baselines, act
   const { toast } = useToast();
   const [name, setName] = useState("");
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+  /** Picked from the menu, and waiting for it to close. */
+  const toRename = useRef<{ id: string; name: string } | null>(null);
   const [deleting, setDeleting] = useState<ScheduleBaseline | null>(null);
   const today = `Baseline ${new Date().toLocaleDateString("en-AU")}`;
 
@@ -62,7 +64,12 @@ export function BaselineManager({ open, onOpenChange, scheduleId, baselines, act
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="max-w-md" data-testid="baseline-manager">
+        <DialogContent
+          className="max-w-md"
+          // Escape gives up on a new name first, and closes the window after that.
+          onEscapeKeyDown={(e) => { if (renaming) { e.preventDefault(); setRenaming(null); } }}
+          data-testid="baseline-manager"
+        >
           <DialogHeader>
             <DialogTitle>Baselines</DialogTitle>
             <DialogDescription>Save the dates as they are now, then compare to see what has moved.</DialogDescription>
@@ -87,10 +94,7 @@ export function BaselineManager({ open, onOpenChange, scheduleId, baselines, act
                           onFocus={(e) => e.target.select()}
                           onChange={(e) => setRenaming({ id: b.id, name: e.target.value })}
                           onBlur={commitRename}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") commitRename();
-                            if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setRenaming(null); }
-                          }}
+                          onKeyDown={(e) => { if (e.key === "Enter") commitRename(); }}
                           data-testid="input-rename-baseline"
                         />
                       ) : (
@@ -107,9 +111,18 @@ export function BaselineManager({ open, onOpenChange, scheduleId, baselines, act
                       <DropdownMenuTrigger asChild>
                         <button type="button" aria-label={`More for ${b.name}`} className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-foreground" data-testid={`button-baseline-menu-${b.id}`}><MoreHorizontal className="h-4 w-4" /></button>
                       </DropdownMenuTrigger>
-                      {/* The name box takes the focus, so the menu mustn't take it back as it closes. */}
-                      <DropdownMenuContent align="end" onCloseAutoFocus={(e) => e.preventDefault()}>
-                        <DropdownMenuItem onClick={() => setRenaming({ id: b.id, name: b.name })} data-testid="menu-rename-baseline"><Pencil className="mr-2 h-3.5 w-3.5" />Rename</DropdownMenuItem>
+                      {/* The name box opens once the menu has gone. Any sooner and the menu keeps the
+                          focus, and the new name is typed into the box for a new baseline. */}
+                      <DropdownMenuContent
+                        align="end"
+                        onCloseAutoFocus={(e) => {
+                          if (!toRename.current) return;
+                          e.preventDefault();
+                          setRenaming(toRename.current);
+                          toRename.current = null;
+                        }}
+                      >
+                        <DropdownMenuItem onClick={() => { toRename.current = { id: b.id, name: b.name }; }} data-testid="menu-rename-baseline"><Pencil className="mr-2 h-3.5 w-3.5" />Rename</DropdownMenuItem>
                         <DropdownMenuItem onClick={() => setDeleting(b)} className="text-destructive" data-testid="menu-delete-baseline"><Trash2 className="mr-2 h-3.5 w-3.5" />Delete</DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>
