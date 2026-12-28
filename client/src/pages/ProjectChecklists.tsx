@@ -29,8 +29,8 @@ import { attachmentsOf, CHECKLIST_STATUSES, inChecklistView, isItemDone, isPastD
 import { auDate, dayKey } from "@shared/auDate";
 import { compareCreatedAt, compareNumberedNames } from "@shared/utils";
 import {
-  BAND, DANGER, EditableTitle, FAINT, Initials, InlineInput, INK, MENU_ITEM, ON_HOVER, PersonList, PLUM, PriorityPill, ResultPill,
-  ROW_HOVER, ROW_ICON, ROW_LINE, SignedPill, SlimBar, SOFT, StatusPill, useAfterMenu, ViewPills, type Person,
+  BAND, DANGER, EditableTitle, FAINT, GROUP_BAND, Initials, InlineInput, INK, MENU_ITEM, ON_HOVER, PersonList, PLUM, PriorityPill, Progress, ResultPill,
+  ROW_HOVER, ROW_ICON, ROW_LINE, SignedPill, SOFT, StatusPill, useAfterMenu, ViewPills, type Person,
 } from "@/components/checklists/checklistBits";
 import { checklistActions as act, fetchGroupItems, useGroupItems, useProjectChecklists, type ChecklistRow, type GroupRow, type ItemRow } from "@/components/checklists/checklistData";
 import { ChecklistItemList } from "@/components/checklists/ChecklistItemList";
@@ -207,7 +207,7 @@ export default function ProjectChecklists() {
       ) : (
         <>
           <PageToolbar
-            search={<ToolbarSearchInput value={search} onChange={setSearch} placeholder="Search checklists" className="md:w-[210px]" testId="input-search" />}
+            search={<ToolbarSearchInput value={search} onChange={setSearch} placeholder={phone ? "Search..." : "Search checklists"} className="md:w-[210px]" testId="input-search" />}
             filter={(
               <ResponsivePanel open={filterOpen} onOpenChange={setFilterOpen} title="Filter" align="start" width={240} trigger={<ToolbarIconButton icon={Filter} label="Filter" count={filters || undefined} data-testid="button-filter" />}>
                 <FilterList title="Status" value={status} onPick={setStatus} options={[{ id: "all", label: "Any status" }, ...CHECKLIST_STATUSES]} />
@@ -326,26 +326,29 @@ function GroupSection({ group, shared, closed, onToggle, openLists, onToggleList
   const total = group.groups.reduce((n, c) => n + c.totalCount, 0);
   const stage = stages.find((s) => s.id === group.scopeStageId);
   const hidden = group.visibility === "assignee_only";
+  const count = <span className={cn("shrink-0 text-[11px] tabular-nums", SOFT)} data-testid={`group-count-${group.id}`}>{group.groups.length} checklist{group.groups.length === 1 ? "" : "s"}</span>;
+  const lock = hidden && <Lock className={cn("h-3 w-3 shrink-0", FAINT)} aria-label="Visible to the assignee only" />;
   return (
-    <section data-testid={`group-${group.id}`}>
-      <div className={cn("group/row flex cursor-pointer items-center gap-2 border-b", ROW_LINE, BAND, phone ? "min-h-11 px-3 py-1.5" : "h-9 pl-4 pr-3")} onClick={onToggle} data-testid={`group-header-${group.id}`}>
+    <section className="group/section [&:not(:first-child)]:mt-3" data-testid={`group-${group.id}`}>
+      <div className={cn("group/row flex cursor-pointer items-center gap-x-2 border-y group-first/section:border-t-0", GROUP_BAND, phone ? "flex-wrap px-3 pb-2 pt-0.5" : "h-9 pl-4 pr-3")} onClick={onToggle} data-testid={`group-header-${group.id}`}>
         <button type="button" aria-expanded={!closed} aria-label={`${closed ? "Expand" : "Collapse"} ${group.name}`} className={cn("shrink-0", FAINT)} onClick={(e) => { e.stopPropagation(); onToggle(); }}>
           <ChevronRight className={cn("h-3.5 w-3.5 transition-transform", !closed && "rotate-90")} />
         </button>
-        <div className={cn("min-w-0", phone ? "flex-1" : "flex items-center gap-2.5")}>
+        <div className={cn("min-w-0 flex-1", !phone && "flex items-center gap-2.5")}>
           <EditableTitle value={group.name} onRename={(name) => void act.updateGroup(group.id, { name })} editing={renaming} onEditingChange={setRenaming}
-            className={cn("font-semibold", INK, phone ? "block w-full break-words text-[13px] leading-[18px]" : "truncate text-[11.5px]")} testId={`group-title-${group.id}`} />
-          <span className={cn("flex shrink-0 items-center gap-2 text-[11px] tabular-nums", FAINT)} data-testid={`group-count-${group.id}`}>
-            {group.groups.length} checklist{group.groups.length === 1 ? "" : "s"}{total > 0 && ` · ${done}/${total}`}
-            {total > 0 && !phone && <SlimBar done={done} total={total} className="w-[76px]" />}
-          </span>
+            className={cn("font-semibold", INK, phone ? "block w-full break-words py-1 text-[14px] leading-5" : "truncate text-[13px]")} testId={`group-title-${group.id}`} />
+          {!phone && count}
+          {!phone && lock}
+          {stage && !phone && <span className={cn("inline-flex min-w-0 items-center gap-1 text-[11px]", SOFT)}><Layers className="h-3 w-3 shrink-0" /><span className="truncate">{stage.name}</span></span>}
         </div>
-        {hidden && <Lock className={cn("h-3 w-3 shrink-0", FAINT)} aria-label="Visible to the assignee only" />}
-        {stage && !phone && <span className={cn("inline-flex min-w-0 items-center gap-1 text-[11px]", FAINT)}><Layers className="h-3 w-3 shrink-0" /><span className="truncate">{stage.name}</span></span>}
-        {!phone && <span className="flex-1" />}
-        <button type="button" className={cn("shrink-0 whitespace-nowrap rounded-md px-1.5 text-[11.5px] font-medium hover:bg-black/5 dark:hover:bg-white/10", PLUM, phone ? "h-9" : "h-6")} onClick={(e) => { e.stopPropagation(); setDraft((n) => n + 1); onAdding(true); }} data-testid={`add-checklist-${group.id}`}>
-          {phone ? "+ Checklist" : "+ Add checklist"}
-        </button>
+        {phone && lock}
+        {!phone && group.groups.length > 0 && <Progress done={done} total={total} testId={`group-progress-${group.id}`} />}
+        {/* As wide as a checklist row's columns from Status to Pin, so Progress lines up with theirs. */}
+        <span className={cn("flex shrink-0 justify-end", !phone && AFTER_PROGRESS)}>
+          <button type="button" className={cn("shrink-0 whitespace-nowrap rounded-md px-1.5 text-[11.5px] font-medium hover:bg-black/5 dark:hover:bg-white/10", PLUM, phone ? "h-9" : "h-6")} onClick={(e) => { e.stopPropagation(); setDraft((n) => n + 1); onAdding(true); }} data-testid={`add-checklist-${group.id}`}>
+            {phone ? "+ Checklist" : "+ Add checklist"}
+          </button>
+        </span>
         <DropdownMenu>
           <DropdownMenuTrigger asChild><button type="button" aria-label={`More for ${group.name}`} className={cn(ROW_ICON, phone && "h-9 w-8")} onClick={(e) => e.stopPropagation()} data-testid={`group-menu-${group.id}`}><MoreVertical className="h-3.5 w-3.5" /></button></DropdownMenuTrigger>
           <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()} onCloseAutoFocus={menu.onCloseAutoFocus}>
@@ -367,6 +370,7 @@ function GroupSection({ group, shared, closed, onToggle, openLists, onToggleList
             <DropdownMenuItem className={cn(MENU_ITEM, DANGER)} onSelect={() => shared.dialog({ kind: "deleteGroup", groupId: group.id })}>Delete group</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        {phone && <div className="flex w-full items-center gap-2.5 pl-[22px]">{group.groups.length > 0 && <Progress done={done} total={total} phone testId={`group-progress-${group.id}`} />}{count}</div>}
       </div>
       {!closed && (
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={({ active, over }) => {
@@ -379,12 +383,12 @@ function GroupSection({ group, shared, closed, onToggle, openLists, onToggleList
         </DndContext>
       )}
       {adding && (
-        <div className={cn("flex min-h-[42px] items-center border-b", ROW_LINE, phone ? "px-4" : "pl-[50px] pr-4")}>
+        <div className={cn("flex min-h-[42px] items-center border-b", ROW_LINE, phone ? "pl-[34px] pr-4" : "pl-[54px] pr-4")}>
           <InlineInput
             key={draft}
             initial=""
             placeholder="Checklist name"
-            className={cn("font-semibold", INK, phone ? "text-base" : "text-[13px]")}
+            className={cn("font-medium", INK, phone ? "text-base" : "text-[13px]")}
             onSave={(name) => { onAdding(false); onAdd(name); }}
             onCancel={() => onAdding(false)}
             testId="input-new-checklist"
@@ -405,10 +409,10 @@ function ChecklistSection({ checklist: c, shared, open, onToggle, canSort }: { c
 
   if (phone) {
     return (
-      <div ref={setNodeRef} className={cn("border-b px-4 py-2.5", ROW_LINE)} data-testid={`checklist-${c.id}`}>
-        <button type="button" className={cn("block w-full break-words text-left text-[14px] font-semibold leading-5", INK)} onClick={onToggle} data-testid={`checklist-title-${c.id}`}>{c.name}</button>
-        <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
-          <Progress c={c} className="w-14" />
+      <div ref={setNodeRef} className={cn("border-b py-2.5 pl-[34px] pr-4", ROW_LINE)} data-testid={`checklist-${c.id}`}>
+        <button type="button" className={cn("block w-full break-words text-left text-[14px] font-medium leading-5", INK)} onClick={onToggle} data-testid={`checklist-title-${c.id}`}>{c.name}</button>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1.5">
+          <Progress done={c.completedCount} total={c.totalCount} phone testId={`count-${c.id}`} />
           <StatusPill status={c.status} onPick={(status) => void act.updateChecklist(c.id, { status })} testId={`status-${c.id}`} />
           <PriorityPill priority={c.priority} onPick={(priority) => void act.updateChecklist(c.id, { priority })} testId={`priority-${c.id}`} />
           <DueLabel c={c} />
@@ -421,21 +425,21 @@ function ChecklistSection({ checklist: c, shared, open, onToggle, canSort }: { c
 
   return (
     <div ref={setNodeRef} style={{ transform: CSS.Translate.toString(transform), transition }} className={cn(isDragging && "relative z-10 bg-[hsl(var(--sheet))] shadow-md")} data-testid={`checklist-${c.id}`}>
-      <div className={cn("group/row group flex h-[42px] cursor-pointer items-center gap-2 border-b pl-2 pr-3", ROW_LINE, ROW_HOVER)} onClick={onToggle} data-testid={`checklist-row-${c.id}`}>
+      <div className={cn("group/row group flex h-[42px] cursor-pointer items-center gap-2 border-b pl-3 pr-3", ROW_LINE, ROW_HOVER)} onClick={onToggle} data-testid={`checklist-row-${c.id}`}>
         <button type="button" ref={setActivatorNodeRef} {...attributes} {...listeners} aria-label={`Move ${c.name}`} onClick={(e) => e.stopPropagation()}
           className={cn("flex h-6 w-3 shrink-0 cursor-grab touch-none items-center justify-center active:cursor-grabbing", FAINT, canSort ? ON_HOVER : "invisible")} data-testid={`drag-checklist-${c.id}`}><GripVertical className="h-3.5 w-3.5" /></button>
         <button type="button" aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${c.name}`} className={cn("shrink-0", FAINT)} onClick={(e) => { e.stopPropagation(); onToggle(); }} data-testid={`toggle-${c.id}`}>
           <ChevronRight className={cn("h-3.5 w-3.5 transition-transform", open && "rotate-90")} />
         </button>
-        <div className="flex min-w-0 flex-1 items-center gap-3">
-          <EditableTitle value={c.name} onRename={(name) => void act.updateChecklist(c.id, { name })} editing={renaming} onEditingChange={setRenaming} className={cn("truncate text-[13px] font-semibold", INK)} testId={`checklist-title-${c.id}`} />
-          <Progress c={c} className="w-[58px]" />
+        <div className="flex min-w-0 flex-1 items-center">
+          <EditableTitle value={c.name} onRename={(name) => void act.updateChecklist(c.id, { name })} editing={renaming} onEditingChange={setRenaming} className={cn("truncate text-[13px] font-medium", INK)} testId={`checklist-title-${c.id}`} />
         </div>
         <DueLabel c={c} />
-        <span className="flex w-[52px] shrink-0 justify-center" onClick={(e) => e.stopPropagation()}>
+        <span className="flex w-[62px] shrink-0 justify-center" onClick={(e) => e.stopPropagation()}>
           {c.signedOffAt ? <button type="button" onClick={() => shared.dialog({ kind: "signOff", checklistId: c.id })} title={`Signed off by ${c.signedOffByName}`} data-testid={`signed-${c.id}`}><SignedPill /></button>
             : c.status === "completed" && <button type="button" onClick={() => shared.exportPdf(c)} disabled={shared.exporting === c.id} className={cn("h-[18px] rounded px-1.5 text-[11px] font-medium hover:bg-black/5 dark:hover:bg-white/10", PLUM)} data-testid={`pdf-${c.id}`}>{shared.exporting === c.id ? "…" : "PDF"}</button>}
         </span>
+        <Progress done={c.completedCount} total={c.totalCount} testId={`count-${c.id}`} />
         <span className="flex w-[92px] shrink-0 justify-center"><StatusPill status={c.status} onPick={(status) => void act.updateChecklist(c.id, { status })} testId={`status-${c.id}`} /></span>
         <span className="flex w-[58px] shrink-0 justify-center"><PriorityPill priority={c.priority} onPick={(priority) => void act.updateChecklist(c.id, { priority })} testId={`priority-${c.id}`} /></span>
         <AssigneeCell c={c} people={shared.people} />
@@ -447,12 +451,8 @@ function ChecklistSection({ checklist: c, shared, open, onToggle, canSort }: { c
   );
 }
 
-const Progress = ({ c, className }: { c: ChecklistRow; className: string }) => (c.totalCount === 0 ? null : (
-  <span className="flex shrink-0 items-center gap-2">
-    <SlimBar done={c.completedCount} total={c.totalCount} className={className} />
-    <span className={cn("text-[11.5px] tabular-nums", SOFT)} data-testid={`count-${c.id}`}>{c.completedCount}/{c.totalCount}</span>
-  </span>
-));
+/** Status 92 + Priority 58 + Assignee 28 + Pin 24, and the three 8px gaps between them. */
+const AFTER_PROGRESS = "w-[226px]";
 
 function DueLabel({ c }: { c: ChecklistRow }) {
   if (!c.dueDate) return null;
@@ -649,7 +649,7 @@ function PhoneChecklist({ checklist: c, group, shared, onBack }: { checklist: Ch
         <div className="px-2">
           <EditableTitle value={c.name} onRename={(name) => void act.updateChecklist(c.id, { name })} className={cn("block w-full break-words text-[17px] font-semibold leading-6", INK)} testId="phone-title" />
           <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
-            <Progress c={c} className="w-14" />
+            <Progress done={c.completedCount} total={c.totalCount} phone testId={`count-${c.id}`} />
             <StatusPill status={c.status} onPick={(status) => void act.updateChecklist(c.id, { status })} testId={`status-${c.id}`} />
             <PriorityPill priority={c.priority} onPick={(priority) => void act.updateChecklist(c.id, { priority })} testId={`priority-${c.id}`} />
             <DueLabel c={c} />

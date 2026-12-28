@@ -13,6 +13,8 @@ export const PLUM = "text-[#5E4479] dark:text-[#C9B8DC]";
 export const DANGER = "text-[#AE3737] dark:text-[#F0A09A]";
 export const ROW_LINE = "border-[#EFECE6] dark:border-[hsl(var(--sheet-border))]";
 export const BAND = "bg-[#FAF8F5] dark:bg-[hsl(var(--mdt-group))]";
+/** A group's own header: richer than BAND, so each group starts clearly. */
+export const GROUP_BAND = "border-[#DFDBD2] bg-[#F3EFE8] dark:border-[#4A4640] dark:bg-[#38342F]";
 export const ROW_HOVER = "hover:bg-[#FAF8F5] dark:hover:bg-[hsl(var(--mdt-hover))]";
 export const ROW_PICKED = "bg-[#F7F4FA] dark:bg-[hsl(var(--mdt-selected))]";
 const NEUTRAL = "bg-[#F2EFE9] text-[#6B6561] dark:bg-white/10 dark:text-[#CFC9C2]";
@@ -69,6 +71,19 @@ export function SlimBar({ done, total, className }: { done: number; total: numbe
   return (
     <span className={cn("block h-[5px] shrink-0 overflow-hidden rounded-full bg-[#EAE6DF] dark:bg-white/15", className)} aria-hidden>
       <span className={cn("block h-full rounded-full transition-[width] duration-300", total > 0 && done >= total ? "bg-[#3B8160]" : "bg-[#87749A]")} style={{ width: `${pct}%` }} />
+    </span>
+  );
+}
+
+/**
+ * Bar and count at one fixed width, so they stack into a column down the page.
+ * Group headers and checklist rows both use it.
+ */
+export function Progress({ done, total, phone, testId }: { done: number; total: number; phone?: boolean; testId?: string }) {
+  return (
+    <span className="flex shrink-0 items-center gap-2" data-testid="progress">
+      <SlimBar done={done} total={total} className="w-16" />
+      <span className={cn("text-right text-[11.5px] tabular-nums", phone ? "min-w-[36px]" : "min-w-[46px]", SOFT)} data-testid={testId}>{done}/{total}</span>
     </span>
   );
 }

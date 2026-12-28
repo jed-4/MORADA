@@ -294,7 +294,7 @@ export default function ChecklistTemplates() {
         sorts={sorts}
         search={searchTerm}
         onSearch={setSearchTerm}
-        searchPlaceholder="Search checklists"
+        searchPlaceholder={isMobile ? "Search..." : "Search checklists"}
         testIdPrefix="templates"
         actions={
           <>

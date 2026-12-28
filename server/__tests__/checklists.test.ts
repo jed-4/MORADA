@@ -19,10 +19,11 @@ assert.equal(effectiveStatus({ status: "in_progress", statusManual: true }, 5, 5
 assert.equal(effectiveStatus({ status: "completed", statusManual: false }, 0, 0), "completed");
 
 // A title with its own number doesn't get a second one.
-for (const t of ["07. Send Deposit", "3) Frame", "1.2 Footings", "01 - Pre-start", "4: Slab"]) assert.ok(hasOwnNumber(t), t);
-for (const t of ["Check slab", "3 coats of paint", "2 x hold-downs", "90mm studs"]) assert.ok(!hasOwnNumber(t), t);
+for (const t of ["07. Send Deposit", "3) Frame", "1.2 Footings", "01 - Pre-start", "4: Slab", "05 Confirm HCBF Approval", "12.Order trusses", "3 coats of paint", "7"]) assert.ok(hasOwnNumber(t), t);
+for (const t of ["Check slab", "90mm studs", "10-12mm gap", "1.5m clearance"]) assert.ok(!hasOwnNumber(t), t);
 assert.equal(itemNumber("Check slab", 27), "28.");
 assert.equal(itemNumber("07. Send Deposit", 3), null);
+assert.equal(itemNumber("05 Confirm HCBF Approval", 29), null);
 
 // Sub-items nest one level and don't count towards the checklist.
 const item = (id: string, order: number, parentItemId: string | null = null, status = "pending") => ({ id, order, parentItemId, status, description: id });
