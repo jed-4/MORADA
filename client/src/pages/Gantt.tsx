@@ -68,9 +68,11 @@ import { AssigneeSelect } from "@/components/AssigneeSelect";
 import type { ScheduleItem } from "@shared/schema";
 import { useWeekStartDay } from "@/hooks/useWeekStartDay";
 
-const PHASE_ROW = 32;
-const TASK_ROW = 38;
-const BAR_HEIGHT = 24;
+/** Row and bar heights. The table and the timeline both read these, so a row is the same height on each side. */
+const PHASE_ROW = 26;
+const TASK_ROW = 28;
+const BAR_HEIGHT = 18;
+const GROUP_BAR_HEIGHT = 14;
 /** How far each level steps in. */
 const INDENT = 16;
 /** Lit on both sides of the divider at once (hoverRow). */
@@ -1395,7 +1397,8 @@ export default function Gantt({ onEditItem, isTemplate = false }: GanttProps = {
   scrollToTodayNow.current = scrollToToday;
 
   useEffect(() => {
-    if (!ganttInitialScrollRef.current && allItems.length > 0 && viewportWidth > 0 && timelineRef.current) {
+    // Once the saved scale is in: a change of scale straight after this left the chart on the wrong dates.
+    if (!ganttInitialScrollRef.current && preferencesLoaded && allItems.length > 0 && viewportWidth > 0 && timelineRef.current) {
       ganttInitialScrollRef.current = true;
       const today = new Date();
       const todayInRange = today >= dataStart && today <= dataEnd;
@@ -1410,7 +1413,7 @@ export default function Gantt({ onEditItem, isTemplate = false }: GanttProps = {
         });
       }
     }
-  }, [allItems, scrollToToday, dataStart, dataEnd, timelineStart, pixelsPerDay, viewportWidth]);
+  }, [allItems, scrollToToday, dataStart, dataEnd, timelineStart, pixelsPerDay, viewportWidth, preferencesLoaded]);
 
   useEffect(() => {
     if (contextMenu && contextMenuRef.current) {
@@ -2113,23 +2116,23 @@ export default function Gantt({ onEditItem, isTemplate = false }: GanttProps = {
 
                       if (colId === 'assignee') return (
                         <div key="assignee" style={{ width: columnWidths.assignee }} className="flex items-center justify-center flex-shrink-0 px-1">
-                          {!hasChildren ? (
+                          {/* In View mode it's part of the row: a click picks the row out, a double-click opens it. */}
+                          {!hasChildren && locked ? (
+                            item.assignedToName ? <span className="flex" data-testid={`assignee-${item.id}`}><TradeAvatar name={item.assignedToName} size={20} /></span> : null
+                          ) : !hasChildren ? (
                             <Popover 
                               open={assigneePopoverItemId === item.id} 
-                              onOpenChange={(open) => {
-                                if (schedule?.status === 'locked') return;
-                                setAssigneePopoverItemId(open ? item.id : null);
-                              }}
+                              onOpenChange={(open) => setAssigneePopoverItemId(open ? item.id : null)}
                             >
                               <Tooltip delayDuration={500}>
                                 <TooltipTrigger asChild>
                                   <PopoverTrigger asChild>
                                     <button 
-                                      className={`${locked ? 'cursor-pointer' : ''} flex items-center justify-center w-full h-full`}
-                                      onClick={(e) => { e.stopPropagation(); if (locked) { e.preventDefault(); handleEditItem(item); } }}
+                                      className="flex h-full w-full items-center justify-center"
+                                      onClick={(e) => e.stopPropagation()}
                                       data-testid={`assignee-trigger-${item.id}`}
                                     >
-                                      {item.assignedToName ? <TradeAvatar name={item.assignedToName} /> : (
+                                      {item.assignedToName ? <TradeAvatar name={item.assignedToName} size={20} /> : (
                                         <div className="w-5 h-5 rounded-full border border-dashed border-muted-foreground/40 flex items-center justify-center opacity-0 group-hover:opacity-60 transition-opacity">
                                           <Plus className="w-3 h-3 text-muted-foreground/60" />
                                         </div>
@@ -2324,7 +2327,7 @@ export default function Gantt({ onEditItem, isTemplate = false }: GanttProps = {
                 const look = scheduleItemLook(item, statusOptions);
                 // A milestone or a claim is a moment, not a stretch of work.
                 const isMoment = !hasChildren && barDuration <= 1 && (item.type === 'milestone' || item.type === 'invoice');
-                const nameFitsInBar = !isMoment && item.name.length * 6.4 + 16 <= barWidth;
+                const nameFitsInBar = !isMoment && item.name.length * 6.9 + 16 <= barWidth;
                 const rowHeight = rowHeights[rowIndex];
 
                 const displayProgress = progressDrag?.itemId === item.id 
@@ -2343,8 +2346,8 @@ export default function Gantt({ onEditItem, isTemplate = false }: GanttProps = {
                     <div
                       className="absolute"
                       style={{
-                        height: hasChildren ? 16 : BAR_HEIGHT,
-                        top: (rowHeight - (hasChildren ? 16 : BAR_HEIGHT)) / 2,
+                        height: hasChildren ? GROUP_BAR_HEIGHT : BAR_HEIGHT,
+                        top: (rowHeight - (hasChildren ? GROUP_BAR_HEIGHT : BAR_HEIGHT)) / 2,
                         left: `${barStart}px`,
                         width: `${barWidth}px`,
                         opacity: critical && !isCritical ? 0.35 : isMoving && dragging?.id !== item.id ? 0.8 : 1,
@@ -2422,7 +2425,7 @@ export default function Gantt({ onEditItem, isTemplate = false }: GanttProps = {
                         )}
                         
                         {nameFitsInBar && !hasChildren && (
-                          <span className="pointer-events-none relative z-[1] truncate px-2 text-[11px] font-medium">
+                          <span className="pointer-events-none relative z-[1] truncate px-2 text-xs font-medium leading-[18px]">
                             {item.name}
                           </span>
                         )}
@@ -2516,11 +2519,11 @@ export default function Gantt({ onEditItem, isTemplate = false }: GanttProps = {
                         <Tooltip delayDuration={150}>
                           <TooltipTrigger asChild>
                             <div
-                              className="absolute z-20 h-[7px]"
-                              style={{ left: getPosition(from), width: Math.max(4, (differenceInCalendarDays(to, from) + 1) * pixelsPerDay), top: rowHeight - 7 }}
+                              className="absolute z-20 h-[5px]"
+                              style={{ left: getPosition(from), width: Math.max(4, (differenceInCalendarDays(to, from) + 1) * pixelsPerDay), top: rowHeight - 5 }}
                               data-testid={`baseline-${item.id}`}
                             >
-                              <div className="mt-px h-1 rounded-[2px] border border-primary/60 bg-[repeating-linear-gradient(135deg,hsl(var(--primary)/0.45)_0_2px,transparent_2px_4px)]" />
+                              <div className="mt-px h-[3px] rounded-[2px] border border-primary/60 bg-[repeating-linear-gradient(135deg,hsl(var(--primary)/0.45)_0_2px,transparent_2px_4px)]" />
                             </div>
                           </TooltipTrigger>
                           <TooltipContent side="bottom" className="text-xs">
@@ -2536,7 +2539,7 @@ export default function Gantt({ onEditItem, isTemplate = false }: GanttProps = {
                         className="pointer-events-none absolute inset-y-0 z-20 flex items-center"
                         style={{ left: (isMoment ? barStart + barWidth / 2 + 6 : barStart + barWidth) + 8, opacity: critical && !isCritical ? 0.45 : 1 }}
                       >
-                        <span className={cn("whitespace-nowrap text-[11px] font-medium", isMoment && "text-[#5E4479] dark:text-[#D5CAE0]")}>
+                        <span className={cn("whitespace-nowrap text-xs font-medium", isMoment && "text-[#5E4479] dark:text-[#D5CAE0]")}>
                           {item.name}
                         </span>
                       </div>
