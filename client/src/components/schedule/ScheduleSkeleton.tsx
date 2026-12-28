@@ -24,15 +24,15 @@ export function ScheduleSkeleton({ toolbar = true }: { toolbar?: boolean }) {
       )}
       <div className="h-11 flex-shrink-0 border-b border-[hsl(var(--sheet-border))]" />
       {ROWS.map(([phase, name, start, width], i) => (
-        <div key={i} className={cn("flex flex-shrink-0 items-center border-b border-[hsl(var(--sheet-border)/0.6)]", phase ? "h-8 bg-[hsl(var(--mdt-hover))]" : "h-[38px]")}>
+        <div key={i} className={cn("flex flex-shrink-0 items-center border-b border-[hsl(var(--sheet-border)/0.6)]", phase ? "h-[26px] bg-[hsl(var(--mdt-hover))]" : "h-7")}>
           <div className="flex w-full flex-shrink-0 items-center gap-3 px-3.5 sm:w-[440px] sm:border-r sm:border-[hsl(var(--sheet-border))] sm:self-stretch">
             <div className={cn(bone, "h-3")} style={{ width: name }} />
             <div className="flex-1" />
             {!phase && <div className={cn(bone, "h-4 w-16")} />}
-            {!phase && <div className={cn(bone, "h-[22px] w-[22px] rounded-full")} />}
+            {!phase && <div className={cn(bone, "h-5 w-5 rounded-full")} />}
           </div>
           <div className="relative hidden h-full flex-1 sm:block">
-            <div className={cn(bone, "absolute top-1/2 -translate-y-1/2", phase ? "h-1" : "h-6 rounded-[5px]")} style={{ left: `${start}%`, width: `${width}%` }} />
+            <div className={cn(bone, "absolute top-1/2 -translate-y-1/2", phase ? "h-1" : "h-[18px] rounded-[5px]")} style={{ left: `${start}%`, width: `${width}%` }} />
           </div>
         </div>
       ))}
