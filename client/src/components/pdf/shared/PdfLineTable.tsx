@@ -181,12 +181,14 @@ export function PdfLineTable<T>({
   // A right-aligned column needs a gutter on its LEFT, or a squeezed header
   // runs into its neighbour ("Unit PriceMkup %"). Figures are shorter than
   // their headers, so the gap only ever shows up in the header row.
-  const cell = (align: "left" | "right", width?: number) => ({
+  const cell = (align: "left" | "right", width?: number, afterRight = false) => ({
     width,
     flex: width ? undefined : 1,
     textAlign: align,
     paddingRight: align === "right" ? 0 : 6,
-    paddingLeft: align === "right" ? 5 : 0,
+    // Straight after a right-aligned column (a unit after a quantity) the two
+    // would touch and read as one word: "40each".
+    paddingLeft: align === "right" ? 5 : afterRight ? 10 : 0,
   });
 
   /**
@@ -308,11 +310,11 @@ export function PdfLineTable<T>({
                   {renderText?.(row)}
                 </View>
               )}
-              {columns.map((c) => (
+              {columns.map((c, ci) => (
                 <Text
                   key={c.key}
                   style={{
-                    ...cell(c.align, widthOf(c)),
+                    ...cell(c.align, widthOf(c), columns[ci - 1]?.align === "right"),
                     fontSize: squeeze < 1 ? PDF_TYPE.caption + 0.5 : PDF_TYPE.tableCell,
                     color: PDF_COLORS.ink,
                   }}
@@ -365,11 +367,11 @@ export function PdfLineTable<T>({
             {textHeader}
           </Text>
         )}
-        {columns.map((c) => (
+        {columns.map((c, ci) => (
           <Text
             key={c.key}
             style={{
-              ...cell(c.align, widthOf(c)),
+              ...cell(c.align, widthOf(c), columns[ci - 1]?.align === "right"),
               fontFamily: PDF_FONT_FAMILY,
               fontWeight: PDF_WEIGHT.semibold,
               fontSize: PDF_TYPE.tableHeader,

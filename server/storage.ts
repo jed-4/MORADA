@@ -157,7 +157,8 @@ function takeoffEstimateFilter(estimateId: string | null | undefined) {
   return eq(schema.takeoffMeasurements.estimateId, estimateId);
 }
 import { computeBillTotalsCents, billLineExGstCents } from "@shared/billTotals";
-import { deriveRfqStatus } from "@shared/rfqStatus";
+import { statusOfRfq } from "@shared/rfqStatus";
+import { quoteBelongsTo } from "@shared/rfqSummary";
 import { pickSchedule } from "@shared/schedulePick";
 import { DEFAULT_RFQ_REMINDER_TEMPLATES } from "@shared/schema";
 import { DEFAULT_PROPOSAL_REMINDER_TEMPLATES } from "@shared/proposalReminders";
@@ -17367,7 +17368,7 @@ export class DbStorage implements IStorage {
     }
   }
 
-  async createRFQQuote(quote: InsertRfqQuote): Promise<RfqQuote> {
+  async createRFQQuote(quote: InsertRfqQuote, recipientId?: string | null): Promise<RfqQuote> {
     try {
       const newQuotes = await db.insert(schema.rfqQuotes)
         .values(quote)
@@ -17377,7 +17378,7 @@ export class DbStorage implements IStorage {
       // that, the RFQ off "out for quote". Doing it here means it holds for
       // every entry path — the upload dialog, the portal, and (later) an
       // emailed quote read by the AI reader.
-      await this.linkQuoteToRecipient(created);
+      await this.linkQuoteToRecipient(created, recipientId);
       await this.recomputeRfqStatus(created.rfqId);
       return created;
     } catch (error) {
@@ -17389,18 +17390,38 @@ export class DbStorage implements IStorage {
   // Attach a quote to its recipient row and advance that recipient's state.
   // Matches on supplierId first and falls back to a case-insensitive name match
   // for ad-hoc recipients that were never linked to a contact.
-  private async linkQuoteToRecipient(quote: RfqQuote): Promise<void> {
+  //
+  // A NEW quote from someone who isn't on the RFQ adds them as a supplier
+  // tracked by hand. Without that the quote belonged to nobody, and the RFQ
+  // sat on Draft with a price against it.
+  private async linkQuoteToRecipient(quote: RfqQuote, recipientId?: string | null): Promise<void> {
     try {
       const recipients = await this.getRFQRecipients(quote.rfqId);
-      if (recipients.length === 0) return;
 
       const match =
+        (recipientId && recipients.find((r) => r.id === recipientId)) ||
+        recipients.find((r) => r.quoteId === quote.id) ||
         (quote.supplierId && recipients.find((r) => r.supplierId === quote.supplierId)) ||
         (quote.supplierName &&
           recipients.find(
             (r) => r.supplierName.trim().toLowerCase() === quote.supplierName!.trim().toLowerCase(),
           ));
-      if (!match) return;
+      if (!match) {
+        if (!quote.supplierName?.trim() || quote.status !== "pending") return;
+        await db.insert(schema.rfqRecipients).values({
+          rfqId: quote.rfqId,
+          supplierId: quote.supplierId,
+          supplierName: quote.supplierName.trim(),
+          supplierEmail: quote.supplierEmail || null,
+          isExternal: true,
+          status: "quoted",
+          quoteId: quote.id,
+          respondedAt: new Date(),
+          displayOrder: recipients.length,
+        });
+        await this.syncRfqSupplierArrays(quote.rfqId);
+        return;
+      }
 
       const status =
         quote.status === "declined" ? "declined" : "quoted";
@@ -17460,10 +17481,31 @@ export class DbStorage implements IStorage {
 
   async deleteRFQQuote(id: string): Promise<boolean> {
     try {
-      const deletedQuotes = await db.delete(schema.rfqQuotes)
+      const [deleted] = await db.delete(schema.rfqQuotes)
         .where(eq(schema.rfqQuotes.id, id))
         .returning();
-      return deletedQuotes.length > 0;
+      if (!deleted) return false;
+
+      // The supplier goes back to their previous quote, or to waiting for one.
+      const [recipients, quotes] = await Promise.all([
+        this.getRFQRecipients(deleted.rfqId),
+        this.getRFQQuotes(deleted.rfqId),
+      ]);
+      for (const r of recipients.filter((r) => r.quoteId === id)) {
+        const earlier = quotes.filter((q) => quoteBelongsTo(q, r)).pop();
+        await db.update(schema.rfqRecipients)
+          .set(earlier
+            ? { quoteId: earlier.id, status: earlier.status === "declined" ? "declined" : "quoted", updatedAt: new Date() }
+            : {
+                quoteId: null,
+                respondedAt: null,
+                status: r.viewedAt ? "viewed" : r.sentAt ? "sent" : "not_sent",
+                updatedAt: new Date(),
+              })
+          .where(eq(schema.rfqRecipients.id, r.id));
+      }
+      await this.recomputeRfqStatus(deleted.rfqId);
+      return true;
     } catch (error) {
       console.error("Database error in deleteRFQQuote:", error);
       throw error;
@@ -17657,7 +17699,7 @@ export class DbStorage implements IStorage {
         this.getRFQQuotes(rfqId),
       ]);
 
-      const next = deriveRfqStatus({ recipients, quotes, dueDate: rfq.dueDate });
+      const next = statusOfRfq(rfq, recipients, quotes);
       if (next === rfq.status) return rfq.status;
 
       await db.update(schema.rfqs)
@@ -17668,6 +17710,99 @@ export class DbStorage implements IStorage {
       console.error("Database error in recomputeRfqStatus:", error);
       throw error;
     }
+  }
+
+  /**
+   * Everything the register and the RFQ page show, for a company, a project or
+   * one RFQ — in two trips however many RFQs there are. Statuses are worked out
+   * here rather than trusted: an RFQ passes its due date without anyone saving
+   * it, and older rows were left on Draft after a quote came in. Rows found out
+   * of step are corrected, so SQL filters elsewhere agree.
+   */
+  async getRfqBundle(where: { companyId: string; projectId?: string; rfqId?: string }): Promise<{
+    rfqs: Rfq[]; items: RfqItem[]; recipients: schema.RfqRecipient[]; quotes: RfqQuote[];
+  }> {
+    const conditions = [eq(schema.rfqs.companyId, where.companyId)];
+    if (where.projectId) conditions.push(eq(schema.rfqs.projectId, where.projectId));
+    if (where.rfqId) conditions.push(eq(schema.rfqs.id, where.rfqId));
+    const rows = await db.select().from(schema.rfqs).where(and(...conditions)).orderBy(desc(schema.rfqs.createdAt));
+    if (rows.length === 0) return { rfqs: [], items: [], recipients: [], quotes: [] };
+    const ids = rows.map((r) => r.id);
+    const [items, recipients, quotes] = await Promise.all([
+      db.select().from(schema.rfqItems).where(inArray(schema.rfqItems.rfqId, ids))
+        .orderBy(asc(schema.rfqItems.displayOrder), asc(schema.rfqItems.createdAt)),
+      this.getRFQRecipientsForRfqs(ids),
+      this.getRFQQuotesForRfqs(ids),
+    ]);
+    const stale = new Map<string, string[]>();
+    const rfqs = rows.map((rfq) => {
+      const status = statusOfRfq(
+        rfq,
+        recipients.filter((r) => r.rfqId === rfq.id),
+        quotes.filter((q) => q.rfqId === rfq.id),
+      );
+      if (status === rfq.status) return rfq;
+      stale.set(status, [...(stale.get(status) ?? []), rfq.id]);
+      return { ...rfq, status };
+    });
+    if (stale.size > 0) {
+      // Not updatedAt: nobody edited it.
+      await Promise.all(Array.from(stale, ([status, stuck]) =>
+        db.update(schema.rfqs).set({ status: status as any }).where(inArray(schema.rfqs.id, stuck)),
+      )).catch((e) => console.error("Could not save corrected RFQ statuses:", e));
+    }
+    return { rfqs, items, recipients, quotes };
+  }
+
+  /** Create the RFQ's lines and supplier RFQs in one go, then settle its status. */
+  async addRfqChildren(
+    rfqId: string,
+    items: Omit<InsertRfqItem, "rfqId">[],
+    recipients: Omit<schema.InsertRfqRecipient, "rfqId">[],
+  ): Promise<void> {
+    await db.transaction(async (tx) => {
+      if (items.length) {
+        await tx.insert(schema.rfqItems).values(items.map((i, index) => ({ ...i, rfqId, displayOrder: index })) as any);
+      }
+      if (recipients.length) {
+        await tx.insert(schema.rfqRecipients).values(recipients.map((r, index) => ({ ...r, rfqId, displayOrder: index })) as any);
+      }
+    });
+    if (recipients.length) await this.syncRfqSupplierArrays(rfqId);
+    await this.recomputeRfqStatus(rfqId);
+  }
+
+  /**
+   * Save the whole scope table. Lines keep their ids (a supplier's per-line
+   * prices point at them); ones left out are deleted.
+   */
+  async replaceRfqItems(rfqId: string, items: (Omit<InsertRfqItem, "rfqId"> & { id?: string })[]): Promise<RfqItem[]> {
+    return await db.transaction(async (tx) => {
+      const existing = await tx.select({ id: schema.rfqItems.id }).from(schema.rfqItems).where(eq(schema.rfqItems.rfqId, rfqId));
+      const known = new Set(existing.map((e) => e.id));
+      const kept = new Set(items.map((i) => i.id).filter((id): id is string => !!id && known.has(id)));
+      const gone = existing.map((e) => e.id).filter((id) => !kept.has(id));
+      if (gone.length) await tx.delete(schema.rfqItems).where(inArray(schema.rfqItems.id, gone));
+      const fresh: any[] = [];
+      for (let index = 0; index < items.length; index++) {
+        const { id, ...rest } = items[index];
+        const values = { ...rest, rfqId, displayOrder: index } as any;
+        if (id && kept.has(id)) {
+          await tx.update(schema.rfqItems).set({ ...values, updatedAt: new Date() }).where(eq(schema.rfqItems.id, id));
+        } else fresh.push(values);
+      }
+      if (fresh.length) await tx.insert(schema.rfqItems).values(fresh);
+      return await tx.select().from(schema.rfqItems).where(eq(schema.rfqItems.rfqId, rfqId))
+        .orderBy(asc(schema.rfqItems.displayOrder));
+    });
+  }
+
+  async setRfqsArchived(ids: string[], companyId: string, archived: boolean): Promise<number> {
+    const rows = await db.update(schema.rfqs)
+      .set({ archivedAt: archived ? new Date() : null, updatedAt: new Date() })
+      .where(and(inArray(schema.rfqs.id, ids), eq(schema.rfqs.companyId, companyId)))
+      .returning({ id: schema.rfqs.id });
+    return rows.length;
   }
 
   // ── RFQ Quote Item Methods ───────────────────────────────────────────────
@@ -17834,6 +17969,7 @@ export class DbStorage implements IStorage {
         .where(and(
           eq(schema.rfqs.status, "sent"),
           eq(schema.rfqs.followUpEnabled, true),
+          isNull(schema.rfqs.archivedAt),
         ))
         .orderBy(asc(schema.rfqs.companyId));
     } catch (error) {

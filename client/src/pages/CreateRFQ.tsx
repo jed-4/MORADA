@@ -1,653 +1,334 @@
-import { useState, useEffect, useMemo } from "react";
+/**
+ * Writing an RFQ: the package once, and the suppliers to ask. The same page
+ * edits one that already exists, where suppliers are managed on the RFQ itself.
+ */
+import { useMemo, useRef, useState } from "react";
 import { useLocation, useParams } from "wouter";
-import { useQuery, useMutation } from "@tanstack/react-query";
-import { apiRequest, queryClient } from "@/lib/queryClient";
-import { useToast } from "@/hooks/use-toast";
+import { useQuery } from "@tanstack/react-query";
+import { Loader2, X } from "lucide-react";
+import { AutoTextarea } from "@/components/ui/auto-textarea";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
-import { Switch } from "@/components/ui/switch";
-import { Badge } from "@/components/ui/badge";
-import { Card } from "@/components/ui/card";
-import { Calendar } from "@/components/ui/calendar";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { NumericInput } from "@/components/ui/numeric-input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { useToast } from "@/hooks/use-toast";
+import { apiRequest } from "@/lib/queryClient";
+import { cn } from "@/lib/utils";
+import { centsToDollars, dollarsToCents } from "@shared/money";
+import type { Project, RfqTemplate } from "@shared/schema";
+import { AddFromEstimateDialog } from "@/components/rfq/AddFromEstimateDialog";
+import { RfqAttachments, rfqFileColumns, rfqFiles, type AttachedFile } from "@/components/rfq/RfqAttachments";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+  isBlank, itemsFromSections, lineTotal, mergeSections, newLine, newSection, readRfqPrefill, sectionsFromItems, sumLines, type DraftLine, type DraftSection,
+} from "@/components/rfq/rfqLines";
+import { barButton, RfqBar, RfqMissing, Section, textButton, useRfqCrumbs } from "@/components/rfq/RfqPageParts";
+import { SupplierPicker } from "@/components/rfq/SupplierPicker";
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import {
-  ArrowLeft,
-  CalendarIcon,
-  Building2,
-  Trash2,
-  Plus,
-  Clock,
-  X,
-  Search,
-  Loader2,
-} from "lucide-react";
-import { type Project, type Contact, type RfqTemplate } from "@shared/schema";
-import { ProjectIcon } from "@/components/ProjectIcon";
-import { format } from "date-fns";
+  FIELD, money, refreshRfqs, RfqDateField, rfqListPath, RfqNameField, rfqPath, useRfqBundle, useStageNames, useTradeNames, type RfqBundle, type RfqView,
+} from "@/components/rfq/rfqUi";
+import { plainText, sendResultToast, sendRfq, useRfqDocument } from "@/components/rfq/useRfqPdf";
+
+interface DraftSupplier { supplierId: string; supplierName: string; supplierEmail: string; contactName: string | null; delivery: "track" | "send" }
 
 export default function CreateRFQ() {
-  const [, setLocation] = useLocation();
-  const params = useParams<{ projectId?: string }>();
-  const projectIdFromUrl = params.projectId || "";
+  const { id, projectId } = useParams<{ id?: string; projectId?: string }>();
+  const { view, isLoading } = useRfqBundle(id);
+  if (id && !view) return <RfqMissing loading={isLoading} back={rfqListPath(projectId)} />;
+  return <Editor key={id ?? "new"} view={view} inProject={projectId} />;
+}
+
+const hasEmail = (s: DraftSupplier) => !!s.supplierEmail.trim();
+const willSend = (s: DraftSupplier) => s.delivery === "send" && hasEmail(s);
+const CELL = "h-8 w-full min-w-0 rounded bg-transparent px-1.5 text-[13px] outline-none placeholder:text-[hsl(var(--mdt-faint))] hover:bg-[hsl(var(--mdt-hover))] focus:bg-[hsl(var(--sheet))] focus:ring-1 focus:ring-primary/50";
+// On a phone the item takes a row of its own, with its figures under it.
+const LINE_GRID = "grid grid-cols-[64px_72px_minmax(0,1fr)_28px] items-start gap-x-1.5 px-3 sm:grid-cols-[28px_minmax(0,1fr)_72px_72px_116px_116px_28px]";
+const SUPPLIER_GRID = "sm:grid sm:grid-cols-[minmax(0,1.2fr)_minmax(0,1.4fr)_minmax(0,1fr)_132px_28px] sm:items-center sm:gap-x-3";
+
+function Editor({ view, inProject }: { view: RfqView | null; inProject?: string }) {
+  const [, navigate] = useLocation();
   const { toast } = useToast();
+  const editing = view?.rfq;
+  useRfqCrumbs(inProject, editing, editing ? "Edit" : "New RFQ");
 
-  const [form, setForm] = useState({
-    title: "",
-    description: "",
-    scope: "",
-    projectId: "",
-    supplierIds: [] as string[],
-    supplierNames: [] as string[],
-    dueDate: null as Date | null,
-    deadline: null as Date | null,
-    termsTemplateId: "",
-    customTerms: "",
-    internalNotes: "",
-    isExternal: false,
-    externalNotes: "",
-    followUpEnabled: false,
-    followUpDaysBefore: 3,
-    items: [] as { description: string; quantity: string; unit: string; notes: string }[],
+  const [form, setForm] = useState(() => ({
+    title: editing?.title ?? "", projectId: editing?.projectId ?? inProject ?? null,
+    trade: editing?.trade ?? null, stage: editing?.stage ?? null,
+    dueDate: editing?.dueDate ? new Date(editing.dueDate) : null as Date | null,
+    deadline: editing?.deadline ? new Date(editing.deadline) : null as Date | null,
+    // Null follows the lines.
+    estimate: editing?.estimateExGst ?? null as number | null,
+    scope: plainText(editing?.scope), terms: plainText(editing?.customTerms), notes: editing?.internalNotes ?? "",
+  }));
+  const [files, setFiles] = useState<AttachedFile[]>(() => (editing ? rfqFiles(editing) : []));
+  const [sections, setSections] = useState<DraftSection[]>(() => {
+    if (view) return sectionsFromItems(view.items);
+    const prefill = new URLSearchParams(window.location.search).get("from") === "estimate" ? readRfqPrefill() : [];
+    return prefill.length ? prefill : [newSection("", [newLine()])];
   });
+  const [suppliers, setSuppliers] = useState<DraftSupplier[]>([]);
+  const [dirty, setDirty] = useState(false);
+  const [dialog, setDialog] = useState<"lines" | "discard" | null>(null);
+  const [saving, setSaving] = useState<"draft" | "go" | null>(null);
+  const titleRef = useRef<HTMLTextAreaElement>(null);
 
-  const [supplierSearch, setSupplierSearch] = useState("");
+  const set = (patch: Partial<typeof form>) => { setForm((f) => ({ ...f, ...patch })); setDirty(true); };
+  const editSections = (fn: (s: DraftSection[]) => DraftSection[]) => { setSections(fn); setDirty(true); };
+  const editSection = (uid: string, patch: Partial<DraftSection>) => editSections((all) => all.map((s) => (s.uid === uid ? { ...s, ...patch } : s)));
+  const editLine = (uid: string, patch: Partial<DraftLine>) => editSections((all) => all.map((s) => ({ ...s, lines: s.lines.map((l) => (l.uid === uid ? { ...l, ...patch } : l)) })));
+  const editSupplier = (id: string, patch: Partial<DraftSupplier>) => { setSuppliers((all) => all.map((s) => (s.supplierId === id ? { ...s, ...patch } : s))); setDirty(true); };
 
-  useEffect(() => {
-    if (projectIdFromUrl) {
-      setForm(prev => {
-        if (prev.projectId !== projectIdFromUrl) {
-          return { ...prev, projectId: projectIdFromUrl };
+  const trades = useTradeNames();
+  const stages = useStageNames(form.projectId);
+  const { data: projects = [] } = useQuery<Project[]>({ queryKey: ["/api/projects"] });
+  const { data: next } = useQuery<{ number: string }>({ queryKey: ["/api/rfqs", "next-number"], enabled: !editing, staleTime: 0 });
+  const { data: templates = [] } = useQuery<RfqTemplate[]>({ queryKey: ["/api/rfq-templates"] });
+  const { render, settings, ready } = useRfqDocument(form.projectId);
+
+  const total = sections.reduce((n, s) => n + sumLines(s.lines), 0);
+  const estimate = form.estimate ?? (total > 0 ? total : null);
+  const usedEstimateItems = useMemo(() => new Set(sections.flatMap((s) => s.lines.map((l) => l.estimateItemId)).filter((x): x is string => !!x)), [sections]);
+  const sending = suppliers.filter(willSend).length;
+  const standardTerms = settings?.termsTemplates?.find((t) => t.defaultFor?.includes("rfqs"));
+  const termChoices = [
+    ...(settings?.termsTemplates ?? []).map((t) => ({ id: t.id, name: t.name, text: plainText(t.content) })),
+    ...templates.filter((t) => t.termsAndConditions && !t.isArchived).map((t) => ({ id: t.id, name: t.name, text: plainText(t.termsAndConditions) })),
+  ];
+
+  const leave = () => navigate(editing ? rfqPath(editing.id, inProject) : rfqListPath(inProject));
+
+  const save = async (mode: "draft" | "go") => {
+    if (!form.title.trim()) {
+      toast({ title: "Give the RFQ a title first", variant: "destructive" });
+      titleRef.current?.focus();
+      return;
+    }
+    if (sections.some((s) => s.lines.some((l) => !isBlank(l) && !l.description.trim()))) {
+      toast({ title: "A line has no description", description: "Describe it or remove it.", variant: "destructive" });
+      return;
+    }
+    setSaving(mode);
+    const items = itemsFromSections(sections);
+    const terms = form.terms.trim();
+    const body = {
+      title: form.title.trim(), projectId: form.projectId, trade: form.trade, stage: form.stage,
+      dueDate: form.dueDate?.toISOString() ?? null, deadline: form.deadline?.toISOString() ?? null,
+      estimateExGst: form.estimate, scope: form.scope.trim() || null, internalNotes: form.notes.trim() || null,
+      ...rfqFileColumns(files),
+    };
+    try {
+      if (editing) {
+        // The lines first: if they're refused, nothing else has moved.
+        await apiRequest(`/api/rfqs/${editing.id}/items`, "PUT", { items });
+        await apiRequest(`/api/rfqs/${editing.id}`, "PATCH", { ...body, customTerms: terms || null });
+        refreshRfqs();
+        navigate(rfqPath(editing.id, inProject));
+        return;
+      }
+      const recipients = suppliers.map((s) => ({
+        supplierId: s.supplierId, supplierName: s.supplierName, supplierEmail: s.supplierEmail.trim() || null, isExternal: !willSend(s),
+      }));
+      const rfq = await apiRequest("/api/rfqs", "POST", {
+        ...body, ...(terms ? { customTerms: terms } : {}), items, recipients,
+        isExternal: suppliers.length > 0 && !sending,
+        // If the emails fail, the unsent suppliers still read as a draft on their own.
+        isDraft: mode === "draft",
+      });
+      if (mode === "go" && sending > 0) {
+        try {
+          const saved: RfqBundle = await apiRequest(`/api/rfqs/${rfq.id}/bundle`, "GET");
+          toast(sendResultToast(await sendRfq({
+            rfq: saved.rfq, items: saved.items, render, recipients: saved.recipients.filter((r) => !r.isExternal && r.supplierEmail),
+          })));
+        } catch (e: any) {
+          toast({ title: "Saved, but not sent", description: `${e?.message ?? "The email didn't go."} Try Send again from here.`, variant: "destructive" });
         }
-        return prev;
-      });
-    }
-  }, [projectIdFromUrl]);
-
-  const { data: projects = [] } = useQuery<Project[]>({
-    queryKey: ["/api/projects"],
-  });
-
-  const { data: suppliers = [] } = useQuery<Contact[]>({
-    queryKey: ["/api/contacts?contactType=supplier"],
-  });
-
-  const filteredSuppliers = useMemo(() => {
-    const search = supplierSearch.toLowerCase();
-    return suppliers.filter((s) => (s.name ?? "").toLowerCase().includes(search));
-  }, [suppliers, supplierSearch]);
-
-  const { data: rfqTemplates = [] } = useQuery<RfqTemplate[]>({
-    queryKey: ["/api/rfq-templates"],
-  });
-
-  const toggleSupplier = (supplierId: string, supplierName: string) => {
-    const isSelected = form.supplierIds.includes(supplierId);
-    if (isSelected) {
-      setForm(prev => ({
-        ...prev,
-        supplierIds: prev.supplierIds.filter(id => id !== supplierId),
-        supplierNames: prev.supplierNames.filter(n => n !== supplierName),
-      }));
-    } else {
-      setForm(prev => ({
-        ...prev,
-        supplierIds: [...prev.supplierIds, supplierId],
-        supplierNames: [...prev.supplierNames, supplierName],
-      }));
+      } else toast({ title: `${rfq.rfqNumber} ${mode === "draft" ? "saved as a draft" : "created"}` });
+      refreshRfqs();
+      navigate(rfqPath(rfq.id, inProject));
+    } catch (e: any) {
+      toast({ title: "Couldn't save the RFQ", description: e?.message, variant: "destructive" });
+      setSaving(null);
     }
   };
 
-  const handleTermsTemplateChange = (templateId: string) => {
-    if (templateId === "custom") {
-      setForm(prev => ({ ...prev, termsTemplateId: "" }));
-      return;
-    }
-    const template = rfqTemplates.find(t => t.id === templateId);
-    setForm(prev => ({
-      ...prev,
-      termsTemplateId: templateId,
-      customTerms: template?.termsAndConditions || prev.customTerms,
-    }));
-  };
-
-  const addItem = () => {
-    setForm(prev => ({
-      ...prev,
-      items: [...prev.items, { description: "", quantity: "", unit: "each", notes: "" }],
-    }));
-  };
-
-  const updateItem = (index: number, field: string, value: string) => {
-    setForm(prev => ({
-      ...prev,
-      items: prev.items.map((item, i) => i === index ? { ...item, [field]: value } : item),
-    }));
-  };
-
-  const removeItem = (index: number) => {
-    setForm(prev => ({
-      ...prev,
-      items: prev.items.filter((_, i) => i !== index),
-    }));
-  };
-
-  const createRfqMutation = useMutation({
-    mutationFn: async () => {
-      return await apiRequest("/api/rfqs", "POST", {
-        title: form.title,
-        description: form.description,
-        scope: form.scope,
-        projectId: form.projectId || null,
-        supplierIds: form.supplierIds,
-        supplierNames: form.supplierNames,
-        dueDate: form.dueDate?.toISOString(),
-        deadline: form.deadline?.toISOString(),
-        termsTemplateId: form.termsTemplateId || null,
-        customTerms: form.customTerms,
-        internalNotes: form.internalNotes,
-        isExternal: form.isExternal,
-        externalNotes: form.externalNotes,
-        followUpEnabled: form.followUpEnabled,
-        followUpDaysBefore: form.followUpDaysBefore,
-        // The server persists these as rfq_items (it used to strip them, and
-        // whatever the user typed here was silently discarded). Blank quantity
-        // has to go as null — "" is not a valid numeric.
-        items: form.items
-          .filter(i => i.description)
-          .map((i, index) => ({
-            description: i.description,
-            quantity: i.quantity === "" ? null : i.quantity,
-            unit: i.unit || null,
-            notes: i.notes || null,
-            displayOrder: index,
-          })),
-      });
-    },
-    onSuccess: (rfq: any) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/rfqs"] });
-      toast({ title: "RFQ created" });
-      const basePath = projectIdFromUrl ? `/projects/${projectIdFromUrl}` : "";
-      setLocation(`${basePath}/rfqs/${rfq.id}`);
-    },
-    onError: (error: any) => {
-      toast({ title: "Failed to create RFQ", description: error.message, variant: "destructive" });
-    },
-  });
-
-  const handleSubmit = () => {
-    if (!form.title) {
-      toast({ title: "Title is required", variant: "destructive" });
-      return;
-    }
-    createRfqMutation.mutate();
-  };
+  const spinner = <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />;
+  let n = 0;
 
   return (
-    <div className="flex flex-col h-full">
-      {/* Header */}
-      <div className="h-9 px-3 flex items-center justify-between border-b bg-background shrink-0">
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => setLocation("/rfqs")}
-            className="h-6 w-6 rounded-md hover-elevate active-elevate-2 flex items-center justify-center"
-            data-testid="button-back"
-          >
-            <ArrowLeft className="w-4 h-4" />
-          </button>
-          <h2 className="text-sm font-semibold">New Request for Quote</h2>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setLocation("/rfqs")}
-            className="h-7 text-xs"
-            data-testid="button-cancel"
-          >
-            Cancel
-          </Button>
-          <Button
-            size="sm"
-            onClick={handleSubmit}
-            disabled={createRfqMutation.isPending}
-            className="h-7 text-xs bg-primary hover:bg-primary/90 text-white"
-            data-testid="button-create-rfq"
-          >
-            {createRfqMutation.isPending ? (<><Loader2 className="w-3 h-3 mr-1 animate-spin" />Creating...</>) : "Create RFQ"}
-          </Button>
-        </div>
-      </div>
+    <div className="mdt-scope flex h-full min-h-0 flex-col" data-testid="page-create-rfq">
+      <RfqBar back={editing ? rfqPath(editing.id, inProject) : rfqListPath(inProject)} label={editing ? `Edit ${editing.rfqNumber}` : `New Parent RFQ${next ? ` · ${next.number}` : ""}`} onBack={dirty ? () => setDialog("discard") : undefined}>
+        <button type="button" className={cn(barButton, "hidden sm:block")} disabled={!!saving} onClick={() => (dirty ? setDialog("discard") : leave())} data-testid="button-cancel">Cancel</button>
+        {!editing && <button type="button" className={barButton} disabled={!!saving} onClick={() => save("draft")} data-testid="button-save-draft">{saving === "draft" ? spinner : <><span className="sm:hidden">Draft</span><span className="hidden sm:inline">Save as draft</span></>}</button>}
+        <Button size="sm" className="h-7 px-3 text-[13px]" disabled={!!saving || (sending > 0 && !ready)} onClick={() => save("go")} data-testid="button-create-rfq">
+          {saving === "go" && spinner}{editing ? "Save" : sending ? `Create & send (${sending})` : "Create RFQ"}
+        </Button>
+      </RfqBar>
 
-      {/* Content - Two Column Layout */}
-      <div className="flex-1 overflow-hidden flex">
-        {/* Main Content (Left) */}
-        <div className="flex-1 overflow-auto p-3 space-y-2">
-
-          {/* Title & Project */}
-          <Card className="overflow-hidden">
-            <div className="h-8 flex items-center px-3 gap-2 border-b border-border/50 bg-muted/40">
-              <div className="w-1.5 h-1.5 rounded-full flex-shrink-0 bg-primary/80" />
-              <span className="text-xs font-medium">RFQ Details</span>
-            </div>
-            <div className="p-3">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <Label className="text-xs text-muted-foreground">Title *</Label>
-                  <Input
-                    value={form.title}
-                    onChange={(e) => setForm(prev => ({ ...prev, title: e.target.value }))}
-                    placeholder="e.g., Timber Supply for Kitchen Renovation"
-                    className="h-8 text-sm"
-                    data-testid="input-rfq-title"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label className="text-xs text-muted-foreground">Project *</Label>
-                  <Select
-                    value={form.projectId}
-                    onValueChange={(v) => setForm(prev => ({ ...prev, projectId: v }))}
-                  >
-                    <SelectTrigger className="h-8 text-sm" data-testid="select-rfq-project">
-                      <SelectValue placeholder="Select a project" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {projects.map((project) => (
-                        <SelectItem key={project.id} value={project.id}>
-                          <div className="flex items-center gap-2">
-                            <ProjectIcon color={project.color} size="sm" />
-                            {project.name}
-                          </div>
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto max-w-[1120px] space-y-8 px-4 pb-16 pt-5 sm:px-9 sm:pt-8">
+          <div className="space-y-4">
+            <AutoTextarea
+              ref={titleRef} autoFocus={!editing} minRows={1} maxRows={4} value={form.title} onChange={(e) => set({ title: e.target.value })} placeholder="What do you want priced?" aria-label="Title" data-testid="input-title"
+              onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }}
+              className="min-h-0 resize-none rounded-none border-0 bg-transparent p-0 text-xl font-bold leading-7 shadow-none focus-visible:ring-0 sm:text-[26px] sm:leading-[34px] md:text-[26px]"
+            />
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5">
+              {!inProject && !editing?.projectId && (
+                <Labelled label="Project">
+                  <Select value={form.projectId ?? undefined} onValueChange={(v) => { if (v) set({ projectId: v, stage: null }); }}>
+                    <SelectTrigger className="h-[34px] text-[13px]" data-testid="select-project"><SelectValue placeholder="No project" /></SelectTrigger>
+                    <SelectContent>{projects.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}</SelectContent>
                   </Select>
-                </div>
-              </div>
+                </Labelled>
+              )}
+              <Labelled label="Trade"><RfqNameField value={form.trade} options={trades} placeholder="Pick a trade" onChange={(trade) => set({ trade })} testId="field-trade" /></Labelled>
+              <Labelled label="Stage"><RfqNameField value={form.stage} options={stages} placeholder="Pick a stage" onChange={(stage) => set({ stage })} testId="field-stage" /></Labelled>
+              <Labelled label="Response due"><RfqDateField value={form.dueDate} onChange={(dueDate) => set({ dueDate })} testId="field-due" /></Labelled>
+              <Labelled label="Work deadline"><RfqDateField value={form.deadline} onChange={(deadline) => set({ deadline })} testId="field-deadline" /></Labelled>
+              <Labelled label="Estimate ex GST" hint={form.estimate !== null && total > 0 && form.estimate !== total ? <button type="button" className="hover:text-foreground" onClick={() => set({ estimate: null })}>Use lines, {money(total)}</button> : null}>
+                <span className="relative block">
+                  <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[13px] text-muted-foreground">$</span>
+                  <NumericInput
+                    value={estimate === null ? null : centsToDollars(estimate)} decimals={2} min={0} placeholder="From the lines" className={cn(FIELD, "pl-6")} data-testid="input-estimate"
+                    onCommit={(v) => { const cents = v === null ? null : dollarsToCents(v); if (cents !== estimate) set({ estimate: cents }); }}
+                  />
+                </span>
+              </Labelled>
             </div>
-          </Card>
+          </div>
 
-          {/* Supplier & Dates */}
-          <Card className="overflow-hidden">
-            <div className="h-8 flex items-center px-3 gap-2 border-b border-border/50 bg-muted/40">
-              <div className="w-1.5 h-1.5 rounded-full flex-shrink-0 bg-teal/70" />
-              <span className="text-xs font-medium">Suppliers & Dates</span>
-            </div>
-            <div className="p-3">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {/* Suppliers */}
-                <div className="space-y-1.5">
-                  <Label className="text-xs text-muted-foreground">Suppliers *</Label>
-                  <Popover>
-                    <PopoverTrigger asChild>
-                      <Button variant="outline" className="w-full justify-start text-sm font-normal">
-                        <Building2 className="w-4 h-4 mr-2 text-muted-foreground" />
-                        {form.supplierIds.length > 0
-                          ? `${form.supplierIds.length} selected`
-                          : "Select suppliers"}
-                      </Button>
-                    </PopoverTrigger>
-                    <PopoverContent className="w-64 p-2" align="start">
-                      <div className="relative mb-2">
-                        <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground" />
-                        <Input
-                          value={supplierSearch}
-                          onChange={(e) => setSupplierSearch(e.target.value)}
-                          placeholder="Search suppliers..."
-                          className="h-7 pl-7 text-sm"
-                        />
-                      </div>
-                      <div className="space-y-1 max-h-[200px] overflow-y-auto">
-                        {suppliers.length === 0 ? (
-                          <p className="text-xs text-muted-foreground text-center py-4">
-                            No suppliers found. Add suppliers first.
-                          </p>
-                        ) : filteredSuppliers.length === 0 ? (
-                          <p className="text-xs text-muted-foreground text-center py-2">
-                            No suppliers match your search.
-                          </p>
-                        ) : (
-                          filteredSuppliers.map((supplier) => (
-                            <label
-                              key={supplier.id}
-                              className="flex items-center gap-2 p-2 rounded hover-elevate cursor-pointer"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={form.supplierIds.includes(supplier.id)}
-                                onChange={() => toggleSupplier(supplier.id, supplier.name ?? "")}
-                                className="rounded"
-                              />
-                              <span className="text-sm">{supplier.name}</span>
-                            </label>
-                          ))
-                        )}
-                      </div>
-                    </PopoverContent>
-                  </Popover>
-                  {form.supplierNames.length > 0 && (
-                    <div className="flex flex-wrap gap-1">
-                      {form.supplierNames.map((name, i) => (
-                        <Badge key={i} variant="secondary" className="text-xs">
-                          {name}
-                          <button
-                            onClick={() => toggleSupplier(form.supplierIds[i], name)}
-                            className="ml-1 hover:text-destructive"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </Badge>
-                      ))}
+          <Section title="Line items" hint="Prices are for you. Suppliers only see the item, quantity and unit." testId="section-lines">
+            <div className="overflow-hidden rounded-lg border border-[hsl(var(--sheet-border))]" data-testid="rfq-lines">
+              <div className={cn(LINE_GRID, "bg-[hsl(var(--sheet-tint))] py-2 text-xs text-muted-foreground")}>
+                <span className="hidden sm:block">#</span><span className="col-span-4 pl-1.5 sm:col-span-1">Item / description</span><span className="pr-1.5 text-right">Qty</span><span className="pl-1.5">Unit</span>
+                <span className="pr-1.5 text-right">Estimate ex GST</span><span className="hidden text-right sm:block">Total ex GST</span><span />
+              </div>
+              {sections.map((s, index) => (
+                <div key={s.uid} data-testid={`section-${index}`}>
+                  {(s.name || index > 0) && (
+                    <div className="flex items-center gap-1.5 border-t border-[hsl(var(--sheet-border))] bg-[hsl(var(--sheet-band))] px-3 py-1">
+                      <input
+                        value={s.name} autoFocus={!s.name} onChange={(e) => editSection(s.uid, { name: e.target.value })} placeholder="Section name" aria-label="Section name"
+                        className={cn(CELL, "flex-1 font-semibold sm:ml-[34px]")} data-testid={`input-section-${index}`}
+                      />
+                      <span className="flex-shrink-0 text-[13px] font-semibold tabular-nums">{money(sumLines(s.lines))}</span>
+                      <RemoveButton label={`Remove section ${s.name}`} onClick={() => editSections((all) => { const rest = all.filter((x) => x.uid !== s.uid); return rest.length ? rest : [newSection("", [newLine()])]; })} />
                     </div>
                   )}
-                </div>
-
-                {/* Due Date */}
-                <div className="space-y-1.5">
-                  <Label className="text-xs text-muted-foreground">Response Due</Label>
-                  <Popover>
-                    <PopoverTrigger asChild>
-                      <Button variant="outline" className="w-full justify-start text-sm font-normal">
-                        <CalendarIcon className="w-4 h-4 mr-2 text-muted-foreground" />
-                        {form.dueDate ? format(form.dueDate, "MMM d, yyyy") : "Set due date"}
-                      </Button>
-                    </PopoverTrigger>
-                    <PopoverContent className="w-auto p-0" align="start">
-                      <Calendar
-                        mode="single"
-                        selected={form.dueDate || undefined}
-                        onSelect={(date) => setForm(prev => ({ ...prev, dueDate: date || null }))}
-                        initialFocus
-                      />
-                    </PopoverContent>
-                  </Popover>
-                </div>
-
-                {/* Deadline */}
-                <div className="space-y-1.5">
-                  <Label className="text-xs text-muted-foreground">Work Deadline</Label>
-                  <Popover>
-                    <PopoverTrigger asChild>
-                      <Button variant="outline" className="w-full justify-start text-sm font-normal">
-                        <Clock className="w-4 h-4 mr-2 text-muted-foreground" />
-                        {form.deadline ? format(form.deadline, "MMM d, yyyy") : "Set deadline"}
-                      </Button>
-                    </PopoverTrigger>
-                    <PopoverContent className="w-auto p-0" align="start">
-                      <Calendar
-                        mode="single"
-                        selected={form.deadline || undefined}
-                        onSelect={(date) => setForm(prev => ({ ...prev, deadline: date || null }))}
-                        initialFocus
-                      />
-                    </PopoverContent>
-                  </Popover>
-                </div>
-              </div>
-            </div>
-          </Card>
-
-          {/* Description */}
-          <Card className="overflow-hidden">
-            <div className="h-8 flex items-center px-3 gap-2 border-b border-border/50 bg-muted/40">
-              <div className="w-1.5 h-1.5 rounded-full flex-shrink-0 bg-muted-foreground/40" />
-              <span className="text-xs font-medium">Description</span>
-            </div>
-            <div className="p-3">
-              <Textarea
-                value={form.description}
-                onChange={(e) => setForm(prev => ({ ...prev, description: e.target.value }))}
-                placeholder="Brief description of the request..."
-                className="min-h-[60px] text-sm"
-                data-testid="input-description"
-              />
-            </div>
-          </Card>
-
-          {/* Scope of Work */}
-          <Card className="overflow-hidden">
-            <div className="h-8 flex items-center px-3 gap-2 border-b border-border/50 bg-muted/40">
-              <div className="w-1.5 h-1.5 rounded-full flex-shrink-0 bg-muted-foreground/40" />
-              <span className="text-xs font-medium">Scope of Work</span>
-            </div>
-            <div className="p-3">
-              <Textarea
-                value={form.scope}
-                onChange={(e) => setForm(prev => ({ ...prev, scope: e.target.value }))}
-                placeholder="Detailed scope including specifications, quantities, delivery requirements..."
-                className="min-h-[100px] text-sm"
-                data-testid="input-scope"
-              />
-            </div>
-          </Card>
-
-          {/* Line Items */}
-          <Card className="overflow-hidden">
-            <div className="h-8 flex items-center justify-between px-3 gap-2 border-b border-border/50 bg-muted/40">
-              <div className="flex items-center gap-2">
-                <div className="w-1.5 h-1.5 rounded-full flex-shrink-0 bg-amber/70" />
-                <span className="text-xs font-medium">Line Items</span>
-                {form.items.length > 0 && (
-                  <Badge variant="secondary" className="text-xs h-4 px-1.5">{form.items.length}</Badge>
-                )}
-              </div>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={addItem}
-                className="h-6 text-xs"
-                data-testid="button-add-item"
-              >
-                <Plus className="w-3 h-3 mr-1" />
-                Add Item
-              </Button>
-            </div>
-            {form.items.length === 0 ? (
-              <div className="text-center py-8 text-muted-foreground text-sm">
-                No line items yet. Add items to specify what you need quoted.
-              </div>
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow className="h-8">
-                    <TableHead className="text-xs">Description</TableHead>
-                    <TableHead className="text-xs w-24">Quantity</TableHead>
-                    <TableHead className="text-xs w-24">Unit</TableHead>
-                    <TableHead className="text-xs w-10"></TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {form.items.map((item, index) => (
-                    <TableRow key={index} className="h-10">
-                      <TableCell>
-                        <Input
-                          value={item.description}
-                          onChange={(e) => updateItem(index, "description", e.target.value)}
-                          placeholder="Description"
-                          className="h-7 text-xs"
+                  {s.lines.map((l) => {
+                    const sum = lineTotal(l);
+                    return (
+                      <div key={l.uid} className={cn(LINE_GRID, "border-t border-[hsl(var(--sheet-border))] py-1")} data-testid="rfq-line">
+                        <span className="hidden pt-1.5 text-[13px] tabular-nums text-muted-foreground sm:block">{++n}</span>
+                        <AutoTextarea
+                          minRows={1} maxRows={8} value={l.description} onChange={(e) => editLine(l.uid, { description: e.target.value })} placeholder="Describe the item" aria-label="Description"
+                          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); const at = s.lines.indexOf(l); editSection(s.uid, { lines: [...s.lines.slice(0, at + 1), newLine(), ...s.lines.slice(at + 1)] }); } }}
+                          autoFocus={dirty && !l.description && !l.id} className={cn(CELL, "col-span-4 h-auto min-h-8 resize-none border-0 py-1.5 leading-5 shadow-none focus-visible:ring-1 focus-visible:ring-primary/50 sm:col-span-1 md:text-[13px]")} data-testid="line-description"
                         />
-                      </TableCell>
-                      <TableCell>
-                        <Input
-                          type="number"
-                          value={item.quantity}
-                          onChange={(e) => updateItem(index, "quantity", e.target.value)}
-                          placeholder="0"
-                          className="h-7 text-xs"
+                        <NumericInput value={l.quantity} min={0} onCommit={(quantity) => { if (quantity !== l.quantity) editLine(l.uid, { quantity, lineTotal: null }); }} aria-label="Quantity" className={cn(CELL, "text-right")} data-testid="line-quantity" />
+                        <input value={l.unit} onChange={(e) => editLine(l.uid, { unit: e.target.value })} aria-label="Unit" placeholder="each" className={CELL} data-testid="line-unit" />
+                        <NumericInput
+                          value={l.unitPrice === null ? null : centsToDollars(l.unitPrice)} decimals={2} aria-label="Estimate ex GST" placeholder="0.00" className={cn(CELL, "text-right")} data-testid="line-price"
+                          onCommit={(v) => { const unitPrice = v === null ? null : dollarsToCents(v); if (unitPrice !== l.unitPrice) editLine(l.uid, { unitPrice, lineTotal: null }); }}
                         />
-                      </TableCell>
-                      <TableCell>
-                        <Select value={item.unit} onValueChange={(v) => updateItem(index, "unit", v)}>
-                          <SelectTrigger className="h-7 text-xs">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="each">each</SelectItem>
-                            <SelectItem value="m">m</SelectItem>
-                            <SelectItem value="m2">m²</SelectItem>
-                            <SelectItem value="m3">m³</SelectItem>
-                            <SelectItem value="lm">lm</SelectItem>
-                            <SelectItem value="kg">kg</SelectItem>
-                            <SelectItem value="hr">hr</SelectItem>
-                            <SelectItem value="lot">lot</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </TableCell>
-                      <TableCell>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-6 w-6"
-                          onClick={() => removeItem(index)}
-                        >
-                          <Trash2 className="w-3 h-3 text-destructive" />
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
-          </Card>
-
-          {/* Terms & Conditions */}
-          <Card className="overflow-hidden">
-            <div className="h-8 flex items-center justify-between px-3 gap-2 border-b border-border/50 bg-muted/40">
-              <div className="flex items-center gap-2">
-                <div className="w-1.5 h-1.5 rounded-full flex-shrink-0 bg-primary/70" />
-                <span className="text-xs font-medium">Terms & Conditions</span>
+                        <span className="hidden pt-1.5 text-right text-[13px] tabular-nums sm:block">{sum === null ? <span className="text-[hsl(var(--mdt-faint))]">—</span> : money(sum)}</span>
+                        <RemoveButton label="Remove line" onClick={() => editSection(s.uid, { lines: s.lines.filter((x) => x.uid !== l.uid) })} />
+                      </div>
+                    );
+                  })}
+                  <div className="border-t border-[hsl(var(--sheet-border))] px-3 py-1.5 sm:pl-[52px]">
+                    <button type="button" className={cn(textButton, "text-xs")} onClick={() => editSection(s.uid, { lines: [...s.lines, newLine()] })} data-testid={`button-add-line-${index}`}>+ Add line</button>
+                  </div>
+                </div>
+              ))}
+              <div className="flex justify-between gap-3 border-t border-[hsl(var(--sheet-border))] bg-[hsl(var(--sheet-tint))] px-3 py-2.5 text-[13px] font-semibold">
+                <span className="sm:pl-10">Estimate total <span className="font-normal text-muted-foreground">ex GST</span></span>
+                <span className="tabular-nums sm:pr-[34px]" data-testid="lines-total">{money(total)}</span>
               </div>
-              <Select value={form.termsTemplateId || "custom"} onValueChange={handleTermsTemplateChange}>
-                <SelectTrigger className="w-[160px] h-6 text-xs">
-                  <SelectValue placeholder="Select template" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="custom">Custom</SelectItem>
-                  {rfqTemplates.filter(t => t.termsAndConditions).map((template) => (
-                    <SelectItem key={template.id} value={template.id}>
-                      {template.name}
-                    </SelectItem>
+            </div>
+            <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2">
+              <button type="button" className={textButton} onClick={() => editSections((all) => [...all, newSection("", [newLine()])])} data-testid="button-add-section">+ Add section</button>
+              <button type="button" className={cn(textButton, "disabled:opacity-50")} disabled={!form.projectId} title={form.projectId ? undefined : "Pick a project first"} onClick={() => setDialog("lines")} data-testid="button-add-from-estimate">+ Add from estimate / scope</button>
+            </div>
+          </Section>
+
+          {!editing && (
+            <Section
+              title="Suppliers" testId="section-suppliers"
+              hint={suppliers.length ? `${suppliers.length} supplier RFQ${suppliers.length === 1 ? "" : "s"} · ${sending} to send, ${suppliers.length - sending} tracked only` : undefined}
+            >
+              {suppliers.length > 0 && (
+                <div className="mb-3 rounded-lg border border-[hsl(var(--sheet-border))] text-[13px]">
+                  <div className={cn(SUPPLIER_GRID, "hidden rounded-t-lg bg-[hsl(var(--sheet-tint))] px-3 py-2 text-xs text-muted-foreground")}><span>Supplier</span><span>Email</span><span>Contact</span><span>Delivery</span><span /></div>
+                  {suppliers.map((s) => (
+                    <div key={s.supplierId} className={cn(SUPPLIER_GRID, "relative space-y-1.5 border-t border-[hsl(var(--sheet-border))] px-3 py-2 first:border-t-0 sm:space-y-0")} data-testid={`supplier-row-${s.supplierId}`}>
+                      <span className="block break-words pr-8 font-medium sm:pr-0">{s.supplierName}</span>
+                      <span className="block min-w-0">
+                        <input
+                          type="email" value={s.supplierEmail} onChange={(e) => editSupplier(s.supplierId, { supplierEmail: e.target.value })} placeholder="Add an email" aria-label={`Email for ${s.supplierName}`}
+                          className={cn(CELL, "-ml-1.5")} data-testid={`supplier-email-${s.supplierId}`}
+                        />
+                        {!hasEmail(s) && <span className="block text-xs text-[hsl(var(--mdt-danger))]">No email — stays Track only</span>}
+                      </span>
+                      <span className="block break-words text-muted-foreground">{s.contactName || <span className="hidden sm:inline">—</span>}</span>
+                      <Select value={willSend(s) ? "send" : "track"} disabled={!hasEmail(s)} onValueChange={(v) => { if (v) editSupplier(s.supplierId, { delivery: v as DraftSupplier["delivery"] }); }}>
+                        <SelectTrigger className="h-8 w-[132px] text-[13px]" data-testid={`supplier-delivery-${s.supplierId}`}><SelectValue /></SelectTrigger>
+                        <SelectContent><SelectItem value="track">Track only</SelectItem><SelectItem value="send">Send</SelectItem></SelectContent>
+                      </Select>
+                      <span className="absolute right-3 top-0.5 !mt-0 sm:static"><RemoveButton label={`Remove ${s.supplierName}`} onClick={() => { setSuppliers((all) => all.filter((x) => x !== s)); setDirty(true); }} /></span>
+                    </div>
                   ))}
-                </SelectContent>
+                </div>
+              )}
+              <SupplierPicker
+                align="start" trade={form.trade} taken={new Set(suppliers.map((s) => s.supplierId))}
+                onPick={(s) => { setSuppliers((all) => [...all, { ...s, supplierEmail: s.supplierEmail ?? "", delivery: s.supplierEmail ? "send" : "track" }]); setDirty(true); }}
+                trigger={<button type="button" className={textButton} data-testid="button-add-supplier">+ Add supplier</button>}
+              />
+            </Section>
+          )}
+
+          <Section title="Scope notes" hint="Suppliers see these" testId="section-scope-notes">
+            <AutoTextarea minRows={3} maxRows={20} value={form.scope} onChange={(e) => set({ scope: e.target.value })} placeholder="Anything the lines don't cover: access, finishes, what to allow for." aria-label="Scope notes" className="text-[13px] md:text-[13px]" data-testid="textarea-scope" />
+          </Section>
+          <Section title="Attachments" hint="Plans and specs sent to every supplier" testId="section-attachments">
+            <RfqAttachments files={files} onChange={(f) => { setFiles(f); setDirty(true); }} />
+          </Section>
+          <Section
+            title="Terms" testId="section-terms"
+            actions={termChoices.length > 0 && (
+              <Select value="" onValueChange={(v) => { const t = termChoices.find((c) => c.id === v); if (t) set({ terms: t.text }); }}>
+                <SelectTrigger className="h-7 w-44 text-xs" data-testid="select-terms"><SelectValue placeholder="Use saved terms" /></SelectTrigger>
+                <SelectContent>{termChoices.map((t) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}</SelectContent>
               </Select>
-            </div>
-            <div className="p-3">
-              <Textarea
-                value={form.customTerms}
-                onChange={(e) => setForm(prev => ({ ...prev, customTerms: e.target.value }))}
-                placeholder="Terms and conditions to include in the RFQ..."
-                className="min-h-[80px] text-sm"
-                data-testid="input-terms"
-              />
-            </div>
-          </Card>
-        </div>
-
-        {/* Sidebar (Right) */}
-        <div className="w-72 border-l overflow-auto p-3 space-y-2 bg-muted/10">
-
-          {/* Track Only Mode */}
-          <Card className="overflow-hidden">
-            <div className="h-8 flex items-center justify-between px-3 gap-2 border-b border-border/50 bg-muted/40">
-              <div className="flex items-center gap-2">
-                <div className="w-1.5 h-1.5 rounded-full flex-shrink-0 bg-muted-foreground/40" />
-                <span className="text-xs font-medium">Track Only Mode</span>
-              </div>
-              <Switch
-                checked={form.isExternal}
-                onCheckedChange={(checked) => setForm(prev => ({ ...prev, isExternal: checked }))}
-              />
-            </div>
-            {form.isExternal ? (
-              <div className="p-3">
-                <Textarea
-                  value={form.externalNotes}
-                  onChange={(e) => setForm(prev => ({ ...prev, externalNotes: e.target.value }))}
-                  placeholder="Where was this RFQ sent? (email, phone, etc.)"
-                  className="text-xs min-h-[60px]"
-                />
-              </div>
-            ) : (
-              <p className="text-data text-muted-foreground px-3 py-2">
-                Track RFQ sent outside Morada
-              </p>
             )}
-          </Card>
-
-          {/* Auto Follow-up */}
-          <Card className="overflow-hidden">
-            <div className="h-8 flex items-center justify-between px-3 gap-2 border-b border-border/50 bg-muted/40">
-              <div className="flex items-center gap-2">
-                <div className="w-1.5 h-1.5 rounded-full flex-shrink-0 bg-amber/70" />
-                <span className="text-xs font-medium">Auto Follow-up</span>
-              </div>
-              <Switch
-                checked={form.followUpEnabled}
-                onCheckedChange={(checked) => setForm(prev => ({ ...prev, followUpEnabled: checked }))}
-              />
-            </div>
-            {form.followUpEnabled ? (
-              <div className="p-3 space-y-2">
-                <Label className="text-xs text-muted-foreground">Days before due date</Label>
-                <Select
-                  value={form.followUpDaysBefore.toString()}
-                  onValueChange={(v) => setForm(prev => ({ ...prev, followUpDaysBefore: parseInt(v) }))}
-                >
-                  <SelectTrigger className="h-7 text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="1">1 day before</SelectItem>
-                    <SelectItem value="3">3 days before</SelectItem>
-                    <SelectItem value="5">5 days before</SelectItem>
-                    <SelectItem value="7">7 days before</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            ) : (
-              <p className="text-data text-muted-foreground px-3 py-2">
-                Send reminder before due date
-              </p>
-            )}
-          </Card>
-
-          {/* Internal Notes */}
-          <Card className="overflow-hidden">
-            <div className="h-8 flex items-center px-3 gap-2 border-b border-border/50 bg-muted/40">
-              <div className="w-1.5 h-1.5 rounded-full flex-shrink-0 bg-muted-foreground/40" />
-              <span className="text-xs font-medium">Internal Notes</span>
-            </div>
-            <div className="p-3">
-              <p className="text-data text-muted-foreground mb-2">
-                Only visible to your team
-              </p>
-              <Textarea
-                value={form.internalNotes}
-                onChange={(e) => setForm(prev => ({ ...prev, internalNotes: e.target.value }))}
-                placeholder="Notes for your team..."
-                className="text-xs min-h-[80px]"
-                data-testid="input-internal-notes"
-              />
-            </div>
-          </Card>
+          >
+            <AutoTextarea minRows={3} maxRows={14} value={form.terms} onChange={(e) => set({ terms: e.target.value })} placeholder={standardTerms ? `Leave empty to use ${standardTerms.name}` : "Payment, insurance, site rules…"} aria-label="Terms" className="text-[13px] md:text-[13px]" data-testid="textarea-terms" />
+          </Section>
+          <Section title="Internal notes" hint="Only your team sees these" testId="section-notes">
+            <AutoTextarea minRows={2} maxRows={14} value={form.notes} onChange={(e) => set({ notes: e.target.value })} aria-label="Internal notes" className="text-[13px] md:text-[13px]" data-testid="textarea-notes" />
+          </Section>
         </div>
       </div>
+
+      {form.projectId && (
+        <AddFromEstimateDialog
+          open={dialog === "lines"} onOpenChange={(o) => setDialog(o ? "lines" : null)} projectId={form.projectId} usedEstimateItems={usedEstimateItems}
+          onAdd={(added) => editSections((all) => mergeSections(all, added))}
+        />
+      )}
+      <ConfirmDialog
+        open={dialog === "discard"} onOpenChange={(o) => setDialog(o ? "discard" : null)} title={editing ? "Leave without saving?" : "Discard this RFQ?"} destructive
+        confirmLabel={editing ? "Leave" : "Discard"} cancelLabel="Keep editing" description="What you've changed here will be lost." onConfirm={leave}
+      />
     </div>
   );
+}
+
+function Labelled({ label, hint, children }: { label: string; hint?: React.ReactNode; children: React.ReactNode }) {
+  return <div className="min-w-0"><p className="mb-1 text-xs text-muted-foreground">{label}</p>{children}{hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}</div>;
+}
+
+function RemoveButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return <button type="button" aria-label={label} onClick={onClick} className="flex h-8 w-7 flex-shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"><X className="h-3.5 w-3.5" /></button>;
 }

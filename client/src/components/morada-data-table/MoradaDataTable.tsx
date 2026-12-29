@@ -112,6 +112,8 @@ export interface MoradaDataTableProps<T> {
   pageSize?: number;
   /** 34px rows (default), 42px, or "auto" for rows that wrap (thumbnails, notes). */
   rowHeight?: 34 | 36 | 42 | "auto";
+  /** Where cells sit in an "auto" row. Default top, for long text; "center" for one- and two-line cells. */
+  rowAlign?: "start" | "center";
   /**
    * The Tasks list look: warm tinted group bars, flush on a phone too (with
    * their "+"), and an always-visible ⋯ on each row.
@@ -254,7 +256,7 @@ function compareValues(a: unknown, b: unknown): number {
 
 export function MoradaDataTable<T>({
   rows, rowKey, columns, state, groups, sorts, onRowClick, rowMuted, rowStyle, ownProperties, totalRow, hoverActions, rowMenu,
-  bulkActions = [], selected: selectedProp, onSelectedChange, onAdd, addLabel = "Add", mobileCard, emptyState, pageSize, rowHeight = 34,
+  bulkActions = [], selected: selectedProp, onSelectedChange, onAdd, addLabel = "Add", mobileCard, emptyState, pageSize, rowHeight = 34, rowAlign = "start",
   filterBar, subRows, virtualizeAt = 150, testId = "mdt", tailSection,
   tintedGroups = false, leading, addRow = true, footer, onEndReached,
 }: MoradaDataTableProps<T>) {
@@ -829,7 +831,7 @@ export function MoradaDataTable<T>({
           {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
         </button>
       ) : (
-        <span className="w-4 -ml-1 flex-shrink-0" aria-hidden />
+        <span className="w-5 -ml-1 flex-shrink-0" aria-hidden />
       )
     ) : null;
     return (
@@ -844,7 +846,7 @@ export function MoradaDataTable<T>({
         }}
         className={cn(
           "group/row grid border-b border-border text-[13px] transition-colors",
-          fixedRows ? cn(tall ? "h-[42px]" : "h-[34px]", "items-center") : "min-h-[44px] items-start py-1.5",
+          fixedRows ? cn(tall ? "h-[42px]" : "h-[34px]", "items-center") : cn("min-h-[44px] py-1.5", rowAlign === "center" ? "items-center" : "items-start"),
           onRowClick && !total && "cursor-pointer",
           total ? "sticky bottom-0 z-[3] border-t border-b-0 font-semibold bg-[hsl(var(--mdt-hover))] shadow-[0_-1px_0_hsl(var(--border))]" : isSel ? "bg-[hsl(var(--mdt-selected))]" : depth === 1 ? "bg-[hsl(var(--mdt-hover))] hover:bg-[hsl(var(--mdt-selected))]" : "bg-card hover:bg-[hsl(var(--mdt-hover))]",
           muted ? "text-[hsl(var(--mdt-faint))]" : "text-foreground",

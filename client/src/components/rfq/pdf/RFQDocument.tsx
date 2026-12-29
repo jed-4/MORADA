@@ -1,9 +1,10 @@
-import { Document, Page, Text, View } from "@react-pdf/renderer";
+import { Document, Link, Page, Text, View } from "@react-pdf/renderer";
 import type { Rfq, RfqItem } from "@shared/schema";
+import { formatRfqDate } from "@shared/rfqSummary";
 import { registerPdfFonts, PDF_FONT_FAMILY } from "@/components/pdf/shared/registerPdfFonts";
 import { PdfHeroBand } from "@/components/pdf/shared/PdfHeroBand";
 import { PdfPartiesPanel, PdfDocumentTitle } from "@/components/pdf/shared/PdfPartiesPanel";
-import { PdfSection, PdfCallout } from "@/components/pdf/shared/PdfPrimitives";
+import { PdfFieldGrid, PdfPanel, PdfProse, PdfSection } from "@/components/pdf/shared/PdfPrimitives";
 import { PdfLineTable, PdfDocFooter } from "@/components/pdf/shared/PdfLineTable";
 import { PDF_COLORS, PDF_PAGE_MARGIN, PDF_SPACE, PDF_TYPE } from "@/components/pdf/shared/pdfTokens";
 import { statusPaint } from "@/components/pdf/shared/pdfStatus";
@@ -55,31 +56,12 @@ interface RFQDocumentProps {
   brandColor?: string;
   documentStyle?: "style1" | "style2";
   logoUrl?: string | null;
-}
-
-/** Wording worth keeping — it says more than the status key does. */
-const RFQ_STATUS_LABELS: Record<string, string> = {
-  draft: "Draft",
-  sent: "Awaiting Quotes",
-  quoted: "Quotes Received",
-  closed: "Closed",
-  cancelled: "Cancelled",
-};
-
-function formatDate(date: Date | string | null | undefined): string | null {
-  if (!date) return null;
-  const d = typeof date === "string" ? new Date(date) : date;
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toLocaleDateString("en-AU", { year: "numeric", month: "long", day: "numeric" });
-}
-
-/** The masthead slot is sized for currency. A long date ("18 September 2026")
- *  crowds it enough to wrap the company name onto two lines. */
-function formatDateShort(date: Date | string | null | undefined): string | null {
-  if (!date) return null;
-  const d = typeof date === "string" ? new Date(date) : date;
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toLocaleDateString("en-AU", { year: "numeric", month: "short", day: "numeric" });
+  /** Who to ring about it. Falls back to the company's own email and phone. */
+  contact?: { name?: string | null; email?: string | null; phone?: string | null } | null;
+  /** This supplier's own page for sending their price back. */
+  portalUrl?: string | null;
+  /** Plain text. */
+  terms?: string | null;
 }
 
 function formatQuantity(qty: number | string | null | undefined): string {
@@ -88,6 +70,18 @@ function formatQuantity(qty: number | string | null | undefined): string {
   if (Number.isNaN(num)) return "—";
   // Trailing zeros on a whole number read as false precision on a quote request.
   return Number.isInteger(num) ? String(num) : num.toFixed(2);
+}
+
+/** Lines under their section headings, in order. Lines with none come first, unheaded. */
+function sectionsOf(items: RfqItem[]) {
+  const out = new Map<string, RfqItem[]>();
+  for (const i of items) {
+    const key = i.section?.trim() || "";
+    out.set(key, [...(out.get(key) ?? []), i]);
+  }
+  return Array.from(out.entries())
+    .sort(([a], [b]) => (a === "" ? -1 : b === "" ? 1 : 0))
+    .map(([label, rows]) => ({ key: label || "none", label: label || undefined, rows }));
 }
 
 export function RFQDocument({
@@ -99,9 +93,20 @@ export function RFQDocument({
   brandColor = PDF_COLORS.brandFallback,
   documentStyle = "style1",
   logoUrl,
+  contact,
+  portalUrl,
+  terms,
 }: RFQDocumentProps) {
-  const chip = statusPaint(rfq.status, RFQ_STATUS_LABELS[rfq.status]);
-  const due = formatDate(rfq.dueDate);
+  // Always the same words: our own status ("Out for quote", "Quoted") says how
+  // many others have priced it, which isn't the supplier's business.
+  const chip = statusPaint("sent", "Request for quote");
+  const due = formatRfqDate(rfq.dueDate);
+  const workBy = formatRfqDate(rfq.deadline);
+  const replyTo = contact?.email || company?.email;
+  const phone = contact?.phone || company?.phone;
+  const files = (rfq.attachmentFileNames ?? []).filter(Boolean);
+  const scopeText = [rfq.description, rfq.scope].map((t) => t?.trim()).filter(Boolean).join("\n\n");
+  const hasScope = items.length > 0 || !!scopeText;
 
   return (
     <Document title={`RFQ ${rfq.rfqNumber}`}>
@@ -124,9 +129,9 @@ export function RFQDocument({
           status={chip}
           // No total: the supplier is the one who supplies that. The deadline
           // is what they need to see first, so it takes the headline slot.
-          figure={formatDateShort(rfq.dueDate) ?? "—"}
-          figureLabel="Quotes due by"
-          figureCaption={rfq.rfqNumber}
+          figure={due || rfq.rfqNumber}
+          figureLabel={due ? "Quotes due by" : "Request number"}
+          figureCaption={due ? rfq.rfqNumber : undefined}
         />
 
         <View style={{ paddingHorizontal: PDF_PAGE_MARGIN, paddingTop: PDF_SPACE.xl }}>
@@ -136,83 +141,100 @@ export function RFQDocument({
 
           <PdfSection>
             <PdfPartiesPanel
-              recipient={{
-                label: "Supplier",
-                title: supplier?.name || "—",
-                lines: [supplier?.email],
-              }}
-              project={{
-                label: "Project",
-                title: project?.name || "—",
-                lines: [project?.address],
-              }}
+              // A block with nothing to say is left out, never printed as "—".
+              recipient={supplier?.name ? { label: "Supplier", title: supplier.name, lines: [supplier.email] } : null}
+              project={project?.name ? { label: "Project", title: project.name, lines: [project.address] } : null}
               document={{
-                label: "Request",
-                fields: [
-                  { label: "Number", value: rfq.rfqNumber },
-                  { label: "Quotes due", value: due },
-                ],
+                label: "Builder contact",
+                title: contact?.name || company?.name,
+                lines: [replyTo, phone],
               }}
             />
           </PdfSection>
 
-          {rfq.scope && (
-            <PdfSection label="Scope of Work">
-              <PdfCallout>{rfq.scope}</PdfCallout>
-            </PdfSection>
-          )}
+          <PdfSection>
+            <PdfFieldGrid
+              fields={[
+                { label: "Request", value: rfq.rfqNumber },
+                ...(due ? [{ label: "Quotes due by", value: due }] : []),
+                ...(workBy ? [{ label: "Work needed by", value: workBy }] : []),
+                ...(rfq.trade ? [{ label: "Trade", value: rfq.trade }] : []),
+              ]}
+            />
+          </PdfSection>
 
-          {items.length > 0 && (
-            <PdfSection label="Items">
-              <PdfLineTable<RfqItem>
-                brandColor={brandColor}
-                grouped={false}
-                textHeader="Description"
-                renderText={(item) => (
-                  <View>
-                    <Text style={{ fontSize: PDF_TYPE.tableCell, color: PDF_COLORS.ink }}>
-                      {item.description}
-                    </Text>
-                    {item.notes ? (
-                      <Text style={{ fontSize: PDF_TYPE.caption + 0.5, color: PDF_COLORS.inkMuted }}>
-                        {item.notes}
+          {hasScope && (
+            <PdfSection label="Scope of work">
+              {scopeText ? <PdfProse style={{ marginBottom: items.length ? PDF_SPACE.md : 0 }}>{scopeText}</PdfProse> : null}
+              {items.length > 0 && (
+                <PdfLineTable<RfqItem>
+                  brandColor={brandColor}
+                  grouped={items.some((i) => i.section?.trim())}
+                  textHeader="Item / description"
+                  renderText={(item) => (
+                    <View>
+                      <Text style={{ fontSize: PDF_TYPE.tableCell, color: PDF_COLORS.ink }}>
+                        {item.description}
                       </Text>
-                    ) : null}
-                  </View>
-                )}
-                columns={[
-                  { key: "qty", label: "Qty", width: 55, align: "right", value: (i) => formatQuantity(i.quantity) },
-                  { key: "unit", label: "Unit", width: 50, align: "right", value: (i) => i.unit || "—" },
-                  // Deliberately no price column: this is a request, and a
-                  // pre-filled rate anchors the quote we are asking for.
-                  { key: "yourRate", label: "Your Rate", width: 80, align: "right", value: () => "" },
-                  { key: "yourTotal", label: "Your Total", width: 80, align: "right", value: () => "" },
-                ]}
-                groups={[{ key: "items", rows: items }]}
-                rowKey={(item, i) => item.id || `rfq-item-${i}`}
-              />
+                      {item.notes ? (
+                        <Text style={{ fontSize: PDF_TYPE.caption + 0.5, color: PDF_COLORS.inkMuted }}>
+                          {item.notes}
+                        </Text>
+                      ) : null}
+                    </View>
+                  )}
+                  // No price column, ours or blank: a printed rate anchors the
+                  // quote we're asking for, and the estimate is internal.
+                  columns={[
+                    { key: "qty", label: "Qty", width: 60, align: "right", value: (i) => formatQuantity(i.quantity) },
+                    { key: "unit", label: "Unit", width: 60, align: "left", value: (i) => i.unit || "" },
+                  ]}
+                  groups={sectionsOf(items)}
+                  rowKey={(item, i) => item.id || `rfq-item-${i}`}
+                />
+              )}
             </PdfSection>
           )}
 
-          <View
-            style={{
-              marginTop: PDF_SPACE.xl,
-              paddingTop: PDF_SPACE.lg,
-              borderTopWidth: 1,
-              borderTopColor: PDF_COLORS.border,
-            }}
-          >
-            <Text style={{ fontSize: PDF_TYPE.body, color: PDF_COLORS.ink, lineHeight: 1.5, marginBottom: 3 }}>
-              {due
-                ? `Please review the scope and items above and return your quote by ${due}.`
-                : "Please review the scope and items above and return your quote."}
-            </Text>
-            {company?.email && (
-              <Text style={{ fontSize: PDF_TYPE.bodySmall, color: PDF_COLORS.inkMuted }}>
-                {`Questions? Contact us at ${company.email}${company.phone ? ` or ${company.phone}` : ""}.`}
+          {files.length > 0 && (
+            <PdfSection label="Drawings and documents">
+              <PdfPanel style={{ padding: 12 }}>
+                {files.map((name, i) => (
+                  <Text key={i} style={{ fontSize: PDF_TYPE.body, color: PDF_COLORS.ink, marginTop: i ? 3 : 0 }}>{name}</Text>
+                ))}
+                {portalUrl ? (
+                  <Text style={{ fontSize: PDF_TYPE.bodySmall, color: PDF_COLORS.inkMuted, marginTop: 5 }}>
+                    Download them from your quote page, linked below.
+                  </Text>
+                ) : null}
+              </PdfPanel>
+            </PdfSection>
+          )}
+
+          <PdfSection label="How to send your quote" wrap={false}>
+            <PdfPanel style={{ padding: 12 }}>
+              <Text style={{ fontSize: PDF_TYPE.body, color: PDF_COLORS.ink, lineHeight: 1.5 }}>
+                {`${hasScope ? "Please price the scope of work above" : "Please send us your price"}${due ? ` and reply by ${due}` : ""}. Say whether your price includes GST, and list anything you've left out.`}
               </Text>
-            )}
-          </View>
+              {portalUrl ? (
+                <View style={{ marginTop: 6 }}>
+                  <Text style={{ fontSize: PDF_TYPE.bodySmall, color: PDF_COLORS.inkMuted }}>Send it online:</Text>
+                  <Link src={portalUrl} style={{ fontSize: PDF_TYPE.bodySmall, color: PDF_COLORS.ink }}>{portalUrl}</Link>
+                </View>
+              ) : null}
+              {replyTo ? (
+                <Text style={{ fontSize: PDF_TYPE.bodySmall, color: PDF_COLORS.inkMuted, marginTop: 6 }}>
+                  {`${portalUrl ? "Or email" : "Email"} your quote to ${replyTo}${phone ? `, or call ${phone} with any questions` : ""}.`}
+                </Text>
+              ) : null}
+            </PdfPanel>
+          </PdfSection>
+
+          {terms?.trim() ? (
+            <PdfSection label="Terms and conditions">
+              <PdfProse>{terms.trim()}</PdfProse>
+            </PdfSection>
+          ) : null}
         </View>
 
         <PdfDocFooter companyName={company?.name} />

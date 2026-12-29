@@ -36,7 +36,7 @@ import { isBlankZeroLine, resolveSalesLineTaxType } from "@shared/xeroSalesTax";
 import { resolveClockTime, StaleClientTimeError } from "./clockTime";
 import { requestRecordId, isIdClash } from "./requestIds";
 import { diaryMoment, safeTimezone } from "./diaryTime";
-import { timesheetHours, timesheetTotalExGstCents, exGstFromInc, incGstFromEx, gstSplit, formatCents } from "@shared/money";
+import { timesheetHours, timesheetTotalExGstCents, exGstFromInc, incGstFromEx, gstSplit, formatCents, dollarsToCents } from "@shared/money";
 import { loadCompanyMoneyRows } from "./services/businessMoneyLoader";
 import * as estimateHistorySvc from "./services/estimateHistory";
 import { diffRow as historyDiffRow } from "@shared/estimateHistory";
@@ -154,6 +154,7 @@ import {
   setClientDefectAccess,
 } from "./services/defectClient";
 import { registerDeliveryRoutes, deliverySummaryFor } from "./deliveries";
+import { registerRfqRoutes, foreignLineReference, rfqBaseUrl, rfqEmailHtml } from "./rfqs";
 import {
   registerAssemblyRoutes, applyAssemblyPatchRules, applyAssemblyBulkRules, afterAssemblyLineSaved,
   copyAssemblyComponents, resolveImportedAssemblyRefs, rescaleAssemblyComponents, resolveSheetAssemblies,
@@ -24225,6 +24226,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // RFQ (Request for Quote) API Routes
+  // Before /api/rfqs/:id, which would swallow /register and /next-number.
+  registerRfqRoutes(app, { getOwnedRFQ, enforceProjectCompany, onEstimateItemsChanged: triggerBudgetAutoRecalc });
+
   app.get("/api/rfqs", requireAuth, requireTeamMember, async (req, res) => {
     try {
       const { projectId } = req.query;
@@ -24268,7 +24272,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const companyId = req.user!.companyId!;
-      const { items: nestedItems, ...rfqFields } = validationResult.data;
+      const { items: nestedItems, recipients: nestedRecipients, ...rfqFields } = validationResult.data;
 
       // The target project must belong to the caller's company. Without this an
       // RFQ could be created against another company's project and then stamped
@@ -24278,6 +24282,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (rfqFields.projectId) {
         if (!(await enforceProjectCompany(req, res, rfqFields.projectId, "Project not found"))) return;
       }
+
+      const badLine = await foreignLineReference(nestedItems ?? [], companyId);
+      if (badLine) return res.status(400).json({ error: badLine });
 
       // Numbering comes from Settings (rfqPrefix/rfqStartNumber — previously
       // dead config while the generator used the project name) off a monotonic
@@ -24357,50 +24364,42 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
-      // Line items sent inline with the RFQ (the create page and the estimate
-      // bulk push both do this). These used to be stripped by Zod and lost.
-      if (nestedItems?.length) {
-        await Promise.all(
-          nestedItems.map((item, index) =>
-            storage.createRFQItem({
-              ...item,
-              rfqId: rfq!.id,
-              displayOrder: item.displayOrder ?? index,
-            } as any)
-          )
-        );
-      }
-
-      // Turn the supplierIds/supplierNames the clients still send into recipient
-      // rows, which are now the source of truth. Deduped by id (and by name for
-      // ad-hoc entries) because the old array pair could hold repeats.
-      const names = rfqFields.supplierNames ?? [];
-      const ids = rfqFields.supplierIds ?? [];
+      // The supplier RFQs under it. The new create page sends them whole;
+      // older callers still send the supplierIds/supplierNames pair. Deduped by
+      // id (and by name for suppliers not in Contacts).
+      const wanted: { supplierId?: string | null; supplierName: string; supplierEmail?: string | null; isExternal?: boolean }[] =
+        nestedRecipients ??
+        (rfqFields.supplierNames ?? []).map((supplierName, index) => ({
+          supplierName,
+          supplierId: rfqFields.supplierIds?.[index] || null,
+        }));
       const seen = new Set<string>();
-      const recipients = names
-        .map((name, index) => ({ name, supplierId: ids[index] || null }))
-        .filter(({ name, supplierId }) => {
-          const key = (supplierId || name || "").trim().toLowerCase();
-          if (!key || seen.has(key)) return false;
-          seen.add(key);
-          return true;
-        });
-      for (let index = 0; index < recipients.length; index++) {
-        const { name, supplierId } = recipients[index];
-        await storage.createRFQRecipient({
-          rfqId: rfq!.id,
-          // Resolved rather than trusted: the arrays accepted any string, so a
-          // stale or foreign id would now hit the contacts FK and 500 the whole
-          // create. An unresolvable id degrades to an ad-hoc recipient carrying
-          // just the name, and a contact from another company never links.
-          supplierId: await resolveSupplierId(req, supplierId),
-          supplierName: name,
-          displayOrder: index,
-        } as any);
-      }
+      const deduped = wanted.filter(({ supplierName, supplierId }) => {
+        const key = (supplierId || supplierName || "").trim().toLowerCase();
+        if (!key || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      const recipients = await Promise.all(deduped.map(async (r) => {
+        // Resolved rather than trusted: a stale or foreign id degrades to a
+        // supplier carrying just the name, and never links another company's contact.
+        const contact = r.supplierId
+          ? await storage.getContact(r.supplierId, companyId).catch(() => undefined)
+          : undefined;
+        const supplierEmail = r.supplierEmail || contact?.email || null;
+        return {
+          supplierId: contact?.id ?? null,
+          supplierName: r.supplierName,
+          supplierEmail,
+          // Nothing to send to: it can only be tracked by hand.
+          isExternal: nestedRecipients ? !!r.isExternal || !supplierEmail : false,
+        };
+      }));
 
-      // createRFQRecipient re-syncs the mirrored arrays and the derived status,
-      // so re-read rather than returning the pre-recipient row.
+      await storage.addRfqChildren(rfq!.id, nestedItems ?? [], recipients);
+
+      // addRfqChildren re-syncs the mirrored arrays and the derived status, so
+      // re-read rather than returning the pre-recipient row.
       const created = (await storage.getRFQ(rfq!.id)) ?? rfq;
       res.status(201).json(created);
     } catch (error: any) {
@@ -24445,9 +24444,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         patch.ownerName = ownerId ? await lookupUserName(req, ownerId) : null;
       }
 
-      const rfq = await storage.updateRFQ(req.params.id, patch as any);
+      let rfq = await storage.updateRFQ(req.params.id, patch as any);
       if (!rfq) {
         return res.status(404).json({ error: "RFQ not found" });
+      }
+      // Either of these can change where it stands.
+      if (rest.dueDate !== undefined || rest.isDraft !== undefined) {
+        await storage.recomputeRfqStatus(rfq.id);
+        rfq = (await storage.getRFQ(rfq.id)) ?? rfq;
       }
       res.json(rfq);
     } catch (error: any) {
@@ -24535,7 +24539,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: "RFQ item not found" });
       }
 
-      const item = await storage.updateRFQItem(req.params.id, validationResult.data);
+      const { quantity, unitPrice, lineTotal } = validationResult.data;
+      const repriced = lineTotal === undefined && (quantity !== undefined || unitPrice !== undefined);
+      const item = await storage.updateRFQItem(req.params.id, {
+        ...validationResult.data,
+        ...(repriced ? { lineTotal: null } : {}),
+      });
       if (!item) {
         return res.status(404).json({ error: "RFQ item not found" });
       }
@@ -24683,8 +24692,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const owned = await getOwnedRFQ(req, res, existing.rfqId);
       if (!owned) return;
 
+      const { isExternal, supplierEmail } = validationResult.data;
+      if (isExternal === false && existing.isExternal && !(supplierEmail ?? existing.supplierEmail)) {
+        return res.status(400).json({ error: `Add an email for ${existing.supplierName} to send through Morada` });
+      }
+
       const recipient = await storage.updateRFQRecipient(req.params.id, {
         ...validationResult.data,
+        // Tracked by hand → sending through Morada: it hasn't been sent yet.
+        ...(isExternal === false && existing.isExternal && existing.status === "sent"
+          ? { status: "not_sent" as const, sentAt: null }
+          : {}),
         ...(validationResult.data.supplierId !== undefined
           ? { supplierId: await resolveSupplierId(req, validationResult.data.supplierId) }
           : {}),
@@ -24727,6 +24745,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         subject: z.string().optional(),
         message: z.string().optional(),
         pdfBase64: z.string().optional(),
+        // One PDF per supplier, by recipient id: each names who it's for.
+        pdfs: z.record(z.string()).optional(),
         pdfFilename: z.string().optional(),
       });
       const parsed = bodySchema.safeParse(req.body);
@@ -24738,12 +24758,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const allRecipients = await storage.getRFQRecipients(rfq.id);
+      // Named suppliers only get it again if they're named. With no list, it goes
+      // to those who can be sent to and haven't been — never everyone.
       const targets = parsed.data.recipientIds?.length
         ? allRecipients.filter((r) => parsed.data.recipientIds!.includes(r.id))
-        : allRecipients;
+        : allRecipients.filter((r) => r.status === "not_sent" && !r.isExternal && !!r.supplierEmail);
 
       if (targets.length === 0) {
-        return res.status(400).json({ error: "Add at least one supplier before sending" });
+        return res.status(400).json({
+          error: allRecipients.length === 0
+            ? "Add at least one supplier before sending"
+            : "Nobody left to send to. Suppliers need an email, and can't be track only.",
+        });
       }
 
       const settings = await storage.getCompanySettings(req.user!.companyId!);
@@ -24751,46 +24777,33 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const senderName =
         `${req.user!.firstName || ""} ${req.user!.lastName || ""}`.trim() || req.user!.email || "";
       const project = rfq.projectId ? await storage.getProject(rfq.projectId) : undefined;
-      // Prefer the canonical domain over whatever host this request arrived on.
-      // A portal link is emailed to a supplier and lives for weeks, so building
-      // it from req.host meant sending from a preview/staging host baked that
-      // host into the supplier's link — and the reminder scheduler, which uses
-      // APP_BASE_URL, would then chase them with a different URL for the same
-      // RFQ. Falls back to the request host for local dev.
-      const baseUrl =
-        (process.env.APP_BASE_URL || process.env.APP_URL || "").replace(/\/$/, "") ||
-        `${req.get("x-forwarded-proto") || (req.secure ? "https" : "http")}://${req.get("host")}`;
+      // The canonical domain, not whatever host this request arrived on: the
+      // link is emailed to a supplier and lives for weeks.
+      const baseUrl = rfqBaseUrl(req);
 
       const sent: string[] = [];
       const failed: { supplierName: string; error: string }[] = [];
       const skipped: { supplierName: string; reason: string }[] = [];
 
       for (const recipient of targets) {
-        // External recipients are contacted outside Morada by definition — they
-        // get marked sent for tracking but never emailed or tokenised.
-        if (recipient.isExternal) {
-          await storage.updateRFQRecipient(recipient.id, {
-            status: "sent" as const,
-            sentAt: recipient.sentAt ?? new Date(),
+        // Tracked by hand, or nowhere to send: left exactly as they were.
+        if (recipient.isExternal || !recipient.supplierEmail) {
+          skipped.push({
+            supplierName: recipient.supplierName,
+            reason: recipient.isExternal ? "external" : "no email address",
           });
-          skipped.push({ supplierName: recipient.supplierName, reason: "external" });
           continue;
         }
 
         // One durable token per recipient, reused on re-send so a supplier's
         // link keeps working rather than silently dying when you chase them.
         const portalToken = recipient.portalToken ?? randomUUID().replace(/-/g, "");
-        const now = new Date();
 
         try {
-          await storage.updateRFQRecipient(recipient.id, {
-            status: "sent" as const,
-            sentAt: recipient.sentAt ?? now,
-            portalToken,
-            portalTokenRevoked: false,
-          } as any);
+          await storage.updateRFQRecipient(recipient.id, { portalToken, portalTokenRevoked: false });
 
-          if (recipient.supplierEmail) {
+          {
+            const pdf = parsed.data.pdfs?.[recipient.id] ?? parsed.data.pdfBase64;
             const ctx = {
               rfq,
               recipient: { ...recipient, portalToken },
@@ -24814,24 +24827,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
             await sendGenericEmail({
               to: recipient.supplierEmail,
               subject,
-              html: message.replace(/\n/g, "<br>"),
+              html: rfqEmailHtml(message),
               from: `${companyName} via Morada <noreply@moradaco.com.au>`,
               replyTo: req.user!.email,
               userId: req.user!.id,
               context: { type: "rfq", id: rfq.id, companyId: (req.user as any)?.companyId ?? null },
-              attachments: parsed.data.pdfBase64
+              attachments: pdf
                 ? [{
-                    filename: parsed.data.pdfFilename || `RFQ-${rfq.rfqNumber}.pdf`,
-                    content: parsed.data.pdfBase64,
+                    filename: parsed.data.pdfFilename || `${rfq.rfqNumber}.pdf`,
+                    content: pdf,
                     mimeType: "application/pdf",
                   }]
                 : undefined,
             });
+            // Only now: a supplier whose email failed hasn't been sent anything.
+            // Someone who has already quoted stays Quoted on a resend.
+            await storage.updateRFQRecipient(recipient.id, {
+              ...(recipient.quoteId ? {} : { status: "sent" as const }),
+              sentAt: recipient.sentAt ?? new Date(),
+            });
             sent.push(recipient.supplierName);
-          } else {
-            // No address on file: the token still exists, so the user can copy
-            // the portal link from the supplier row and send it themselves.
-            skipped.push({ supplierName: recipient.supplierName, reason: "no email address" });
           }
         } catch (err: any) {
           console.error(`Failed to send RFQ ${rfq.rfqNumber} to ${recipient.supplierName}:`, err);
@@ -24839,8 +24854,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
-      await storage.updateRFQ(rfq.id, { sentAt: rfq.sentAt ?? new Date() } as any);
-      await storage.recomputeRfqStatus(rfq.id);
+      if (sent.length > 0) {
+        await storage.updateRFQ(rfq.id, { sentAt: rfq.sentAt ?? new Date(), isDraft: false } as any);
+        await storage.recomputeRfqStatus(rfq.id);
+      }
 
       res.json({
         sent,
@@ -25080,7 +25097,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         uploadedBy: req.user!.id,
       };
 
-      const quote = await storage.createRFQQuote(quoteData);
+      // The supplier RFQ it was logged against, when the caller knows it.
+      const recipientId = typeof req.body.recipientId === "string" ? req.body.recipientId : null;
+      const quote = await storage.createRFQQuote({
+        ...quoteData,
+        supplierId: await resolveSupplierId(req, quoteData.supplierId),
+      }, recipientId);
       res.status(201).json(quote);
     } catch (error: any) {
       console.error("Error creating RFQ quote:", error);
@@ -26177,7 +26199,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: "RFQ not found" });
       }
 
-      const items = await storage.getRFQItems(rfq.id);
+      const [items, project, settings, owner] = await Promise.all([
+        storage.getRFQItems(rfq.id),
+        rfq.projectId ? storage.getProject(rfq.projectId).catch(() => undefined) : undefined,
+        storage.getCompanySettings(rfq.companyId).catch(() => undefined),
+        rfq.ownerId ? storage.getUser(rfq.ownerId).catch(() => undefined) : undefined,
+      ]);
 
       // Return limited RFQ info for supplier. internalNotes and externalNotes
       // stay out by design; customTerms is included because the supplier is
@@ -26191,10 +26218,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
           scope: rfq.scope,
           dueDate: rfq.dueDate,
           customTerms: rfq.customTerms,
-          attachmentUrls: rfq.attachmentUrls,
+          deadline: rfq.deadline,
           attachmentFileNames: rfq.attachmentFileNames,
         },
-        items,
+        // Named one by one: our own estimate sits on these rows, and this used
+        // to send them whole, prices included.
+        items: items.map((i) => ({
+          id: i.id, section: i.section, description: i.description,
+          quantity: i.quantity, unit: i.unit, notes: i.notes,
+        })),
+        project: project ? { name: project.name, address: project.location ?? null } : null,
+        builder: {
+          companyName: settings?.companyName ?? null,
+          contactName: rfq.ownerName,
+          email: owner?.email ?? settings?.email ?? null,
+          phone: settings?.phone ?? null,
+        },
         supplierName: portal.supplierName,
         supplierEmail: portal.supplierEmail,
         alreadySubmitted: portal.alreadySubmitted,
@@ -26271,11 +26310,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "Quote already submitted via this link" });
       }
 
-      const { totalAmount, leadTime, validUntil, notes, supplierName, supplierEmail } = req.body;
+      const { totalAmount, amountIsExGst, leadTime, validUntil, notes, supplierName, supplierEmail,
+        quoteReference, inclusions, exclusions } = req.body;
 
-      if (!totalAmount || totalAmount <= 0) {
+      const typed = dollarsToCents(totalAmount);
+      if (!Number.isFinite(typed) || typed <= 0 || typed > 2_000_000_000) {
         return res.status(400).json({ error: "Quote amount is required" });
       }
+      // Stored inc GST. The form says which one was typed; the old form didn't
+      // ask, and took it as inc GST.
+      const totalIncGst = amountIsExGst === true ? incGstFromEx(typed) : typed;
+      const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim().slice(0, 5000) : null);
 
       const recipient = portal.recipientId
         ? await storage.getRFQRecipient(portal.recipientId)
@@ -26289,14 +26334,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
         supplierId: recipient?.supplierId || null,
         supplierName: supplierName || recipient?.supplierName || "",
         supplierEmail: supplierEmail || portal.supplierEmail || "",
-        totalAmount: Math.round(totalAmount * 100), // dollars → cents
+        totalAmount: totalIncGst,
+        receivedAt: new Date(),
+        quoteReference: text(quoteReference),
+        inclusions: text(inclusions),
+        exclusions: text(exclusions),
         leadTime: leadTime || null,
         validUntil: validUntil ? new Date(validUntil) : null,
         notes: notes || null,
         submittedViaPortal: true,
         submittedAt: new Date(),
         status: "pending",
-      });
+      }, portal.recipientId);
 
       res.status(201).json({ success: true, message: "Quote submitted successfully" });
     } catch (error: any) {
@@ -44280,6 +44329,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           .where(and(
             eq(schema.projects.companyId, companyId),
             isNotNull(schema.rfqs.dueDate),
+            isNull(schema.rfqs.archivedAt),
             gte(schema.rfqs.dueDate, from),
             lte(schema.rfqs.dueDate, to),
           ));

@@ -143,7 +143,7 @@ import { nextAllowance } from "@/components/estimates/AllowanceToggle";
 import { isLineBlock, matchUnit, parsePastedLines } from "@/components/estimates/pasteLines";
 import { HISTORY_BATCH_HEADER } from "@shared/estimateHistory";
 import { EstimateHistoryPopover } from "@/components/estimates/EstimateHistoryPopover";
-import { CreateRFQDialog } from "@/components/rfq/CreateRFQDialog";
+import { setRfqPrefill } from "@/components/rfq/rfqLines";
 import { CreatePOFromEstimateDialog } from "@/components/estimates/CreatePOFromEstimateDialog";
 import type { ContractPreflight } from "@shared/contractPreflight";
 import { History, Package, Undo2, FileSpreadsheet, ChevronsUpDown, Search, ShoppingCart, Tag, Pencil, X, SlidersHorizontal, LayoutTemplate, Briefcase, RefreshCw } from "lucide-react";
@@ -491,8 +491,6 @@ export default function EstimateDetail() {
   const [bulkActionStatus, setBulkActionStatus] = useState<string>('');
   const [bulkActionGroup, setBulkActionGroup] = useState<string>('');
   
-  // RFQ dialog
-  const [isCreateRFQOpen, setIsCreateRFQOpen] = useState(false);
   const [isCreatePOOpen, setIsCreatePOOpen] = useState(false);
   
   // Single item delete dialog
@@ -4377,6 +4375,11 @@ export default function EstimateDetail() {
     };
   }, []);
 
+  const createRfqFromSelection = () => {
+    setRfqPrefill(items, groups, selectedItems);
+    setLocation(`${estimate?.projectId ? `/projects/${estimate.projectId}` : ""}/rfqs/new?from=estimate`);
+  };
+
   // Drag and drop (revamp PR 3, Pragmatic): one monitor for the page, the
   // drop line / tint drawn by <TreeDropOverlay>, every drop a tree move.
   const dndReadRef = useRef<() => any>(() => null);
@@ -6805,17 +6808,6 @@ export default function EstimateDetail() {
         </DialogContent>
       </Dialog>
 
-      {/* Create RFQ Dialog */}
-      <CreateRFQDialog
-        open={isCreateRFQOpen}
-        onOpenChange={setIsCreateRFQOpen}
-        estimateId={effectiveEstimateId || ""}
-        projectId={estimate?.projectId || ""}
-        selectedItemIds={selectedItems}
-        estimateItems={items}
-        estimateName={estimate?.name || ""}
-      />
-      
       {/* Create PO from Estimate Dialog */}
       <CreatePOFromEstimateDialog
         open={isCreatePOOpen}
@@ -6872,7 +6864,7 @@ export default function EstimateDetail() {
                 <ShoppingCart className="w-3.5 h-3.5 mr-2" />
                 Purchase Order
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => setIsCreateRFQOpen(true)} disabled={estimateReadOnly}>
+              <DropdownMenuItem onClick={createRfqFromSelection} disabled={estimateReadOnly}>
                 <Package className="w-3.5 h-3.5 mr-2" />
                 RFQ
               </DropdownMenuItem>

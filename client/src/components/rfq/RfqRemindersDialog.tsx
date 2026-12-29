@@ -379,7 +379,7 @@ export function RfqRemindersDialog({
                         ) : nextAt ? (
                           <span className="text-data text-muted-foreground flex items-center gap-1">
                             <Clock className="w-3 h-3" />
-                            {nextAt > new Date() ? format(nextAt, "d MMM") : "due"}
+                            {nextAt > new Date() ? format(nextAt, "dd MMM yyyy") : "due"}
                           </span>
                         ) : (
                           <span className="text-data text-muted-foreground/50">—</span>

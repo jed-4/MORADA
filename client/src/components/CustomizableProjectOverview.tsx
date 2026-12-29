@@ -1091,7 +1091,7 @@ export default function CustomizableProjectOverview() {
         return detailId ? <SelectionDetail /> : <Selections />;
       }
       case "rfqs":
-        return <RFQs embedded />;
+        return <RFQs />;
       case "rfis":
         return <RFIs embedded />;
       case "allowances":
