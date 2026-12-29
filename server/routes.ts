@@ -403,6 +403,7 @@ import { deriveBillStatusFromXero, isDeadInXero } from "./services/xeroBillStatu
 import { receiptDueDate, receiptLine, supplierNameKey } from "@shared/receiptBill";
 import { computeVariationTotals, computeVariationLinePriceCents } from "@shared/variationTotals";
 import { resolveVariationDocumentColumns } from "@shared/variationDocumentColumns";
+import { rollVariationMarkup } from "@shared/variationMarkupRollIn";
 import {
   isInvoiceClientVisible,
   isVariationClientVisible,
@@ -28757,6 +28758,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     const isApproved = updated?.status === "approved";
     const daysChanged = updated?.daysChanged ?? 0;
     if (wasApproved || !isApproved || daysChanged <= 0 || !updated?.projectId) return undefined;
+    // "Updates schedule" switched off: the days are recorded, the job isn't moved.
+    if (updated.updatesSchedule === false) return undefined;
     const project = await storage.getProject(updated.projectId);
     if (!project || !project.proposedEndDate) return undefined;
     // Add working days (Mon-Fri) to the current proposedEndDate
@@ -29132,6 +29135,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             closingText: src.closingText,
             approvalDeadline: src.approvalDeadline,
             daysChanged: src.daysChanged ?? 0,
+            updatesSchedule: src.updatesSchedule ?? true,
             relatedTo: src.relatedTo,
             termsAndConditions: src.termsAndConditions,
             attachments: src.attachments ?? [],
@@ -29175,6 +29179,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
             markupPercent: item.markupPercent,
             costCode: item.costCode,
             showInPdf: item.showInPdf,
+            // Without this an allowance credited at cost picked up the markup
+            // on the copy, and the revision's total no longer matched.
+            applyGlobalMarkup: item.applyGlobalMarkup,
           })),
         );
       }
@@ -29214,6 +29221,101 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error("Error duplicating variation:", error);
       res.status(500).json({ error: "Failed to duplicate variation" });
+    }
+  });
+
+  // ── Internal notes ─────────────────────────────────────────────────────────
+  // Team only. Their own table and their own routes: no client-facing payload
+  // reads them, and clientAccessGate has no rule that lets a client in here.
+  app.get("/api/variations/:id/notes", requireAuth, requireTeamMember, async (req: any, res) => {
+    try {
+      const variation = await getOwnedVariation(req, res, req.params.id);
+      if (!variation) return;
+      const rows = await db
+        .select({
+          id: schema.variationNotes.id,
+          body: schema.variationNotes.body,
+          createdAt: schema.variationNotes.createdAt,
+          authorId: schema.variationNotes.authorId,
+          firstName: schema.users.firstName,
+          lastName: schema.users.lastName,
+        })
+        .from(schema.variationNotes)
+        .leftJoin(schema.users, eq(schema.variationNotes.authorId, schema.users.id))
+        .where(and(
+          eq(schema.variationNotes.variationId, variation.id),
+          eq(schema.variationNotes.companyId, req.user.companyId),
+        ))
+        .orderBy(desc(schema.variationNotes.createdAt));
+      res.json(rows.map(({ firstName, lastName, ...note }) => ({
+        ...note,
+        authorName: [firstName, lastName].filter(Boolean).join(" ") || null,
+      })));
+    } catch (error) {
+      console.error("Error loading variation notes:", error);
+      res.status(500).json({ error: "Failed to load notes" });
+    }
+  });
+
+  app.post("/api/variations/:id/notes", requireAuth, requireTeamMember, async (req: any, res) => {
+    try {
+      const variation = await getOwnedVariation(req, res, req.params.id);
+      if (!variation) return;
+      const body = typeof req.body?.body === "string" ? req.body.body.trim() : "";
+      if (!body) return res.status(400).json({ error: "Write something first" });
+      if (body.length > 5000) return res.status(400).json({ error: "That note is too long" });
+      const [note] = await db
+        .insert(schema.variationNotes)
+        .values({ variationId: variation.id, companyId: req.user.companyId, authorId: req.user.id, body })
+        .returning();
+      res.status(201).json(note);
+    } catch (error) {
+      console.error("Error adding variation note:", error);
+      res.status(500).json({ error: "Failed to add the note" });
+    }
+  });
+
+  app.delete("/api/variations/:id/notes/:noteId", requireAuth, requireTeamMember, async (req: any, res) => {
+    try {
+      const variation = await getOwnedVariation(req, res, req.params.id);
+      if (!variation) return;
+      // Your own notes only.
+      const deleted = await db
+        .delete(schema.variationNotes)
+        .where(and(
+          eq(schema.variationNotes.id, req.params.noteId),
+          eq(schema.variationNotes.variationId, variation.id),
+          eq(schema.variationNotes.companyId, req.user.companyId),
+          eq(schema.variationNotes.authorId, req.user.id),
+        ))
+        .returning({ id: schema.variationNotes.id });
+      if (deleted.length === 0) return res.status(404).json({ error: "Note not found" });
+      res.status(204).send();
+    } catch (error) {
+      console.error("Error deleting variation note:", error);
+      res.status(500).json({ error: "Failed to delete the note" });
+    }
+  });
+
+  // Purchase orders behind this variation: the ones its linked bills were
+  // matched to. A PO has no link of its own to a variation.
+  app.get("/api/variations/:id/purchase-orders", requireAuth, requireTeamMember, async (req: any, res) => {
+    try {
+      const variation = await getOwnedVariation(req, res, req.params.id);
+      if (!variation) return;
+      const rows = await db
+        .selectDistinct({ id: schema.purchaseOrders.id, poNumber: schema.purchaseOrders.poNumber })
+        .from(schema.variationBills)
+        .innerJoin(schema.bills, eq(schema.variationBills.billId, schema.bills.id))
+        .innerJoin(schema.purchaseOrders, eq(schema.bills.matchedSitePOId, schema.purchaseOrders.id))
+        .where(and(
+          eq(schema.variationBills.variationId, variation.id),
+          eq(schema.purchaseOrders.companyId, req.user.companyId),
+        ));
+      res.json(rows);
+    } catch (error) {
+      console.error("Error loading variation purchase orders:", error);
+      res.status(500).json({ error: "Failed to load purchase orders" });
     }
   });
 
@@ -29724,17 +29826,37 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Lines the builder marked "hide from client" are dropped server-side;
       // remaining lines expose only client-price fields, minus any the column
       // config hides.
-      const publicItems = projectClientVariationItems(items, documentColumns, costCodeLabels);
+      // Timesheet rows (names, hours, rates) stay server-side; the portal
+      // only needs the on-charged labour total.
+      const labourExCents = timesheets.reduce(
+        (sum: number, ts: any) => sum + timesheetTotalExGstCents(ts),
+        0,
+      );
+      // Markup line switched off: roll it into the prices before anything is
+      // picked for the client, so the figure itself never leaves the server.
+      const rolled = documentColumns.markupLine
+        ? { variation, items, bills, labourExCents, labourIncCents: undefined }
+        : rollVariationMarkup({ variation, items, bills, labourExCents });
+
+      const publicItems = projectClientVariationItems(rolled.items, documentColumns, costCodeLabels);
 
       // Hidden lines are still real charges, so their value is returned as a
       // single "not itemised" figure. Without it the visible rows wouldn't sum
       // to the Total the client is asked to approve.
-      const hiddenItems = items.filter((item: any) => item.showInPdf === false);
-      const notItemisedIncCents = hiddenItems.length
-        ? computeVariationTotals({ items: hiddenItems }).totalCents
-        : 0;
+      const hiddenItems = rolled.items.filter((item: any) => item.showInPdf === false);
+      let notItemisedIncCents = 0;
+      for (const item of hiddenItems as any[]) {
+        notItemisedIncCents += typeof item.totalIncCents === "number"
+          ? item.totalIncCents
+          : computeVariationTotals({ items: [item] }).totalCents;
+      }
+      // With no markup row to take up the slack, bills the document doesn't
+      // list have to be counted here or the rows wouldn't reach the Total.
+      if (!documentColumns.markupLine && !documentColumns.bills) {
+        for (const bill of rolled.bills as any[]) notItemisedIncCents += bill.total ?? 0;
+      }
 
-      const publicBills = (documentColumns.bills ? bills : []).map((bill: any) => ({
+      const publicBills = (documentColumns.bills ? rolled.bills : []).map((bill: any) => ({
         id: bill.id,
         billNumber: bill.billNumber,
         supplierName: bill.supplierName ?? null,
@@ -29755,20 +29877,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         type: a?.type ?? null,
       }));
 
-      // Timesheet rows (names, hours, rates) stay server-side; the portal
-      // only needs the on-charged labour total.
-      const labourTotalCents = timesheets.reduce(
-        (sum: number, ts: any) => sum + timesheetTotalExGstCents(ts),
-        0,
-      );
-
       return {
-        variation: projectPortalVariation(variation),
+        variation: projectPortalVariation(variation, documentColumns),
         items: publicItems,
         bills: publicBills,
         attachments: publicAttachments,
         notItemisedIncCents,
-        labourTotalCents,
+        labourTotalCents: rolled.labourExCents,
+        ...(rolled.labourIncCents !== undefined ? { labourIncCents: rolled.labourIncCents } : {}),
         columns: documentColumns,
         project: project
           ? {
@@ -29851,6 +29967,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  /** The prices already follow the switch, so the client isn't told its
+   *  position: "off" would say there was a markup to hide. */
+  const withoutMarkupSwitch = <T extends { columns?: any }>(payload: T): T => ({
+    ...payload,
+    columns: payload.columns && { ...payload.columns, markupLine: undefined },
+  });
+
   /** The client's own view of a variation, opened from the link they were
    *  emailed. */
   app.get("/api/portal/variation/:token", async (req, res) => {
@@ -29883,11 +30006,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // The signature block is state, not document — it has to reflect reality
       // even when the rest is frozen.
-      payload.variation = { ...payload.variation, ...projectPortalVariation(variation) };
+      // Stripped by the FROZEN document's own columns, or this would hand back
+      // the markup the document was sent without.
+      payload.variation = { ...payload.variation, ...projectPortalVariation(variation, payload.columns) };
 
       recordVariationClientView(req, variation, latestSend);
 
-      res.json(payload);
+      res.json(withoutMarkupSwitch(payload));
     } catch (error) {
       console.error("Error fetching portal variation:", error);
       res.status(500).json({ error: "Failed to fetch portal data" });
@@ -30070,7 +30195,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
     return {
       status: 200,
-      body: { success: true, variation: updated ? projectPortalVariation(updated) : undefined },
+      // Signing needs no markup figure back, so none is sent either way.
+      body: { success: true, variation: updated ? projectPortalVariation(updated, { markupLine: false }) : undefined },
     };
   };
 
@@ -30199,7 +30325,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       recordVariationClientView(req, variation, latestSend);
       // `document` is for the phone app, which can't run the web's document
       // model itself — the same model, over the same client-safe payload.
-      res.json({ ...payload, document: buildClientVariationDocument(payload) });
+      res.json({ ...withoutMarkupSwitch(payload), document: buildClientVariationDocument(payload) });
     } catch (error) {
       console.error("Error building client variation view:", error);
       res.status(500).json({ error: "Failed to load variation" });

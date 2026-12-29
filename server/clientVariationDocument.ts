@@ -81,6 +81,7 @@ export function buildClientVariationDocument(payload: {
   items: any[];
   bills?: any[];
   labourTotalCents?: number;
+  labourIncCents?: number;
   notItemisedIncCents?: number;
   columns: VariationDocumentColumns;
 }): ClientVariationDocument {
@@ -89,6 +90,7 @@ export function buildClientVariationDocument(payload: {
     items: payload.items ?? [],
     bills: payload.bills ?? [],
     labourExCents: payload.labourTotalCents ?? 0,
+    labourIncCents: payload.labourIncCents,
     notItemisedIncCents: payload.notItemisedIncCents ?? 0,
   });
   const cols = payload.columns;

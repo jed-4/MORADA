@@ -68,6 +68,8 @@ export interface VariationPreviewProps {
   bills?: Bill[];
   /** On-charged labour total in ex-GST cents (aggregated server-side — raw timesheets never reach the portal). */
   labourTotalCents?: number | null;
+  /** The labour row inc GST, when the server worked it out (markup rolled in). */
+  labourIncCents?: number | null;
   /** Inc-GST value of lines hidden from the client, rendered as one row so the visible breakdown reconciles. */
   notItemisedIncCents?: number;
   attachments?: VariationDocAttachment[];
@@ -151,7 +153,7 @@ function SignatureCard({
               <span className="text-sm font-medium text-foreground">{signedName}</span>
             </div>
             <p className="text-xs text-muted ml-5.5">
-              Signed {format(new Date(signedDate), "d MMMM yyyy 'at' h:mm a")}
+              Signed {format(new Date(signedDate), "dd MMM yyyy, h:mm a")}
             </p>
           </div>
         ) : (
@@ -248,6 +250,7 @@ export function VariationPreviewContent({
   items,
   bills = [],
   labourTotalCents = 0,
+  labourIncCents,
   notItemisedIncCents,
   attachments = [],
   company,
@@ -296,6 +299,7 @@ export function VariationPreviewContent({
     items,
     bills,
     labourExCents: labourTotalCents ?? 0,
+    labourIncCents: labourIncCents ?? undefined,
     notItemisedIncCents,
   });
 
@@ -432,13 +436,13 @@ export function VariationPreviewContent({
                   {
                     label: "Issued",
                     value: (variation as any).createdAt
-                      ? format(new Date((variation as any).createdAt), "d MMMM yyyy")
+                      ? format(new Date((variation as any).createdAt), "dd MMM yyyy")
                       : null,
                   },
                   {
                     label: "Respond by",
                     value: variation.approvalDeadline
-                      ? format(new Date(variation.approvalDeadline), "d MMMM yyyy")
+                      ? format(new Date(variation.approvalDeadline), "dd MMM yyyy")
                       : null,
                   },
                   {
@@ -467,12 +471,12 @@ export function VariationPreviewContent({
           </div>
         )}
 
-        {/* Cost Lines. Trade breakdown off means ONE flat list in the order
+        {/* Variation items. Trade breakdown off means ONE flat list in the order
             the builder arranged them — not the same clusters with their
             headings hidden, which is what this used to do. */}
         {docModel.costLines.length > 0 && (
           <div>
-            <h2 className="text-xs font-semibold text-muted uppercase tracking-wider mb-3">Cost Lines</h2>
+            <h2 className="text-xs font-semibold text-muted uppercase tracking-wider mb-3">Variation Items</h2>
             <div className="border border-border rounded-lg overflow-hidden">
               {/* Header */}
               <div
@@ -581,7 +585,7 @@ export function VariationPreviewContent({
                 <span>Bill #</span>
                 <span>Supplier</span>
                 <span className="text-right">Date</span>
-                <span className="text-right">Total</span>
+                <span className="text-right">Total inc GST</span>
               </div>
               {docModel.bills.map((bill, idx) => (
                 <div
@@ -595,7 +599,7 @@ export function VariationPreviewContent({
                   <span className="text-secondary">{bill.billNumber || "—"}</span>
                   <span className="text-foreground">{bill.supplierName || "—"}</span>
                   <span className="text-right text-secondary">
-                    {bill.invoiceDate ? format(new Date(bill.invoiceDate), "d MMM yy") : "—"}
+                    {bill.invoiceDate ? format(new Date(bill.invoiceDate), "dd MMM yyyy") : "—"}
                   </span>
                   <span className="text-right font-medium tabular-nums">
                     {formatCents(bill.totalIncCents)}
@@ -670,13 +674,13 @@ export function VariationPreviewContent({
               {docModel.globalMarkupExCents !== 0 && (
                 <div className="flex justify-between text-sm" data-testid="row-variation-margin">
                   <span className="text-muted">
-                    {docModel.globalMarkupPercent ? `Margin (${docModel.globalMarkupPercent}%)` : "Margin"}
+                    {docModel.globalMarkupPercent ? `Markup (${docModel.globalMarkupPercent}%)` : "Markup"}
                   </span>
                   <span className="font-medium tabular-nums">{formatCents(docModel.globalMarkupExCents)}</span>
                 </div>
               )}
               <div className="flex justify-between text-sm">
-                <span className="text-muted">Subtotal (ex. GST)</span>
+                <span className="text-muted">Subtotal (ex GST)</span>
                 <span className="font-medium tabular-nums">{formatCents(subtotalCents)}</span>
               </div>
               <div className="flex justify-between text-sm">
@@ -687,7 +691,7 @@ export function VariationPreviewContent({
                 className="flex justify-between items-center pt-2 mt-2 border-t"
                 style={{ borderColor: primaryColor + "40" }}
               >
-                <span className="font-bold text-base" style={{ color: primaryColor }}>Total (inc. GST)</span>
+                <span className="font-bold text-base" style={{ color: primaryColor }}>Total (inc GST)</span>
                 <span className="font-bold text-xl tabular-nums" style={{ color: primaryColor }}>
                   {formatCents(totalCents)}
                 </span>

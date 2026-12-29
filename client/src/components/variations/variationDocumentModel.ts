@@ -11,6 +11,7 @@
 // a client reads add up to the Total they're asked to approve, to the cent.
 
 import { type Cents } from "@shared/money";
+import { rollVariationMarkup } from "@shared/variationMarkupRollIn";
 
 export const VARIATION_TYPE_LABELS: Record<string, string> = {
   material: "Materials",
@@ -138,6 +139,9 @@ export interface VariationDocModel {
  *  derived totalPrice; falls back to qty × unitPrice for unsaved rows in the
  *  builder's live preview. */
 function lineIncCents(item: any): Cents {
+  // Set only when the markup was rolled into the line: this amount carries the
+  // last cent that makes the page add up.
+  if (typeof item?.totalIncCents === "number") return item.totalIncCents;
   const exCents =
     typeof item?.totalPrice === "number"
       ? item.totalPrice
@@ -160,8 +164,27 @@ export function buildVariationDocumentModel(input: {
    *  arrive already resolved, so an unmatched value falls through unchanged
    *  and legacy free-text rows keep working. */
   costCodeLabels?: Record<string, string>;
+  /** Inc-GST labour, when the server already rolled the markup in. */
+  labourIncCents?: number;
+  /** The document's columns. Builder-side renders pass them so a hidden markup
+   *  line is rolled into the prices; a portal payload arrives already rolled. */
+  columns?: { markupLine?: boolean; bills?: boolean };
 }): VariationDocModel {
-  const { variation, items = [], bills = [], labourExCents = 0, costCodeLabels } = input;
+  const { costCodeLabels, columns } = input;
+  let { variation, items = [], bills = [], labourExCents = 0 } = input;
+  let givenLabourIncCents = input.labourIncCents;
+  let hiddenBillsIncCents = 0;
+  if (columns?.markupLine === false && (variation?.globalMarkupAmount ?? 0) !== 0) {
+    const rolled = rollVariationMarkup({ variation, items, bills, labourExCents });
+    ({ variation, items, bills, labourExCents } = rolled);
+    givenLabourIncCents = rolled.labourIncCents;
+    // With no markup row to take up the slack, bills the document doesn't list
+    // are counted in "not itemised", or the rows wouldn't reach the Total.
+    if (columns.bills === false) {
+      hiddenBillsIncCents = bills.reduce((sum: number, b: any) => sum + (b.total ?? b.totalAmount ?? 0), 0);
+      bills = [];
+    }
+  }
   const costCodeLabel = (raw: unknown): string | null => {
     if (typeof raw !== "string" || raw === "") return null;
     return costCodeLabels?.[raw] ?? raw;
@@ -213,10 +236,11 @@ export function buildVariationDocumentModel(input: {
   }
 
   const notItemisedIncCents =
-    input.notItemisedIncCents ??
-    costItems
-      .filter((i: any) => i?.showInPdf === false)
-      .reduce((sum: number, i: any) => sum + lineIncCents(i), 0);
+    hiddenBillsIncCents +
+    (input.notItemisedIncCents ??
+      costItems
+        .filter((i: any) => i?.showInPdf === false)
+        .reduce((sum: number, i: any) => sum + lineIncCents(i), 0));
 
   const costGroups = Array.from(groupsByType.values());
   const allowanceLines = allowanceItems.map((item: any) => ({
@@ -231,7 +255,7 @@ export function buildVariationDocumentModel(input: {
     invoiceDate: bill.invoiceDate ?? bill.billDate ?? null,
     totalIncCents: bill.totalAmountCents ?? bill.total ?? bill.totalAmount ?? 0,
   }));
-  const labourIncCents = labourExCents + Math.round(labourExCents * GST_MULTIPLIER);
+  const labourIncCents = givenLabourIncCents ?? labourExCents + Math.round(labourExCents * GST_MULTIPLIER);
   const totalCents = variation?.totalAmount ?? 0;
 
   // The global markup shown to the client is INC GST and is DERIVED as the gap

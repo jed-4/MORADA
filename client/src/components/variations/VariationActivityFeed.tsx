@@ -1,8 +1,8 @@
 import { useMemo, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { format } from "date-fns";
-import { AlertTriangle, Check, Download, Eye, FileText, MailCheck, PenLine, Send, X } from "lucide-react";
+import { Download } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { variationDate, variationDateTime } from "./variationUi";
 
 /**
  * What has actually happened to this variation, derived from its own records.
@@ -21,6 +21,7 @@ import { cn } from "@/lib/utils";
 export interface VariationSendRow {
   id: string;
   sentAt: string | Date;
+  sentById?: string | null;
   sentTo?: Array<{ name?: string; email: string }> | null;
   subject?: string | null;
   body?: string | null;
@@ -39,7 +40,6 @@ export interface VariationSendRow {
 
 interface Entry {
   at: Date;
-  icon: typeof Send;
   label: string;
   detail?: ReactNode;
   tone?: "normal" | "good" | "bad";
@@ -51,15 +51,15 @@ function toDate(value: Date | string | null | undefined): Date | null {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-const when = (d: Date) =>
-  format(d, "d MMM yyyy 'at' h:mma").replace("AM", "am").replace("PM", "pm");
-
 export function VariationActivityFeed({
   variation,
   variationId,
+  userName,
 }: {
   variation: any;
   variationId: string;
+  /** A team member's name from their id. */
+  userName: (id: string) => string;
 }) {
   const { data: sends = [] } = useQuery<VariationSendRow[]>({
     queryKey: ["/api/variations", variationId, "sends"],
@@ -70,7 +70,7 @@ export function VariationActivityFeed({
     const out: Entry[] = [];
 
     const created = toDate(variation?.createdAt);
-    if (created) out.push({ at: created, icon: FileText, label: "Created" });
+    if (created) out.push({ at: created, label: variation?.createdById ? `Created by ${userName(variation.createdById)}` : "Created" });
 
     for (const s of sends) {
       const sentAt = toDate(s.sentAt);
@@ -78,8 +78,7 @@ export function VariationActivityFeed({
         const to = (s.sentTo ?? []).map((r) => r.name || r.email).join(", ");
         out.push({
           at: sentAt,
-          icon: Send,
-          label: "Sent",
+          label: s.sentById ? `Sent to client by ${userName(s.sentById)}` : "Sent to client",
           detail: (
             <span className="flex items-center gap-1.5 flex-wrap">
               {to || "Client portal, no email"}
@@ -110,7 +109,6 @@ export function VariationActivityFeed({
         const bad = d.status === "bounced" || d.status === "failed" || d.status === "complained";
         out.push({
           at: outcomeAt,
-          icon: bad ? AlertTriangle : MailCheck,
           label:
             d.status === "delivered"
               ? "Delivered"
@@ -131,9 +129,8 @@ export function VariationActivityFeed({
         const n = s.viewCount ?? 0;
         out.push({
           at: firstViewed,
-          icon: Eye,
           label: "Opened",
-          detail: n > 1 ? `${n} times · last ${when(toDate(s.lastViewedAt) ?? firstViewed)}` : undefined,
+          detail: n > 1 ? `${n} times · last ${variationDateTime(s.lastViewedAt ?? firstViewed)}` : undefined,
         });
       }
     }
@@ -143,7 +140,6 @@ export function VariationActivityFeed({
       const rejected = variation?.status === "rejected";
       out.push({
         at: signed,
-        icon: rejected ? X : PenLine,
         label: rejected ? "Rejected by client" : "Signed by client",
         tone: rejected ? "bad" : "good",
         detail: (
@@ -152,7 +148,7 @@ export function VariationActivityFeed({
             {/* The audit line. Quiet, but this is the part that matters if the
                 signature is ever questioned. */}
             {(variation?.clientSignedIp || variation?.clientSignedUserAgent) && (
-              <span className="text-data text-muted-foreground/70 break-all">
+              <span className="break-all">
                 {variation?.clientSignedIp ? `IP ${variation.clientSignedIp}` : null}
                 {variation?.clientSignedIp && variation?.clientSignedUserAgent ? " · " : null}
                 {variation?.clientSignedUserAgent}
@@ -171,41 +167,25 @@ export function VariationActivityFeed({
     // client signature stamps the same field in the same second, and showing
     // both would read as two approvals.
     if (approved && (!signed || Math.abs(approved.getTime() - signed.getTime()) > 5000)) {
-      out.push({ at: approved, icon: Check, label: "Approved", tone: "good" });
+      out.push({ at: approved, label: variation?.approvedBy ? `Approved by ${userName(variation.approvedBy)}` : "Approved", tone: "good" });
     }
 
     return out.sort((a, b) => b.at.getTime() - a.at.getTime());
-  }, [variation, sends, variationId]);
+  }, [variation, sends, variationId, userName]);
 
-  if (entries.length === 0) {
-    return <p className="doc-body-muted px-3.5 py-3">Nothing has happened yet.</p>;
-  }
+  if (entries.length === 0) return <p className="text-xs text-muted-foreground">Nothing has happened yet.</p>;
 
   return (
-    <ol className="px-3.5 py-3 flex flex-col gap-3" data-testid="variation-activity-feed">
-      {entries.map((e, i) => {
-        const Icon = e.icon;
-        return (
-          <li key={`${e.label}-${e.at.getTime()}-${i}`} className="flex items-start gap-2.5">
-            <span
-              className={cn(
-                "h-5 w-5 rounded-full flex items-center justify-center flex-shrink-0 mt-0.5",
-                e.tone === "good" && "bg-sage/15 text-sage",
-                e.tone === "bad" && "bg-coral/15 text-coral",
-                (!e.tone || e.tone === "normal") && "bg-muted text-muted-foreground",
-              )}
-              aria-hidden
-            >
-              <Icon className="h-2.5 w-2.5" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="text-body-sm font-medium text-foreground">{e.label}</p>
-              {e.detail && <div className="text-body-sm text-muted-foreground">{e.detail}</div>}
-              <p className="text-data text-muted-foreground/70">{when(e.at)}</p>
-            </div>
-          </li>
-        );
-      })}
+    <ol className="space-y-1.5" data-testid="variation-activity-feed">
+      {entries.map((e, i) => (
+        <li key={`${e.label}-${e.at.getTime()}-${i}`} className="text-[11.5px] leading-4">
+          <p title={variationDateTime(e.at) ?? undefined}>
+            <span className="tabular-nums text-muted-foreground">{variationDate(e.at)} · </span>
+            <span className={cn(e.tone === "good" && "text-[hsl(var(--mdt-on))]", e.tone === "bad" && "text-[hsl(var(--mdt-danger))]")}>{e.label}</span>
+          </p>
+          {e.detail && <div className="break-words text-[11px] text-muted-foreground">{e.detail}</div>}
+        </li>
+      ))}
     </ol>
   );
 }

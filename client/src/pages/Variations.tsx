@@ -3,16 +3,13 @@ import { useQuery, useMutation } from "@tanstack/react-query";
 import { useLocation, useParams } from "wouter";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { PinRowButton } from "@/components/widgets/PinRowButton";
-import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { type ColumnDef } from "@tanstack/react-table";
 import { type DataTableColumnMeta } from "@/components/morada-data-table";
 import {
   MoradaDataTable,
-  MoradaPageHeader,
   MoradaTableToolbar,
-  MoradaViewTabs,
   ToolbarButton,
   ToolbarPrimaryButton,
   Dash,
@@ -60,8 +57,12 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { type Variation, type Project } from "@shared/schema";
 import { ProjectIcon } from "@/components/ProjectIcon";
-import { StatusBadge } from "@/components/StatusBadge";
-import { format } from "date-fns";
+import { EmptyState } from "@/components/EmptyState";
+import { PageCrumbActions } from "@/components/layout/PageFrame";
+import { PageTabs } from "@/components/layout/PageToolbar";
+import {
+  useVariationCrumbs, variationDate, variationDateTime, variationMoney, VariationStatusDot, VARIATION_STATUS_LABEL as STATUS_LABEL,
+} from "@/components/variations/variationUi";
 import { cn } from "@/lib/utils";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -75,41 +76,44 @@ const STATUS_OPTIONS = [
   { key: "rejected", label: "Rejected" },
 ];
 
-const STATUS_LABEL: Record<string, string> = {
-  draft: "Draft", sent: "Sent", action: "Action",
-  pending: "Pending", approved: "Approved", rejected: "Rejected",
-};
-
-// "action" is a custom variation status that maps to the sky "Action required" tone.
-function StatusChip({ status }: { status: string }) {
-  const tone = status === "action" ? "action" : undefined;
-  return <StatusBadge status={status} label={STATUS_LABEL[status]} tone={tone} />;
-}
-
 const TABLE_STORAGE_KEY = "variations";
 const LEGACY_STORAGE_KEY = "variations-column-config-v2";
-const SELECT_COL_WIDTH = 32;
 
-interface ColumnSpec {
-  id: string;
-  label: string;
-  required?: boolean;
-  defaultWidth: number;
-  defaultVisible?: boolean;
+/** When it went to the client, or when it was raised if it hasn't. */
+const rowDate = (v: Variation) => v.portalSentAt ?? v.createdAt;
+
+/** The variations breadcrumb, for the page itself (not when it's a panel on another page). */
+function ListCrumbs({ projectId }: { projectId?: string }) {
+  useVariationCrumbs(projectId);
+  return null;
 }
 
-const ALL_COLUMNS: ColumnSpec[] = [
-  { id: "number",       label: "Number",            required: true,  defaultWidth: 80,  defaultVisible: true  },
-  { id: "name",         label: "Name",              required: true,  defaultWidth: 200, defaultVisible: true  },
-  { id: "project",      label: "Project",                            defaultWidth: 150, defaultVisible: true  },
-  { id: "status",       label: "Status",                             defaultWidth: 110, defaultVisible: true  },
-  { id: "total",        label: "Total",                              defaultWidth: 90,  defaultVisible: true  },
-  { id: "paid",         label: "Paid",                               defaultWidth: 90,  defaultVisible: false },
-  { id: "balance",      label: "Balance Due",                        defaultWidth: 100, defaultVisible: false },
-  { id: "seen",         label: "Seen",                               defaultWidth: 60,  defaultVisible: false },
-  { id: "deadline",     label: "Approval Deadline",                  defaultWidth: 120, defaultVisible: false },
-  { id: "relatedItems", label: "Related",                            defaultWidth: 150, defaultVisible: false },
-];
+/** Status filter on a phone: pills that scroll sideways, with room past the last one. */
+function StatusPills({ tabs, active, onChange }: { tabs: { id: string; label: string; count: number }[]; active: string; onChange: (id: string) => void }) {
+  return (
+    <div role="tablist" className="flex min-w-0 items-center gap-1.5 overflow-x-auto overscroll-x-contain px-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" data-testid="variation-status-pills">
+      {tabs.map((t) => (
+        <button
+          key={t.id}
+          type="button"
+          role="tab"
+          aria-selected={t.id === active}
+          onClick={(e) => { e.currentTarget.scrollIntoView({ block: "nearest", inline: "center" }); onChange(t.id); }}
+          className={cn(
+            "flex-shrink-0 whitespace-nowrap rounded-[5px] border px-2.5 py-[3px] text-xs",
+            t.id === active
+              ? "border-primary bg-primary/10 font-semibold text-primary dark:text-foreground"
+              : "border-[hsl(var(--sheet-border))] bg-[hsl(var(--sheet-tint))] text-muted-foreground",
+          )}
+          data-testid={`tab-${t.id}`}
+        >
+          {t.label} <span className="tabular-nums">{t.count}</span>
+        </button>
+      ))}
+      <span aria-hidden className="w-3 flex-shrink-0" />
+    </div>
+  );
+}
 
 // ─── Kanban DnD helper components ─────────────────────────────────────────────
 
@@ -153,7 +157,7 @@ function DraggableKanbanCard({ variation, columnId, onCardClick, projectIdFromUr
               <GripVertical className="w-3 h-3" />
             </div>
             <div className="flex-1 min-w-0">
-              <p className="font-medium text-sm truncate" data-testid={`kanban-card-name-${variation.id}`}>
+              <p className="font-medium text-sm break-words pr-5" data-testid={`kanban-card-name-${variation.id}`}>
                 {variation.name}
               </p>
               <div className="absolute top-1 right-1" onClick={(e) => e.stopPropagation()}>
@@ -302,21 +306,8 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
   const getProject = (projectId: string) => projects.find((p) => p.id === projectId);
   const getProjectName = (projectId: string) => getProject(projectId)?.name || "Unknown Project";
 
-  const formatCurrency = (amount: number) => {
-    const dollars = amount / 100;
-    const isWholeNumber = dollars % 1 === 0;
-    return new Intl.NumberFormat("en-AU", {
-      style: "currency",
-      currency: "AUD",
-      minimumFractionDigits: isWholeNumber ? 0 : 2,
-      maximumFractionDigits: 2,
-    }).format(dollars);
-  };
-
-  const formatDate = (date: Date | string | null | undefined) => {
-    if (!date) return "-";
-    return format(new Date(date), "dd MMM yyyy");
-  };
+  const formatCurrency = variationMoney;
+  const formatDate = (date: Date | string | null | undefined) => variationDate(date) ?? "-";
 
   const handleRowClick = (variationId: string) => {
     if (projectIdFromUrl) {
@@ -380,7 +371,7 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
       const matchesSearch =
         v.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
         v.variationNumber?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        v.description?.toLowerCase().includes(searchTerm.toLowerCase());
+        v.introductionText?.toLowerCase().includes(searchTerm.toLowerCase());
       return matchesSearch;
     });
   }, [variations, searchTerm, selectedStatus]);
@@ -399,16 +390,21 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
             {row.original.variationNumber}
           </span>
         ),
-        size: 80,
-        meta: { defaultWidth: 130, headerLabel: "Number" },
+        size: 150,
+        meta: { defaultWidth: 150, headerLabel: "Number" },
       },
       {
         id: "name",
         header: "Name",
         accessorFn: (v) => v.name || "",
         cell: ({ row }) => (
-          <span className="truncate" data-testid={`cell-name-${row.original.id}`}>
-            {row.original.name}
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="truncate" data-testid={`cell-name-${row.original.id}`}>{row.original.name}</span>
+            {!!row.original.daysChanged && (
+              <span className="flex-shrink-0 text-xs text-muted-foreground" title="Days added to the programme">
+                {row.original.daysChanged > 0 ? "+" : ""}{row.original.daysChanged}d EOT
+              </span>
+            )}
           </span>
         ),
         size: 200,
@@ -441,25 +437,41 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
         id: "status",
         header: "Status",
         accessorFn: (v) => v.status,
-        cell: ({ row }) => <StatusChip status={row.original.status} />,
+        cell: ({ row }) => <VariationStatusDot status={row.original.status} />,
         size: 110,
         meta: { defaultWidth: 110, headerLabel: "Status" },
       },
       {
+        id: "date",
+        header: "Date",
+        accessorFn: (v) => new Date(rowDate(v)).getTime(),
+        cell: ({ row }) => (
+          <span
+            className="whitespace-nowrap tabular-nums text-muted-foreground"
+            title={row.original.portalSentAt ? "Sent to the client" : "Raised"}
+            data-testid={`cell-date-${row.original.id}`}
+          >
+            {formatDate(rowDate(row.original))}
+          </span>
+        ),
+        size: 105,
+        meta: { defaultWidth: 112, headerLabel: "Date" },
+      },
+      {
         id: "total",
-        header: "Total",
+        header: "Total (inc GST)",
         accessorFn: (v) => v.totalAmount,
         cell: ({ row }) => (
-          <span className="font-medium tabular-nums" data-testid={`cell-total-${row.original.id}`}>
+          <span className={cn("font-semibold tabular-nums", row.original.totalAmount < 0 && "text-[hsl(var(--mdt-danger))]")} data-testid={`cell-total-${row.original.id}`}>
             {formatCurrency(row.original.totalAmount)}
           </span>
         ),
         size: 90,
-        meta: { defaultWidth: 90, align: "right", headerLabel: "Total" },
+        meta: { defaultWidth: 150, align: "right", headerLabel: "Total (inc GST)" },
       },
       {
         id: "paid",
-        header: "Paid",
+        header: "Paid (inc GST)",
         accessorFn: (v) => v.paidAmount,
         cell: ({ row }) => (
           <span className="text-muted-foreground tabular-nums" data-testid={`cell-paid-${row.original.id}`}>
@@ -467,11 +479,11 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
           </span>
         ),
         size: 90,
-        meta: { defaultWidth: 90, align: "right", headerLabel: "Paid", defaultHidden: true },
+        meta: { defaultWidth: 130, align: "right", headerLabel: "Paid (inc GST)", defaultHidden: true },
       },
       {
         id: "balance",
-        header: "Balance Due",
+        header: "Balance due (inc GST)",
         accessorFn: (v) => v.balanceAmount,
         cell: ({ row }) => (
           <span
@@ -491,7 +503,7 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
           </span>
         ),
         size: 100,
-        meta: { defaultWidth: 100, align: "right", headerLabel: "Balance Due", defaultHidden: true },
+        meta: { defaultWidth: 160, align: "right", headerLabel: "Balance due (inc GST)", defaultHidden: true },
       },
       {
         id: "seen",
@@ -502,7 +514,7 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
           // link; still click-toggleable as a manual override.
           const viewedAt = (row.original as any).portalViewedAt as string | null | undefined;
           const title = viewedAt
-            ? `Client viewed ${format(new Date(viewedAt), "d MMM yyyy 'at' h:mm a")}`
+            ? `Client viewed ${variationDateTime(viewedAt)}`
             : row.original.isSeen
               ? "Marked as seen"
               : "Client hasn't opened this yet";
@@ -619,7 +631,7 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
           const columnVariations = filteredVariations.filter((v) => v.status === statusOption.key);
           return (
             <div key={statusOption.key} className="flex flex-col gap-3">
-              <div className="flex items-center justify-between px-3 py-2 bg-muted rounded-md">
+              <div className="flex items-center justify-between px-3 py-2 bg-[hsl(var(--sheet-band))] rounded-md">
                 <h3 className="font-medium text-sm" data-testid={`kanban-column-${statusOption.key}`}>
                   {statusOption.label}
                 </h3>
@@ -627,9 +639,9 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
                   <span className="text-xs font-semibold tabular-nums" data-testid={`kanban-total-${statusOption.key}`}>
                     {formatCurrency(columnVariations.reduce((s, v) => s + (v.totalAmount || 0), 0))}
                   </span>
-                  <Badge variant="secondary" data-testid={`kanban-count-${statusOption.key}`}>
+                  <span className="text-xs tabular-nums text-[hsl(var(--mdt-faint))]" data-testid={`kanban-count-${statusOption.key}`}>
                     {columnVariations.length}
-                  </Badge>
+                  </span>
                 </div>
               </div>
               <SortableContext
@@ -717,20 +729,34 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
     { id: "reject", label: "Reject", icon: Ban, destructive: true, run: bulkTo("rejected") },
   ];
 
-  const projectName = projectIdFromUrl ? getProject(projectIdFromUrl)?.name : undefined;
   const viewTabs = STATUS_OPTIONS.map((o) => ({ id: o.key, label: o.label, count: statusCounts[o.key as keyof typeof statusCounts] }));
-  const pad = isMobile ? "px-4" : "px-8";
+  const signTone = (cents: number) => cents < 0 && "text-[hsl(var(--mdt-danger))]";
+
+  const addButton = (
+    <ToolbarPrimaryButton icon={Plus} onClick={handleAddVariation} data-testid="button-add-variation">
+      {isMobile ? "New" : "New variation"}
+    </ToolbarPrimaryButton>
+  );
+
+  const empty = variationsLoading ? (
+    <div className="space-y-3 px-5" aria-busy="true" aria-label="Loading variations">
+      {[60, 45, 55, 40].map((w) => <div key={w} className="h-4 animate-pulse rounded bg-muted/60" style={{ width: `${w}%` }} />)}
+    </div>
+  ) : variations.length === 0 ? (
+    <EmptyState
+      variant="inline"
+      icon={FileText}
+      title="No variations yet"
+      description="Price a change to the contract and send it to the client to approve."
+      className="py-4"
+      action={{ label: "New variation", onClick: handleAddVariation, icon: Plus, "data-testid": "button-empty-new-variation" }}
+    />
+  ) : "No matching variations.";
 
   return (
     <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="page-variations">
-      {!embedded && (
-        <MoradaPageHeader
-          crumbs={[projectName ? { label: projectName, href: `/projects/${projectIdFromUrl}` } : { label: "All projects" }]}
-          title="Variations"
-          count={variations.length}
-          subtitle="Changes to the contract price, from draft through client approval."
-        />
-      )}
+      {!embedded && <ListCrumbs projectId={projectIdFromUrl || undefined} />}
+      {isMobile && !embedded && <PageCrumbActions>{addButton}</PageCrumbActions>}
       <MoradaTableToolbar
         state={state}
         columns={tableColumns}
@@ -738,14 +764,15 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
         sorts={sorts}
         search={searchTerm}
         onSearch={setSearchTerm}
-        searchPlaceholder="Search variations"
+        searchPlaceholder="Search variations…"
         testIdPrefix="variations"
-        left={<MoradaViewTabs tabs={viewTabs} active={selectedStatus} onChange={setSelectedStatus} />}
+        left={isMobile
+          ? <StatusPills tabs={viewTabs} active={selectedStatus} onChange={setSelectedStatus} />
+          : <PageTabs tabs={viewTabs} active={selectedStatus} onChange={setSelectedStatus} />}
         filters={
           <ToolbarButton
             icon={SquareKanban}
             label={isMobile ? undefined : "Board"}
-            bordered={isMobile}
             active={currentView === "kanban"}
             aria-pressed={currentView === "kanban"}
             aria-label={currentView === "kanban" ? "Back to table" : "Board view"}
@@ -753,40 +780,36 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
             data-testid="button-kanban-view"
           />
         }
-        actions={
-          <ToolbarPrimaryButton icon={Plus} onClick={handleAddVariation} data-testid="button-add-variation">
-            New variation
-          </ToolbarPrimaryButton>
-        }
+        actions={isMobile && !embedded ? undefined : addButton}
       />
 
       {/* The money position: total (rejected left out), paid, still owed. Inc GST.
           The tabs carry each status's count; the bar under the table carries
           each status's total. */}
       {variations.length > 0 && (
-        <div className={cn("flex items-center justify-end gap-x-5 gap-y-1 flex-wrap pt-3 text-xs flex-shrink-0", pad)}>
+        <div className="flex flex-shrink-0 flex-wrap items-center gap-x-5 gap-y-0.5 border-b border-[hsl(var(--sheet-border))] bg-[hsl(var(--sheet-tint))] px-4 py-[7px] text-xs md:justify-end md:px-[18px]" data-testid="variations-summary">
           <div className="flex items-center gap-1.5" title="All variations except rejected" data-testid="text-total-all">
             <span className="text-muted-foreground">Total</span>
-            <span className="font-semibold tabular-nums">{formatCurrency(statusTotals.all)}</span>
+            <span className={cn("font-semibold tabular-nums", signTone(statusTotals.all))}>{formatCurrency(statusTotals.all)}</span>
           </div>
           <div className="flex items-center gap-1.5" data-testid="text-total-paid">
             <span className="text-muted-foreground">Paid</span>
-            <span className="font-semibold tabular-nums text-status-success">{formatCurrency(paymentTotals.paid)}</span>
+            <span className="font-semibold tabular-nums text-[hsl(var(--mdt-on))]">{formatCurrency(paymentTotals.paid)}</span>
           </div>
           <div className="flex items-center gap-1.5" title="Approved variations not yet paid" data-testid="text-total-balance-due">
             <span className="text-muted-foreground">Balance due</span>
-            <span className={cn("font-semibold tabular-nums", paymentTotals.due > 0 && "text-destructive")}>
+            <span className={cn("font-semibold tabular-nums", paymentTotals.due > 0 && "text-[hsl(var(--mdt-danger))]")}>
               {formatCurrency(paymentTotals.due)}
             </span>
           </div>
-          <span className="text-muted-foreground/70">inc GST</span>
+          <span className="text-[hsl(var(--mdt-faint))]">inc GST</span>
         </div>
       )}
 
-      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto pb-24" : "flex-1 min-h-0 flex flex-col"}>
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto" : "flex-1 min-h-0 flex flex-col"}>
         {currentView === "kanban" ? (
-          <div className="flex-1 min-h-0 overflow-auto">
-            <KanbanView />
+          <div className="flex-1 min-h-0 overflow-auto p-4">
+            {KanbanView()}
           </div>
         ) : (
           <MoradaDataTable
@@ -796,6 +819,8 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
             state={state}
             groups={groups}
             sorts={sorts}
+            tintedGroups
+            rowHeight={36}
             testId="variations-table"
             onRowClick={(v) => handleRowClick(v.id)}
             hoverActions={(v) => (
@@ -804,46 +829,49 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
               </button>
             )}
             bulkActions={bulkActions}
-            onAdd={handleAddVariation}
+            onAdd={isMobile ? undefined : handleAddVariation}
             addLabel="New variation"
             mobileCard={{
-              title: (v) => <span>{v.variationNumber} · {v.name}</span>,
-              meta: (v) => (
-                <span className="flex items-center gap-1.5 min-w-0">
-                  <StatusChip status={v.status} />
-                  <span className="tabular-nums">{formatCurrency(v.totalAmount)}</span>
-                  {!projectIdFromUrl && <span className="truncate text-muted-foreground">· {getProjectName(v.projectId)}</span>}
+              // Drawn whole in the title, so the two lines share one left edge.
+              title: (v) => (
+                <span className="flex flex-col gap-1">
+                  <span className="flex items-start justify-between gap-3">
+                    <span className="min-w-0 break-words text-[13px] font-semibold leading-[18px]">{v.variationNumber} · {v.name}</span>
+                    <span className={cn("flex-shrink-0 text-[13px] font-bold leading-[18px] tabular-nums", signTone(v.totalAmount))}>{formatCurrency(v.totalAmount)}</span>
+                  </span>
+                  <span className="flex items-center justify-between gap-3 text-[11px] text-muted-foreground">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <VariationStatusDot status={v.status} className="text-[11px]" />
+                      <span className="flex-shrink-0">· {formatDate(rowDate(v))}</span>
+                      {!projectIdFromUrl && <span className="truncate">· {getProjectName(v.projectId)}</span>}
+                    </span>
+                    <span className="flex-shrink-0 text-[hsl(var(--mdt-faint))]">inc GST</span>
+                  </span>
                 </span>
               ),
             }}
-            emptyState={variationsLoading ? "Loading variations…" : variations.length === 0 ? "No variations yet." : "No matching variations."}
+            emptyState={empty}
           />
         )}
-
-        {/* Every status's total, whatever tab is open. Inc GST. */}
-        {currentView === "table" && variations.length > 0 && (
-          <div
-            className="flex-shrink-0 mt-3 flex items-center gap-x-5 gap-y-1 flex-wrap px-3 py-2 rounded-md bg-muted/60 text-xs"
-            data-testid="variations-status-totals"
-          >
-            {STATUS_OPTIONS.slice(1).map((status) => (
-              <div key={status.key} className="flex items-center gap-1.5" data-testid={`status-total-${status.key}`}>
-                <span className="text-muted-foreground">{status.label}</span>
-                <span
-                  className={cn(
-                    "font-semibold tabular-nums",
-                    status.key === "approved" && "text-status-success",
-                    status.key === "rejected" && "text-muted-foreground",
-                  )}
-                >
-                  {formatCurrency(statusTotals[status.key] ?? 0)}
-                </span>
-              </div>
-            ))}
-            <span className="ml-auto text-muted-foreground/70">inc GST</span>
-          </div>
-        )}
       </div>
+
+      {/* Every status's total, whatever tab is open. Inc GST. */}
+      {currentView === "table" && variations.length > 0 && !isMobile && (
+        <div
+          className="flex flex-shrink-0 flex-wrap items-center gap-x-5 gap-y-1 border-t border-[hsl(var(--sheet-border))] bg-[hsl(var(--sheet-tint))] px-[18px] py-2 text-xs"
+          data-testid="variations-status-totals"
+        >
+          {STATUS_OPTIONS.slice(1).map((status) => (
+            <div key={status.key} className="flex items-center gap-1.5" data-testid={`status-total-${status.key}`}>
+              <span className="text-muted-foreground">{status.label}</span>
+              <span className={cn("font-semibold tabular-nums", signTone(statusTotals[status.key] ?? 0), status.key === "approved" && "text-[hsl(var(--mdt-on))]")}>
+                {formatCurrency(statusTotals[status.key] ?? 0)}
+              </span>
+            </div>
+          ))}
+          <span className="ml-auto text-[hsl(var(--mdt-faint))]">All totals inc GST</span>
+        </div>
+      )}
     </div>
   );
 }

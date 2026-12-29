@@ -29,6 +29,7 @@ interface ClientVariationView {
   attachments?: Array<{ index: number; name: string }>;
   notItemisedIncCents?: number;
   labourTotalCents?: number;
+  labourIncCents?: number;
   columns?: VariationDocumentColumns;
   project?: any;
   company?: any;
@@ -99,6 +100,7 @@ export default function ClientVariationDetail() {
           items={data.items ?? []}
           bills={data.bills ?? []}
           labourTotalCents={data.labourTotalCents ?? 0}
+          labourIncCents={data.labourIncCents}
           notItemisedIncCents={data.notItemisedIncCents ?? 0}
           attachments={data.attachments ?? []}
           company={data.company}

@@ -34,6 +34,12 @@ export interface VariationDocumentColumns {
   grouping: boolean;
   bills: boolean;
   contractSummary: boolean;
+
+  // ── Totals ──
+  /** The document-level markup as its own row in the totals. Off = the markup
+   *  is rolled into every line's price (shared/variationMarkupRollIn) and no
+   *  trace of it leaves the server. */
+  markupLine: boolean;
 }
 
 // Defaults are what a client should see on a document nobody has configured.
@@ -65,6 +71,9 @@ export const DEFAULT_VARIATION_DOCUMENT_COLUMNS: VariationDocumentColumns = {
   grouping: true,
   bills: true,
   contractSummary: true,
+  // On by default: this row has always printed, so a document saved before the
+  // switch existed keeps showing exactly what it did.
+  markupLine: true,
 };
 
 export interface VariationColumnGroup {
@@ -100,6 +109,10 @@ export const VARIATION_DOCUMENT_COLUMN_LABELS: Record<
   },
   bills: { label: "Linked bills", hint: "Supplier invoices on this variation" },
   contractSummary: { label: "Contract summary", hint: "Original, current and revised figures" },
+  markupLine: {
+    label: "Show margin / markup line",
+    hint: "On by default. When off, markup rolls into line-item prices so no separate margin line appears.",
+  },
 };
 
 export const VARIATION_DOCUMENT_COLUMN_GROUPS: VariationColumnGroup[] = [
@@ -146,6 +159,8 @@ export function normaliseVariationDocumentColumns(
   >) {
     if (typeof source[key] === "boolean") out[key] = source[key] as boolean;
   }
+  // Hiding the markup while a cost or markup column is on would hide nothing.
+  if (!out.markupLine) for (const key of MARGIN_REVEALING_COLUMNS) out[key] = false;
   return out;
 }
 

@@ -179,7 +179,7 @@ async function main() {
     // both parties even after the client had signed in the portal, throwing
     // away the evidence the signature exists to provide.
     assert.ok(page1.includes("Jed Smith"), "signer name missing");
-    assert.ok(page1.includes("Signed 10 September 2026"), "signing date missing");
+    assert.ok(page1.includes("Signed 10 Sep 2026"), "signing date missing");
   });
 
   await check("an unsigned document still offers ruled lines to sign by hand", async () => {

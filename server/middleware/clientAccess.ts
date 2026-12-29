@@ -22,6 +22,8 @@ import {
   projectClientVariation,
   projectClientVariationItems,
 } from "../clientProjections";
+import { rollVariationMarkup } from "@shared/variationMarkupRollIn";
+import { timesheetTotalExGstCents } from "@shared/money";
 
 /**
  * Client-session gate.
@@ -208,17 +210,23 @@ const isMessageChannelMember = async (req: Request, user: User): Promise<boolean
 const variationIdFromPath = (path: string) => path.match(/^\/variations\/([^/]+)/)?.[1] ?? null;
 const invoiceIdFromPath = (path: string) => path.match(/^\/client-invoices\/([^/]+)/)?.[1] ?? null;
 
-const shapeVariationList: ResponseShaper = async (body) =>
-  Array.isArray(body)
-    ? body
-        .filter(isVariationClientVisible)
-        .map((v: any) => ({ ...projectClientVariation(v), projectId: v.projectId }))
-    : HIDE_FROM_CLIENT;
+/** A variation for the client, by its own columns: the markup is left out when
+ *  the document was set not to show it. */
+const clientVariation = (v: any, settings: any) => ({
+  ...projectClientVariation(v, resolveVariationDocumentColumns(v.pdfColumns, settings?.variationPdfColumns)),
+  projectId: v.projectId,
+});
+const companySettingsFor = async (user: { companyId?: string | null }): Promise<any> =>
+  user.companyId ? await storage.getCompanySettings(user.companyId).catch(() => undefined) : undefined;
 
-const shapeVariation: ResponseShaper = async (body) =>
-  isVariationClientVisible(body)
-    ? { ...projectClientVariation(body), projectId: body.projectId }
-    : HIDE_FROM_CLIENT;
+const shapeVariationList: ResponseShaper = async (body, _req, user) => {
+  if (!Array.isArray(body)) return HIDE_FROM_CLIENT;
+  const settings = await companySettingsFor(user);
+  return body.filter(isVariationClientVisible).map((v: any) => clientVariation(v, settings));
+};
+
+const shapeVariation: ResponseShaper = async (body, _req, user) =>
+  isVariationClientVisible(body) ? clientVariation(body, await companySettingsFor(user)) : HIDE_FROM_CLIENT;
 
 const shapeVariationItems: ResponseShaper = async (body, _req, user, path) => {
   const id = variationIdFromPath(path);
@@ -238,7 +246,17 @@ const shapeVariationItems: ResponseShaper = async (body, _req, user, path) => {
     const codes = await storage.getCostCodes(user.companyId).catch(() => []);
     for (const c of codes as any[]) costCodeLabels[c.id] = `${c.code} - ${c.title}`;
   }
-  return projectClientVariationItems(body, columns, costCodeLabels);
+  let items = body;
+  if (!columns.markupLine) {
+    // Same roll-in as the document, over the same rows, so the two agree.
+    const [bills, timesheets] = await Promise.all([
+      storage.getVariationBills(id!),
+      storage.getVariationTimesheets(id!),
+    ]);
+    const labourExCents = timesheets.reduce((sum: number, t: any) => sum + timesheetTotalExGstCents(t), 0);
+    items = rollVariationMarkup({ variation, items: body, bills, labourExCents }).items;
+  }
+  return projectClientVariationItems(items, columns, costCodeLabels);
 };
 
 /** Projects: an allow-list, never the raw row (see projectClientProject). */

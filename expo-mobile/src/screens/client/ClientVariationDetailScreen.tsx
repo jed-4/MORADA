@@ -278,7 +278,7 @@ export default function ClientVariationDetailScreen() {
                 ))}
                 {doc.labourIncCents > 0 && <SummaryRow label="Site labour" cents={doc.labourIncCents} />}
                 {doc.notItemisedIncCents > 0 && <SummaryRow label="Additional works (not itemised)" cents={doc.notItemisedIncCents} />}
-                {doc.globalMarkupIncCents !== 0 && <SummaryRow label={doc.globalMarkupPercent ? `Margin (${doc.globalMarkupPercent}%)` : 'Margin'} cents={doc.globalMarkupIncCents} />}
+                {doc.globalMarkupIncCents !== 0 && <SummaryRow label={doc.globalMarkupPercent ? `Markup (${doc.globalMarkupPercent}%)` : 'Markup'} cents={doc.globalMarkupIncCents} />}
               </ClientCard>
 
               <ClientCard style={styles.totals}>

@@ -65,6 +65,12 @@ export function VariationColumnSidebar({
   >;
   const shownCount = allKeys.filter((k) => columns[k]).length;
   const activeTemplate = templates.find((t) => variationColumnsEqual(t.columns, columns));
+  /** Off also takes every column that would give the markup away. */
+  const setMarkupLine = (on: boolean) =>
+    onChange(on ? { ...columns, markupLine: true } : { ...columns, markupLine: false, unitCost: false, markupPercent: false, markupAmount: false });
+  const blocked: Partial<Record<keyof VariationDocumentColumns, string>> = columns.markupLine
+    ? unavailable
+    : { ...unavailable, ...Object.fromEntries((["unitCost", "markupPercent", "markupAmount"] as const).map((k) => [k, "Not available while the markup is rolled into the prices."])) };
   const isDefault = variationColumnsEqual(columns, companyDefault);
   const isDefaultTemplate = (t: VariationColumnTemplate) => variationColumnsEqual(t.columns, companyDefault);
 
@@ -83,12 +89,22 @@ export function VariationColumnSidebar({
         <div className="flex items-baseline justify-between gap-2">
           <h3 className="text-sm font-medium">Visible to client</h3>
           <span className="text-xs text-muted-foreground tabular-nums">
-            {shownCount}/{allKeys.length}
+            {shownCount} / {allKeys.length}
           </span>
         </div>
         {disabled && disabledReason ? (
           <p className="text-xs text-muted-foreground mt-1">{disabledReason}</p>
         ) : null}
+      </div>
+
+      <div className="px-3 pt-3 shrink-0">
+        <label className="block cursor-pointer rounded-md border border-primary/60 bg-primary/[0.04] px-3 py-2.5">
+          <span className="flex items-center justify-between gap-2">
+            <span className="text-sm font-medium">{VARIATION_DOCUMENT_COLUMN_LABELS.markupLine.label}</span>
+            <Switch checked={columns.markupLine} disabled={disabled} onCheckedChange={setMarkupLine} className="shrink-0 scale-75 origin-right" data-testid="switch-column-markupLine" />
+          </span>
+          <span className="mt-1 block text-xs font-normal leading-snug text-muted-foreground">{VARIATION_DOCUMENT_COLUMN_LABELS.markupLine.hint}</span>
+        </label>
       </div>
 
       {/* Templates */}
@@ -228,7 +244,7 @@ export function VariationColumnSidebar({
             </div>
             {group.keys.map((key) => {
               const meta = VARIATION_DOCUMENT_COLUMN_LABELS[key];
-              const unavailableReason = unavailable[key];
+              const unavailableReason = blocked[key];
               const rowDisabled = disabled || !!unavailableReason;
               const row = (
                 <div

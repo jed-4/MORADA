@@ -1814,10 +1814,10 @@ input[type="number"] {
   --sheet-tint: 34 6% 18%;
   --sheet-band: 34 7% 22%;
   --mdt-selected: 270 18% 20%;
-  --mdt-faint: 35 5% 58%;
-  --mdt-on: 152 40% 42%;
+  --mdt-faint: 38 7% 68%;         /* 7:1 on the sheet; 58% was hard to read */
+  --mdt-on: 152 38% 52%;
   --mdt-off: 30 5% 32%;
-  --mdt-danger: 0 60% 62%;
+  --mdt-danger: 0 65% 68%;
   --mdt-bar: 30 6% 22%;
 }
 
@@ -1837,6 +1837,8 @@ input[type="number"] {
 }
 .dark .page-sheet .mdt, .dark .page-sheet .mdt-scope, .dark .page-sheet {
   --mdt-hover: 34 6% 18%;
+  --muted-foreground: 40 9% 74%;
+  --sheet-border: 34 7% 27%;
 }
 
 /* MoradaDataTable pinned cells paint the row's background so nothing shows
