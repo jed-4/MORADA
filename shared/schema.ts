@@ -2930,6 +2930,9 @@ export const variations = pgTable("variations", {
   closingText: text("closing_text"),
   approvalDeadline: timestamp("approval_deadline"),
   daysChanged: integer("days_changed"),
+  // Whether approving this variation pushes the project end date out by
+  // daysChanged (migration 0186). true is what always happened before it.
+  updatesSchedule: boolean("updates_schedule").notNull().default(true),
   // Document-level markup applied once to the ex-GST value of everything being
   // on-charged (cost lines + bills + labour, NOT allowance adjustments), on top
   // of any per-line markup. Shown as its own row on the client document.
@@ -3016,6 +3019,20 @@ export const insertVariationSchema = createInsertSchema(variations).omit({
 
 export type InsertVariation = z.infer<typeof insertVariationSchema>;
 export type Variation = typeof variations.$inferSelect;
+
+/** Internal notes on a variation. Team only: a separate table, so nothing that
+ *  sends a variation to a client can carry one along by accident. */
+export const variationNotes = pgTable("variation_notes", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  variationId: varchar("variation_id").notNull().references(() => variations.id, { onDelete: "cascade" }),
+  companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  authorId: varchar("author_id").references(() => users.id, { onDelete: "set null" }),
+  body: text("body").notNull(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (table) => ({
+  variationIdx: index("variation_notes_variation_idx").on(table.variationId, table.createdAt),
+}));
+export type VariationNote = typeof variationNotes.$inferSelect;
 
 /**
  * One row per time a variation was emailed to a client — the archive.

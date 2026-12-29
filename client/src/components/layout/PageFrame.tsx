@@ -13,8 +13,10 @@
  * their own: the sheet is the card.
  */
 import { createContext, useContext, useLayoutEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { Link, useLocation } from "wouter";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Menu } from "lucide-react";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
 
 export interface PageCrumb {
@@ -22,6 +24,23 @@ export interface PageCrumb {
   href?: string;
   /** The record's name is still loading: draw a skeleton bar, not a label. */
   pending?: boolean;
+}
+
+/** Asks the sidebar to open as a phone menu (SidebarNav listens). */
+export const OPEN_NAV_EVENT = "morada:open-nav";
+
+function PhoneMenuButton() {
+  return (
+    <button
+      type="button"
+      aria-label="Open menu"
+      onClick={() => window.dispatchEvent(new Event(OPEN_NAV_EVENT))}
+      className="-ml-1 flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md text-foreground active:bg-black/5"
+      data-testid="button-open-nav"
+    >
+      <Menu className="h-[18px] w-[18px]" />
+    </button>
+  );
 }
 
 interface FrameState {
@@ -46,6 +65,8 @@ export interface PageCrumbMeta {
 const FrameContext = createContext<{
   set: (s: FrameState) => void;
   setMeta: (m: { path: string; meta: PageCrumbMeta | null }) => void;
+  /** Where a page's phone actions are drawn: the right of the breadcrumb row. */
+  actionSlot: HTMLElement | null;
 } | null>(null);
 
 /** Wraps the signed-in router. Draws the strip + sheet unless the page opted out. */
@@ -57,7 +78,9 @@ export function PageFrame({ children, useDefaultCrumbs }: {
   const [location] = useLocation();
   const [state, set] = useState<FrameState>({ path: "", crumbs: null, bare: false });
   const [metaState, setMeta] = useState<{ path: string; meta: PageCrumbMeta | null }>({ path: "", meta: null });
-  const ctx = useMemo(() => ({ set, setMeta }), []);
+  const [actionSlot, setActionSlot] = useState<HTMLElement | null>(null);
+  const isMobile = useIsMobile();
+  const ctx = useMemo(() => ({ set, setMeta, actionSlot }), [actionSlot]);
   const meta = metaState.path === location ? metaState.meta : null;
   // What a page set only counts on the page that set it.
   const own = state.path === location ? state : null;
@@ -69,10 +92,14 @@ export function PageFrame({ children, useDefaultCrumbs }: {
   return (
     <FrameContext.Provider value={ctx}>
       {bare ? (
-        children
+        <>
+          {/* A full-bleed viewer has no breadcrumb row to hold the phone menu. */}
+          {isMobile && <div className="flex h-9 flex-shrink-0 items-center px-1.5"><PhoneMenuButton /></div>}
+          {children}
+        </>
       ) : (
         <div className="flex flex-col flex-1 min-h-0" data-testid="page-frame">
-          <PageCrumbs crumbs={crumbs} meta={meta} />
+          <PageCrumbs crumbs={crumbs} meta={meta} isMobile={isMobile} slotRef={setActionSlot} />
           <div
             className="page-sheet flex-1 min-h-0 flex flex-col overflow-hidden rounded-[8px] border border-[hsl(var(--sheet-border))] bg-[hsl(var(--sheet))]"
             data-testid="page-sheet"
@@ -85,13 +112,22 @@ export function PageFrame({ children, useDefaultCrumbs }: {
   );
 }
 
-function PageCrumbs({ crumbs, meta }: { crumbs: PageCrumb[]; meta?: PageCrumbMeta | null }) {
+function PageCrumbs({ crumbs, meta, isMobile, slotRef }: {
+  crumbs: PageCrumb[];
+  meta?: PageCrumbMeta | null;
+  isMobile: boolean;
+  slotRef: (el: HTMLElement | null) => void;
+}) {
   return (
     <nav
-      className="h-[26px] flex-shrink-0 flex items-center gap-1.5 px-1.5 text-xs min-w-0 overflow-hidden"
+      className={cn(
+        "flex-shrink-0 flex items-center gap-1.5 px-1.5 min-w-0 overflow-hidden",
+        isMobile ? "h-10 text-[13px]" : "h-[26px] text-xs",
+      )}
       aria-label="Breadcrumb"
       data-testid="breadcrumbs"
     >
+      {isMobile && <PhoneMenuButton />}
       {crumbs.map((c, i) => {
         const last = i === crumbs.length - 1;
         const text = last && c.pending ? (
@@ -145,6 +181,7 @@ function PageCrumbs({ crumbs, meta }: { crumbs: PageCrumb[]; meta?: PageCrumbMet
           <span className="text-foreground/80 truncate">{meta.aside.value}</span>
         </span>
       )}
+      {isMobile && <span ref={slotRef} className="ml-auto flex flex-shrink-0 items-center gap-1.5 pl-2" />}
     </nav>
   );
 }
@@ -163,6 +200,12 @@ export function usePageCrumbs(crumbs: PageCrumb[] | null | undefined) {
     ctx.set({ path: location, crumbs, bare: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx, key, location]);
+}
+
+/** Phone only: this page's main action, at the right of the breadcrumb row. */
+export function PageCrumbActions({ children }: { children: React.ReactNode }) {
+  const slot = useContext(FrameContext)?.actionSlot;
+  return slot ? createPortal(children, slot) : null;
 }
 
 /** Pills and a right-hand fact for this page's breadcrumb strip. */

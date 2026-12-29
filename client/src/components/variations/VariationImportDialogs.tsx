@@ -26,7 +26,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
-import { centsToDollars, exGstFromInc, formatCents, toNumber } from "@shared/money";
+import { variationMoney } from "./variationUi";
+import { centsToDollars, exGstFromInc, toNumber } from "@shared/money";
 import {
   allowanceAdjustmentDescription,
   describeAllowanceUse,
@@ -42,7 +43,7 @@ import {
 } from "@/lib/allowanceView";
 
 const headCell =
-  "text-data uppercase tracking-wide text-muted-foreground/50 font-normal py-0 px-2";
+  "text-data uppercase tracking-wide text-muted-foreground font-normal py-0 px-2 whitespace-nowrap";
 
 function SearchField({
   value,
@@ -137,7 +138,7 @@ export function ImportBillsDialog({
                   <TableHead className={headCell}>Bill No.</TableHead>
                   <TableHead className={headCell}>Supplier</TableHead>
                   <TableHead className={headCell}>Date</TableHead>
-                  <TableHead className={cn(headCell, "text-right")}>Total</TableHead>
+                  <TableHead className={cn(headCell, "text-right")}>Total inc GST</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -164,10 +165,10 @@ export function ImportBillsDialog({
                           {b.supplierName || "—"}
                         </TableCell>
                         <TableCell className="text-sm text-muted-foreground py-1 px-2">
-                          {b.billDate ? format(new Date(b.billDate), "d MMM yyyy") : "—"}
+                          {b.billDate ? format(new Date(b.billDate), "dd MMM yyyy") : "—"}
                         </TableCell>
                         <TableCell className="text-right text-sm font-medium py-1 px-2">
-                          {formatCents(b.total || 0)}
+                          {variationMoney(b.total || 0)}
                         </TableCell>
                       </TableRow>
                     );
@@ -216,7 +217,7 @@ export function ImportLabourDialog({
     if (!search) return true;
     const q = search.toLowerCase();
     const name = getUserName(t.userId).toLowerCase();
-    const dateStr = t.date ? format(new Date(t.date), "d MMM yy").toLowerCase() : "";
+    const dateStr = t.date ? format(new Date(t.date), "dd MMM yyyy").toLowerCase() : "";
     return name.includes(q) || dateStr.includes(q);
   });
 
@@ -240,7 +241,7 @@ export function ImportLabourDialog({
                   <TableHead className={headCell}>Staff</TableHead>
                   <TableHead className={headCell}>Status</TableHead>
                   <TableHead className={cn(headCell, "text-right")}>Hours</TableHead>
-                  <TableHead className={cn(headCell, "text-right")}>Total</TableHead>
+                  <TableHead className={cn(headCell, "text-right")}>Total ex GST</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -271,7 +272,7 @@ export function ImportLabourDialog({
                             <SelectionBox checked={isChecked && isApproved} />
                           </TableCell>
                           <TableCell className="text-sm tabular-nums py-1 px-2">
-                            {t.date ? format(new Date(t.date), "d MMM yy") : "—"}
+                            {t.date ? format(new Date(t.date), "dd MMM yyyy") : "—"}
                           </TableCell>
                           <TableCell className="text-sm font-medium py-1 px-2">{getUserName(t.userId)}</TableCell>
                           <TableCell className="py-1 px-2">
@@ -289,7 +290,7 @@ export function ImportLabourDialog({
                             {Number(t.duration).toFixed(1)}
                           </TableCell>
                           <TableCell className="text-right text-sm font-medium py-1 px-2">
-                            {formatCents(Math.round(toNumber(t.total) * 100))}
+                            {variationMoney(Math.round(toNumber(t.total) * 100))}
                           </TableCell>
                         </TableRow>
                       );
@@ -465,9 +466,9 @@ export function ImportAllowancesDialog({
                   <TableHead className={headCell}>Allowance</TableHead>
                   <TableHead className={cn(headCell, "w-12")}>Type</TableHead>
                   <TableHead className={headCell}>Status</TableHead>
-                  <TableHead className={cn(headCell, "text-right")}>Budgeted</TableHead>
-                  <TableHead className={cn(headCell, "text-right")}>Actual</TableHead>
-                  <TableHead className={cn(headCell, "text-right")}>Variance</TableHead>
+                  <TableHead className={cn(headCell, "text-right")}>Budgeted inc GST</TableHead>
+                  <TableHead className={cn(headCell, "text-right")}>Actual inc GST</TableHead>
+                  <TableHead className={cn(headCell, "text-right")}>Variance inc GST</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -542,10 +543,10 @@ export function ImportAllowancesDialog({
                               </span>
                             </TableCell>
                             <TableCell className="text-right text-sm tabular-nums py-1 px-2">
-                              {formatCents(budgetedCents)}
+                              {variationMoney(budgetedCents)}
                             </TableCell>
                             <TableCell className="text-right text-sm tabular-nums py-1 px-2">
-                              {formatCents(actualCents)}
+                              {variationMoney(actualCents)}
                             </TableCell>
                             <TableCell
                               className={cn(
@@ -558,7 +559,7 @@ export function ImportAllowancesDialog({
                               )}
                             >
                               {varianceCents > 0 ? "+" : ""}
-                              {formatCents(varianceCents)}
+                              {variationMoney(varianceCents)}
                             </TableCell>
                           </TableRow>
                         );

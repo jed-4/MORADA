@@ -1,3 +1,4 @@
+import { OPEN_NAV_EVENT } from "@/components/layout/PageFrame";
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { usePermission } from "@/hooks/use-permission";
 import { Link, useLocation } from "wouter";
@@ -680,6 +681,18 @@ export function SidebarNav() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isPinned]);
 
+  // Phone: the rail is hidden and the ☰ in the page's top row opens this.
+  useEffect(() => {
+    const open = () => {
+      const here = location.startsWith("/business") ? "business" : !isClient && isWorkspacePage(location) ? "workspace" : "projects";
+      setActiveSection(here);
+      setIsFavoritesOpen(false);
+      setIsDrawerOpen(true);
+    };
+    window.addEventListener(OPEN_NAV_EVENT, open);
+    return () => window.removeEventListener(OPEN_NAV_EVENT, open);
+  }, [location, isClient]);
+
   // Going to phone width with the drawer open (rotate, resize): close it.
   useEffect(() => {
     if (narrow) {
@@ -872,10 +885,18 @@ export function SidebarNav() {
 
   return (
     <div className="relative flex h-full">
-      {/* Rail - Always visible thin sidebar (48px) */}
+      {narrow && isDrawerOpen && (
+        <div className="fixed inset-0 z-50 bg-black/40" onClick={closeDrawer} aria-hidden data-testid="nav-backdrop" />
+      )}
+      {/* Rail - thin sidebar (48px). On a phone it only shows beside the open menu. */}
       <div 
         ref={railRef}
-        className="flex flex-col h-full w-12 bg-background rounded-lg z-40"
+        className={cn(
+          "flex-col w-12 bg-background",
+          !narrow ? "flex h-full rounded-lg z-40"
+            : isDrawerOpen ? "flex fixed inset-y-0 left-0 z-50 border-r border-border overflow-y-auto"
+            : "hidden",
+        )}
         onMouseEnter={handleMouseEnterRail}
         onMouseLeave={handleMouseLeaveRail}
       >
@@ -1114,8 +1135,8 @@ export function SidebarNav() {
             // so its white header band painted straight across the open drawer.
             // Above page content, below dialogs and popovers at z-50.
             "bg-background shadow-xl z-40 transition-all duration-200 ease-out",
-            isMobile 
-              ? "fixed bottom-0 left-0 right-0 h-[70vh] rounded-t-xl border-t border-border"
+            narrow
+              ? "fixed inset-y-0 left-12 z-50 w-[min(300px,calc(100vw-96px))]"
               : isPinned
                 ? "relative h-full w-48 flex-shrink-0 rounded-lg border border-border"
                 : "absolute left-14 top-0 h-full w-48 rounded-lg border border-border translate-x-0"
@@ -1135,9 +1156,6 @@ export function SidebarNav() {
                 "flex items-center justify-between px-3 border-b border-border",
                 isMobile ? "h-12" : "h-10"
               )}>
-                {isMobile && (
-                  <div className="w-10 h-1 bg-muted-foreground/30 rounded-full mx-auto absolute top-2 left-1/2 -translate-x-1/2" />
-                )}
                 <span className={cn("font-semibold flex items-center gap-1.5", isMobile ? "text-sm" : "text-xs")}>
                   <Briefcase className="h-3.5 w-3.5 text-primary" />
                   {businessLabel}
@@ -1210,9 +1228,6 @@ export function SidebarNav() {
               "flex items-center justify-between px-3 border-b border-border",
               isMobile ? "h-12" : "h-10"
             )}>
-              {isMobile && (
-                <div className="w-10 h-1 bg-muted-foreground/30 rounded-full mx-auto absolute top-2 left-1/2 -translate-x-1/2" />
-              )}
               <span className={cn("font-semibold", isMobile ? "text-sm" : "text-xs")}>
                 {activeSection === "projects" ? "Projects" : dynamicSections[activeSection as Exclude<SectionId, "projects" | "business">]?.label ?? activeSection}
               </span>
@@ -1405,9 +1420,6 @@ export function SidebarNav() {
               "flex items-center justify-between px-3 border-b border-border",
               isMobile ? "h-12" : "h-10"
             )}>
-              {isMobile && (
-                <div className="w-10 h-1 bg-muted-foreground/30 rounded-full mx-auto absolute top-2 left-1/2 -translate-x-1/2" />
-              )}
               <span className={cn("font-semibold flex items-center gap-1.5", isMobile ? "text-sm" : "text-xs")}>
                 <Star className="h-3.5 w-3.5 text-primary fill-current" />
                 Favorites
@@ -1628,7 +1640,7 @@ export function SidebarNav() {
       )}
 
       {/* Backdrop when drawer is open and not pinned */}
-      {isDrawerOpen && !isPinned && (
+      {isDrawerOpen && !isPinned && !narrow && (
         <div
           className={cn(
             "fixed z-20",

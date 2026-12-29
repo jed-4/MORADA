@@ -1,10 +1,9 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { AlertTriangle, Check, Clock, Loader2, Mail, Send, Settings2 } from "lucide-react";
-import { format } from "date-fns";
 import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
-import { DocumentSection } from "@/components/detail/DocumentSection";
+import { variationDate } from "./variationUi";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { describeVariationTrigger, variationReminderDueAt } from "@shared/variationReminders";
@@ -71,45 +70,36 @@ export function VariationRemindersSection({
     onError: (e: any) => toast({ title: "Couldn't send", description: e?.payload?.error || e?.message, variant: "destructive" }),
   });
 
-  const summary = decided
-    ? "Not needed — the client has responded"
-    : enabled
-    ? `On · ${live.length} step${live.length === 1 ? "" : "s"}`
-    : "Off";
-
   return (
-    <DocumentSection
-      title="Client Reminders"
-      role="client"
-      summary={summary}
-      defaultOpen={enabled && !decided}
-      isEmpty={false}
-      data-testid="section-variation-reminders"
-    >
-      <div className="px-3.5 pb-3.5 space-y-3">
-        {/* Not inside the page's locked fieldset rules: the switch is about
-            chasing, not the document, so it stays usable. */}
-        <div className="flex items-start gap-3 rounded-md border p-3">
+    <div className="mt-1" data-testid="section-variation-reminders">
+      <div className="flex items-center justify-between gap-3 py-1 text-xs">
+        <span className="text-muted-foreground">Auto-reminders</span>
+        <span className="flex items-center gap-2">
+          <span className={enabled && !decided ? "font-medium" : "text-muted-foreground"}>{decided ? "Not needed" : enabled ? "On" : "Off"}</span>
           <Switch
             checked={enabled}
             onCheckedChange={(v) => toggle.mutate(v)}
             disabled={toggle.isPending || decided}
-            className="mt-0.5"
+            className="origin-right scale-75"
+            aria-label="Chase the client until they sign"
             data-testid="switch-variation-reminders"
           />
-          <div className="space-y-1 min-w-0">
-            <p className="text-sm font-medium">Chase the client until they sign</p>
-            <p className="text-xs text-muted-foreground">
-              {decided
-                ? "The client has already responded, so nothing will be sent."
-                : !portalSentAt
-                ? "Switch this on now and reminders start counting once you send the variation."
-                : enabled
-                ? `Sending to ${recipients.map((r) => r.email).join(", ") || "nobody — no one was emailed when it was last sent"}.`
-                : "Nothing is sent automatically while this is off."}
-            </p>
-          </div>
-        </div>
+        </span>
+      </div>
+      <details className="text-xs">
+        <summary className="cursor-pointer text-[11px] text-muted-foreground hover:text-foreground" data-testid="toggle-reminder-steps">
+          {live.length} reminder step{live.length === 1 ? "" : "s"}{log.length ? ` · ${log.length} sent` : ""}
+        </summary>
+        <div className="mt-2 space-y-2">
+        <p className="text-muted-foreground">
+          {decided
+            ? "The client has already responded, so nothing will be sent."
+            : !portalSentAt
+            ? "Switch this on now and reminders start counting once you send the variation."
+            : enabled
+            ? `Sending to ${recipients.map((r) => r.email).join(", ") || "nobody — no one was emailed when it was last sent"}.`
+            : "Nothing is sent automatically while this is off."}
+        </p>
 
         {live.length === 0 ? (
           <p className="text-xs text-muted-foreground">No reminder steps are switched on for your company.</p>
@@ -123,12 +113,12 @@ export function VariationRemindersSection({
               const skipped = !wasSent && entries.some((e) => e.status === "skipped");
               const overdue = !!dueAt && dueAt <= new Date();
               return (
-                <div key={t.id} className="flex items-center gap-2 rounded-md border px-3 py-2" data-testid={`row-variation-reminder-${t.id}`}>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-medium truncate">{t.name}</p>
+                <div key={t.id} className="flex flex-wrap items-center gap-2 rounded-md border border-[hsl(var(--sheet-border))] px-2 py-1.5" data-testid={`row-variation-reminder-${t.id}`}>
+                  <div className="min-w-[120px] flex-1">
+                    <p className="font-medium">{t.name}</p>
                     <p className="text-xs text-muted-foreground">
                       {describeVariationTrigger(t)}
-                      {dueAt ? ` · ${format(dueAt, "d MMM yyyy")}` : t.trigger === "before_deadline" && !approvalDeadline ? " · no approval deadline set" : ""}
+                      {dueAt ? ` · ${variationDate(dueAt)}` : t.trigger === "before_deadline" && !approvalDeadline ? " · no approval deadline set" : ""}
                     </p>
                   </div>
                   {wasSent ? (
@@ -167,13 +157,13 @@ export function VariationRemindersSection({
 
         {log.length > 0 && (
           <div className="space-y-1">
-            <p className="doc-field-label">Sent</p>
+            <p className="font-medium">Sent</p>
             {log.map((e) => (
-              <div key={e.id} className="flex items-center gap-2 text-xs" data-testid={`row-variation-reminder-log-${e.id}`}>
+              <div key={e.id} className="flex flex-wrap items-center gap-x-2 text-[11px]" data-testid={`row-variation-reminder-log-${e.id}`}>
                 <Mail className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
                 <span className="truncate flex-1">{e.status === "skipped" ? (templates.find((t) => t.id === e.templateId)?.name ?? "Reminder") + " — skipped" : e.subject}</span>
                 <span className="text-muted-foreground">{e.toEmail}</span>
-                <span className="text-muted-foreground tabular-nums">{format(new Date(e.sentAt), "d MMM")}</span>
+                <span className="text-muted-foreground tabular-nums">{variationDate(e.sentAt)}</span>
                 {e.status === "failed" && <Badge variant="destructive" className="text-[10px]" title={e.error ?? undefined}>Failed</Badge>}
               </div>
             ))}
@@ -189,7 +179,8 @@ export function VariationRemindersSection({
           <Settings2 className="h-3 w-3" />
           Change the timing and wording in Settings
         </button>
-      </div>
-    </DocumentSection>
+        </div>
+      </details>
+    </div>
   );
 }

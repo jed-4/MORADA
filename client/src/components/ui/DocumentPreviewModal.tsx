@@ -22,6 +22,8 @@ interface DocumentPreviewModalProps {
   documentKey?: string;
   /** Who gets the document, for the heading. */
   audience?: string;
+  /** Which document this is, as a chip beside the heading: "VAR-014 · Framing". */
+  chip?: string;
 }
 
 export function DocumentPreviewModal({
@@ -33,6 +35,7 @@ export function DocumentPreviewModal({
   sidebar,
   documentKey,
   audience = "client",
+  chip,
 }: DocumentPreviewModalProps) {
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
@@ -101,9 +104,12 @@ export function DocumentPreviewModal({
       >
         {/* Header */}
         <div className="flex items-center justify-between gap-4 px-5 py-3 border-b shrink-0">
-          <p className="text-sm text-muted-foreground truncate">
-            This is what your {audience} will receive
-          </p>
+          <div className="flex min-w-0 items-center gap-2">
+            <p className={chip ? "truncate text-sm font-semibold" : "truncate text-sm text-muted-foreground"}>
+              This is what your {audience} will receive
+            </p>
+            {chip && <span className="hidden max-w-[280px] truncate rounded-[5px] border bg-muted/40 px-2 py-0.5 text-[11px] font-medium text-muted-foreground sm:inline">{chip}</span>}
+          </div>
           <div className="flex items-center gap-2 shrink-0">
             <Button
               variant="outline"
@@ -112,7 +118,7 @@ export function DocumentPreviewModal({
               disabled={loading || !blobUrl}
             >
               <Download className="h-3.5 w-3.5 mr-1.5" />
-              Download
+              {chip ? <><span className="sm:hidden">PDF</span><span className="hidden sm:inline">Download PDF</span></> : "Download"}
             </Button>
             {onSend && (
               // The brand colour, not a hardcoded hex. This was #a890d4 — the
@@ -181,7 +187,7 @@ export function DocumentPreviewModal({
         </div>
 
         {/* Page navigation */}
-        {numPages > 1 && (
+        {numPages > (chip ? 0 : 1) && (
           <div className="flex items-center justify-center gap-3 py-3 border-t text-sm text-muted-foreground shrink-0">
             <Button
               variant="ghost"

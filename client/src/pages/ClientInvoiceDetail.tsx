@@ -674,7 +674,7 @@ function ClientInvoiceDetailInner() {
   // percentage-based progress claims reconcile to the contract to the penny
   // instead of leaving a phantom rounding cent. claimPercent here is what each
   // OTHER invoice has billed for the same variation/allowance line.
-  const { data: projectInvoiceVariations = [] } = useQuery<Array<{ variationId: string; invoiceId: string; invoiceNumber: string | null; claimPercent: number }>>({
+  const { data: projectInvoiceVariations = [], isSuccess: invoiceVariationsLoaded } = useQuery<Array<{ variationId: string; invoiceId: string; invoiceNumber: string | null; claimPercent: number }>>({
     queryKey: ["/api/invoice-variations/by-project", selectedProjectId],
     queryFn: () => fetch(`/api/invoice-variations/by-project?projectId=${selectedProjectId}`, { credentials: "include" }).then(r => r.json()),
     enabled: !!selectedProjectId,
@@ -1101,6 +1101,22 @@ function ClientInvoiceDetailInner() {
 
   // Contract-claim cents for a single row (used by row display + PDF).
   const getContractRowCents = (rowId: string) => getContractClaimRowCents()[rowId] ?? 0;
+
+  // "Create invoice" on an approved variation lands here with ?variationId=.
+  // Added once, at whatever is left to claim.
+  const seededVariation = useRef(false);
+  useEffect(() => {
+    if (isEditMode || seededVariation.current || !invoiceVariationsLoaded) return;
+    const id = new URLSearchParams(window.location.search).get("variationId");
+    const v = id ? variations.find((x) => x.id === id) : undefined;
+    if (!v || v.status !== "approved") return;
+    seededVariation.current = true;
+    const left = getVariationRemainingPercent(v.id);
+    if (left <= 0) return;
+    setSelectedVariationIds((ids) => (ids.includes(v.id) ? ids : [...ids, v.id]));
+    setVariationClaims((c) => ({ ...c, [v.id]: left }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isEditMode, variations, invoiceVariationsLoaded]);
 
   // Variation claim cents for THIS invoice, trued up when this invoice closes
   // out the variation (cumulative claim across invoices reaches 100%).

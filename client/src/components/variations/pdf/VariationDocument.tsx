@@ -165,7 +165,7 @@ function formatAUD(dollars: number): string {
 }
 
 const fmtDate = (d: string | Date | null | undefined) =>
-  d ? format(new Date(d), "d MMMM yyyy") : null;
+  d ? format(new Date(d), "dd MMM yyyy") : null;
 
 export function VariationDocument({
   variation,
@@ -199,6 +199,7 @@ export function VariationDocument({
     bills,
     labourExCents: labourTotalCents,
     costCodeLabels,
+    columns,
   });
 
   const attachmentList: Array<{ name?: string }> = Array.isArray((variation as any).attachments)
@@ -247,7 +248,7 @@ export function VariationDocument({
           ]}
           status={{ label: statusCfg.label, bg: statusCfg.bg, text: statusCfg.text }}
           figure={formatAUD(docModel.totalCents / 100)}
-          figureLabel="Inc. GST"
+          figureLabel="Inc GST"
           figureCaption={variation.variationNumber || undefined}
         />
 
@@ -308,17 +309,17 @@ export function VariationDocument({
                 <View style={{ flexDirection: "row" }}>
                   {[
                     {
-                      label: "Current Contract Sum",
+                      label: "Current Contract Sum (inc GST)",
                       value: formatAUD(contractBeforeCents / 100),
                       strong: false,
                     },
                     {
-                      label: "This Variation",
+                      label: "This Variation (inc GST)",
                       value: formatAUD(docModel.totalCents / 100),
                       strong: false,
                     },
                     {
-                      label: revisedIsAgreed ? "Revised Contract Sum" : "Proposed Revised Total",
+                      label: revisedIsAgreed ? "Revised Contract Sum (inc GST)" : "Proposed Revised Total (inc GST)",
                       value: formatAUD(
                         (revisedContractCents ?? contractBeforeCents + docModel.totalCents) / 100,
                       ),
@@ -372,7 +373,7 @@ export function VariationDocument({
 
           {/* Cost lines */}
           {docModel.costLines.length > 0 && (
-            <PdfSection label="Cost Lines">
+            <PdfSection label="Variation Items">
               <PdfLineTable<VariationDocLine>
                 brandColor={brandColor}
                 grouped={!!columns.grouping}
@@ -459,11 +460,11 @@ export function VariationDocument({
                     label: "Date",
                     width: 70,
                     align: "right",
-                    value: (b) => (b.invoiceDate ? format(new Date(b.invoiceDate), "d MMM yy") : "—"),
+                    value: (b) => (b.invoiceDate ? format(new Date(b.invoiceDate), "dd MMM yyyy") : "—"),
                   },
                   {
                     key: "total",
-                    label: "Total",
+                    label: "Total inc GST",
                     width: 80,
                     align: "right",
                     value: (b) => formatAUD(b.totalIncCents / 100),
@@ -513,20 +514,20 @@ export function VariationDocument({
             <PdfTotalsCard
               brandColor={brandColor}
               rows={[
-                // Margin is ex GST, a part of the Subtotal — shown with the
+                // Markup is ex GST, a part of the Subtotal — shown with the
                 // totals rather than as a line among the items.
                 ...(docModel.globalMarkupExCents !== 0
                   ? [{
                       label: docModel.globalMarkupPercent
-                        ? `Margin (${docModel.globalMarkupPercent}%)`
-                        : "Margin",
+                        ? `Markup (${docModel.globalMarkupPercent}%)`
+                        : "Markup",
                       value: formatAUD(docModel.globalMarkupExCents / 100),
                     }]
                   : []),
-                { label: "Subtotal (ex. GST)", value: formatAUD(docModel.subtotalCents / 100) },
+                { label: "Subtotal (ex GST)", value: formatAUD(docModel.subtotalCents / 100) },
                 { label: "GST (10%)", value: formatAUD(docModel.gstCents / 100) },
               ]}
-              totalLabel="Total (inc. GST)"
+              totalLabel="Total (inc GST)"
               totalValue={formatAUD(docModel.totalCents / 100)}
             />
           </View>
@@ -560,8 +561,9 @@ export function VariationDocument({
             </View>
           ) : null}
 
-          <View style={{ borderTopWidth: 1, borderTopColor: PDF_COLORS.border, paddingTop: PDF_SPACE.lg }}>
-            <PdfSection label="Signatures">
+          {/* One block: the heading never prints on a page without both cards. */}
+          <View wrap={false} style={{ borderTopWidth: 1, borderTopColor: PDF_COLORS.border, paddingTop: PDF_SPACE.lg }}>
+            <PdfSection label="Signatures" wrap={false}>
               <PdfSignatureCards
                 signatories={[
                   {

@@ -76,7 +76,10 @@ export function isVariationClientVisible(variation: { status?: string | null } |
  * (a bearer credential), signer IP/user-agent, createdById/approvedBy,
  * pdfColumns, relatedTo and revision-chain ids.
  */
-export function projectClientVariation(variation: any) {
+export function projectClientVariation(variation: any, documentColumns?: { markupLine?: boolean } | null) {
+  // Markup line switched off: the client must not be able to read the markup
+  // out of the response either. Its value is already inside the line prices.
+  const showMarkup = documentColumns?.markupLine !== false;
   return {
     id: variation.id,
     variationNumber: variation.variationNumber,
@@ -88,8 +91,8 @@ export function projectClientVariation(variation: any) {
     // The document-level markup is a charge on the client's own document, so it
     // is theirs to see. Per-line markup is deliberately NOT exposed: it lives in
     // variation_items.markupPercent and stays server-side.
-    globalMarkupPercent: variation.globalMarkupPercent,
-    globalMarkupAmount: variation.globalMarkupAmount,
+    globalMarkupPercent: showMarkup ? variation.globalMarkupPercent : null,
+    globalMarkupAmount: showMarkup ? variation.globalMarkupAmount : 0,
     subtotal: variation.subtotal,
     gstAmount: variation.gstAmount,
     totalAmount: variation.totalAmount,
@@ -148,6 +151,8 @@ export function projectClientVariationItems(
       // "PDF" checkbox instead, which collapses it into the single
       // "Additional works (not itemised)" figure.
       totalPrice: item.totalPrice,
+      // Only present when the markup was rolled into the line.
+      ...(typeof item.totalIncCents === "number" ? { totalIncCents: item.totalIncCents } : {}),
       taxable: item.taxable,
       itemType: item.itemType,
       type: item.type,

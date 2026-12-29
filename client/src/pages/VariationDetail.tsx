@@ -18,41 +18,16 @@ import { format } from "date-fns";
 import { pdf } from "@react-pdf/renderer";
 import { computeVariationTotals } from "@shared/variationTotals";
 import { formatCents, dollarsToCents, centsToDollars, exGstFromInc, toNumber } from "@shared/money";
-import { DocumentSection, DocumentCard } from "@/components/detail/DocumentSection";
-import { DetailFrame } from "@/components/detail/DetailFrame";
-import { DocumentHeader } from "@/components/detail/DocumentHeader";
-import { MoneySummary, type MoneyRow } from "@/components/detail/MoneySummary";
-import { AddLineRow } from "@/components/detail/AddLineRow";
+import { type MoneyRow } from "@/components/detail/MoneySummary";
 import { SigningStatusStrip } from "@/components/variations/SigningStatusStrip";
 import { VariationActivityFeed } from "@/components/variations/VariationActivityFeed";
-import { 
-  MoreVertical,
-  ArrowLeft, 
-  Plus, 
-  Trash2,
-  FileText,
-  Calendar as CalendarIcon,
-  Loader2,
-  Check,
-  X,
-  Send,
-  Clock,
-  ChevronDown,
-  ChevronUp,
-  Columns,
-  Search,
-  Paperclip,
-  Eye,
-  EyeOff,
-  Download,
-  Mail,
-  Upload,
-  ExternalLink,
-  Copy,
-  GitBranch,
-  Lock,
-  Pencil,
-} from "lucide-react";
+import {
+  barButton, FoldRow, LinkedRecords, RailFact, RailSection, SectionTitle, SignedDocument, smallButton, VariationBar, VariationNotes, VariationStats, type VariationStat,
+} from "@/components/variations/VariationPageParts";
+import { signedVariationMoney, useVariationCrumbs, variationDate, variationListPath, variationMoney, VariationStatusDot } from "@/components/variations/variationUi";
+import { Switch } from "@/components/ui/switch";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { Calendar as CalendarIcon, Check, ChevronDown, ChevronUp, Columns, Copy, Download, Eye, EyeOff, GitBranch, Loader2, Mail, MoreHorizontal, Paperclip, Send, Trash2, Upload, X } from "lucide-react";
 import { CostCodeSelect } from "@/components/CostCodeSelect";
 import { VariationDocument } from "@/components/variations/pdf/VariationDocument";
 import { VariationColumnSidebar } from "@/components/variations/VariationColumnSidebar";
@@ -63,8 +38,6 @@ import {
   type VariationDocumentColumns,
 } from "@shared/variationDocumentColumns";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { StatusBadge } from "@/components/StatusBadge";
 import {
   Dialog,
   DialogContent,
@@ -90,14 +63,6 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { Calendar } from "@/components/ui/calendar";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import {
   Select,
   SelectContent,
@@ -126,6 +91,8 @@ const variationFormSchema = z.object({
   name: z.string().min(1, "Name is required"),
   approvalDeadline: z.date().optional(),
   daysChanged: z.number().optional(),
+  /** Approving moves the project schedule by the days changed. */
+  updatesSchedule: z.boolean().default(true),
   introductionText: z.string().optional(),
   closingText: z.string().optional(),
   termsAndConditions: z.string().optional(),
@@ -169,21 +136,22 @@ type VariationColumnConfig = {
 };
 
 const DEFAULT_VARIATION_COLUMNS: VariationColumnConfig[] = [
-  { id: "type", label: "Type", visible: true, widthPx: 80 },
-  { id: "name", label: "Name", visible: true, widthPx: 120 },
-  { id: "description", label: "Description", visible: true, widthPx: 200 },
-  { id: "costCode", label: "Cost Code", visible: true, widthPx: 140 },
-  { id: "qty", label: "Qty", visible: true, widthPx: 64 },
-  { id: "unit", label: "Unit", visible: true, widthPx: 64 },
-  { id: "unitCostExTax", label: "Unit Cost (ex)", visible: true, widthPx: 104 },
-  { id: "unitCostIncTax", label: "Unit Cost (inc)", visible: true, widthPx: 104 },
-  { id: "markup", label: "Mkup %", visible: true, widthPx: 72 },
-  { id: "amtExTax", label: "Amt ex Tax", visible: true, widthPx: 100 },
-  { id: "amtIncTax", label: "Amt inc Tax", visible: true, widthPx: 100 },
-  { id: "visible", label: "PDF", visible: true, widthPx: 56 },
+  { id: "type", label: "Type", visible: true, widthPx: 92 },
+  { id: "name", label: "Item / Description", visible: true, widthPx: 190 },
+  { id: "costCode", label: "Cost Code", visible: true, widthPx: 130 },
+  { id: "qty", label: "Qty", visible: true, widthPx: 52 },
+  { id: "unit", label: "Unit", visible: true, widthPx: 50 },
+  { id: "unitCostExTax", label: "Unit Cost ex", visible: true, widthPx: 88 },
+  { id: "unitCostIncTax", label: "Unit Cost inc", visible: false, widthPx: 88 },
+  { id: "markup", label: "Markup", visible: true, widthPx: 58 },
+  { id: "amtExTax", label: "Total ex GST", visible: true, widthPx: 98 },
+  { id: "amtIncTax", label: "Total inc GST", visible: true, widthPx: 98 },
+  { id: "visible", label: "PDF", visible: true, widthPx: 40 },
 ];
 
-const VARIATION_COL_MIN = 48;
+/** v2: name and description became one column, so older saved layouts no longer fit. */
+const VARIATION_COLUMNS_KEY = "variation_detail_v2";
+const VARIATION_COL_MIN = 40;
 const VARIATION_COL_MAX = 600;
 
 const VARIATION_COL_ALIGN: Record<string, "left" | "right" | "center"> = {
@@ -197,19 +165,17 @@ const VARIATION_COL_ALIGN: Record<string, "left" | "right" | "center"> = {
 };
 
 const VARIATION_TYPE_COLORS: Record<string, string> = {
-  Material: "bg-status-info-bg text-status-info",
-  Labour: "bg-status-success-bg text-status-success",
+  Material: "bg-[#f4f0f7] text-[#6f5d81] dark:bg-[#3a3342] dark:text-[#cbbcd9]",
+  Labour: "bg-[#eef4fa] text-[#375e88] dark:bg-[#263442] dark:text-[#a9c8e6]",
   Subcontractor: "bg-status-warning-bg text-status-warning",
-  Fee: "bg-status-info-bg text-status-info",
+  Fee: "bg-[hsl(var(--sheet-band))] text-muted-foreground",
+  Bill: "bg-amber-light text-[#80642f] dark:bg-[#3a3120] dark:text-[#dcc28a]",
+  Allowance: "bg-[hsl(var(--sheet-band))] text-muted-foreground",
 };
 
-/** Columns whose value is derived from the others — both amount columns.
- *  Nothing here is typed. The inc-GST unit cost used to be listed too, but it
- *  is an input: typing it back-calculates the ex-GST cost. Shaded, it read as
- *  read-only (#7), and it now matches the other editable cost cells. */
-const VARIATION_DERIVED_COLUMNS = new Set(["amtExTax", "amtIncTax"]);
-
-const labelCls = "h-4 leading-none flex items-center text-table text-muted-foreground/70 uppercase tracking-wide font-medium";
+/** A bill's own split when it adds up, otherwise a tenth of the total backed out. */
+const billExGstCents = (b: any): number =>
+  typeof b.subtotal === "number" && typeof b.tax === "number" && b.subtotal + b.tax === b.total ? b.subtotal : exGstFromInc(b.total || 0);
 
 export default function VariationDetail() {
   const { id, variationId, projectId: projectIdFromParams } = useParams<{ 
@@ -223,6 +189,7 @@ export default function VariationDetail() {
   
   const effectiveVariationId = variationId || id;
   const isEditMode = !!(effectiveVariationId && effectiveVariationId !== "new");
+  const isMobile = useIsMobile();
 
   // Cost lines state
   const [costLines, setCostLines] = useState<CostLine[]>([]);
@@ -250,12 +217,7 @@ export default function VariationDetail() {
   // Allowances modal state
   const [allowancesModalOpen, setAllowancesModalOpen] = useState(false);
 
-  // Section collapse state
-  const [billsCollapsed, setBillsCollapsed] = useState(true);
-  const [labourCollapsed, setLabourCollapsed] = useState(true);
-  const [allowancesCollapsed, setAllowancesCollapsed] = useState(true);
-  const [closingCollapsed, setClosingCollapsed] = useState(true);
-  const [termsCollapsed, setTermsCollapsed] = useState(true);
+  const [introOpen, setIntroOpen] = useState(false);
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
 
   // T002: Attachments state
@@ -291,6 +253,8 @@ export default function VariationDetail() {
     queryKey: [`/api/variations/${effectiveVariationId}`],
     enabled: isEditMode,
   });
+
+  useVariationCrumbs(projectIdFromParams, isEditMode ? variation?.variationNumber ?? "Variation" : "New variation");
 
   // Approved variations are immutable (server-enforced): the editor renders
   // read-only and the only available action is Reject.
@@ -348,9 +312,9 @@ export default function VariationDetail() {
 
   // Cost-line column view preferences (visibility + order + widths)
   const { data: columnPreferences, isError: columnPreferencesError } = useQuery({
-    queryKey: ["/api/user-view-preferences", "variation_detail"],
+    queryKey: ["/api/user-view-preferences", VARIATION_COLUMNS_KEY],
     queryFn: async () => {
-      const response = await fetch("/api/user-view-preferences/variation_detail", {
+      const response = await fetch(`/api/user-view-preferences/${VARIATION_COLUMNS_KEY}`, {
         credentials: "include",
       });
       if (!response.ok) {
@@ -455,7 +419,7 @@ export default function VariationDetail() {
   const saveColumnPreferencesMutation = useMutation({
     mutationFn: async (cols: VariationColumnConfig[]) => {
       return await apiRequest("/api/user-view-preferences", "POST", {
-        viewKey: "variation_detail",
+        viewKey: VARIATION_COLUMNS_KEY,
         preferences: { columns: cols },
       });
     },
@@ -469,6 +433,7 @@ export default function VariationDetail() {
       name: "",
       approvalDeadline: undefined,
       daysChanged: undefined,
+      updatesSchedule: true,
       introductionText: "",
       closingText: "",
       termsAndConditions: "",
@@ -534,12 +499,12 @@ export default function VariationDetail() {
     enabled: !!(selectedProject as any)?.clientId,
   });
 
-  const { data: projectBills = [] } = useQuery<any[]>({
+  const { data: projectBills = [], isLoading: projectBillsLoading } = useQuery<any[]>({
     queryKey: [`/api/bills?projectId=${watchedProjectId}`],
     enabled: !!watchedProjectId,
   });
 
-  const { data: projectTimesheets = [] } = useQuery<any[]>({
+  const { data: projectTimesheets = [], isLoading: projectTimesheetsLoading } = useQuery<any[]>({
     // context: labour is priced into this variation, so it needs the totals.
     queryKey: [`/api/projects/${watchedProjectId}/timesheets?context=variation`],
     enabled: !!watchedProjectId,
@@ -561,6 +526,7 @@ export default function VariationDetail() {
         name: variation.name,
         approvalDeadline: variation.approvalDeadline ? new Date(variation.approvalDeadline) : undefined,
         daysChanged: variation.daysChanged || undefined,
+        updatesSchedule: variation.updatesSchedule !== false,
         introductionText: variation.introductionText || "",
         closingText: variation.closingText || "",
         termsAndConditions: (variation as any).termsAndConditions || "",
@@ -669,21 +635,18 @@ export default function VariationDetail() {
         }))
       );
 
-      if (allowanceItems.length > 0) setAllowancesCollapsed(false);
     }
   }, [existingCostLines, isEditMode]);
 
   useEffect(() => {
     if (existingVariationBills.length > 0 && isEditMode) {
       setSelectedBillIds(existingVariationBills.map((vb: any) => vb.billId));
-      setBillsCollapsed(false);
     }
   }, [existingVariationBills, isEditMode]);
 
   useEffect(() => {
     if (existingVariationTimesheets.length > 0 && isEditMode) {
       setSelectedTimesheetIds(existingVariationTimesheets.map((vt: any) => vt.timesheetId));
-      setLabourCollapsed(false);
     }
   }, [existingVariationTimesheets, isEditMode]);
 
@@ -832,7 +795,6 @@ export default function VariationDetail() {
         applyGlobalMarkup: true,
       })),
     ]);
-    setAllowancesCollapsed(false);
   };
 
   const updateAllowanceLine = (index: number, field: keyof AllowanceLine, value: any) => {
@@ -953,26 +915,6 @@ export default function VariationDetail() {
     updateCostLine(index, "unitCostExTax", ex);
   };
 
-  // Fade at the clipped edge of the cost table, hidden once you reach the end.
-  // Measured rather than assumed: the table is only wider than its container
-  // when enough columns are visible.
-  const costScrollRef = useRef<HTMLDivElement | null>(null);
-  const [costScrollAtEnd, setCostScrollAtEnd] = useState(true);
-  const updateCostScrollEnd = () => {
-    const el = costScrollRef.current;
-    if (!el) return;
-    // 1px of slack: fractional widths mean scrollLeft rarely lands exactly.
-    setCostScrollAtEnd(el.scrollLeft + el.clientWidth >= el.scrollWidth - 1);
-  };
-  useEffect(() => {
-    updateCostScrollEnd();
-    const el = costScrollRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(updateCostScrollEnd);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [costLines.length, columns]);
-
   /** Every editable grid cell wears the same skin: no border at rest, a soft
    *  plum wash and ring on focus. A bordered box per cell turned the grid into
    *  a wall of outlines. */
@@ -987,29 +929,32 @@ export default function VariationDetail() {
     // editable grid, so every figure on screen is the one the page already
     // computes — nothing is recalculated for the read-only view.
     if (isLocked) {
-      const text = (v: React.ReactNode, cls = "doc-cell") => (
-        <span className={cn("px-1.5 w-full truncate", cls)} data-testid={`text-${columnId}-${index}`}>{v}</span>
+      const text = (v: React.ReactNode, cls = "text-xs") => (
+        <span className={cn("w-full break-words px-1.5 py-1 leading-4", cls)} data-testid={`text-${columnId}-${index}`}>{v}</span>
       );
       const dash = <span className="text-muted-foreground/60">—</span>;
       switch (columnId) {
         case "type":
           return <span className={cn("inline-flex items-center rounded px-1.5 py-0.5 text-data font-medium mx-1", VARIATION_TYPE_COLORS[line.type] || VARIATION_TYPE_COLORS.Material)}>{line.type}</span>;
         case "name":
-          return text(line.name || dash, cn("doc-cell-name", !line.showInPdf && "line-through"));
-        case "description":
-          return text(line.description || dash, "doc-cell-muted");
+          return (
+            <div className="min-w-0 px-1.5 py-1 leading-4" data-testid={`text-name-${index}`}>
+              <p className={cn("break-words text-xs font-medium", !line.showInPdf && "line-through")}>{line.name || line.description || "—"}</p>
+              {line.name && line.description && <p className="whitespace-pre-wrap break-words text-[11px] text-muted-foreground">{line.description}</p>}
+            </div>
+          );
         case "costCode":
-          return text(line.costCode ? (costCodeLabels[line.costCode] || line.costCode) : dash, "doc-cell-muted");
+          return text(line.costCode ? (costCodeLabels[line.costCode]?.replace(" - ", " · ") || line.costCode) : dash, "text-xs text-muted-foreground");
         case "qty":
-          return text(line.quantity, "money");
+          return text(line.quantity, "text-xs text-right tabular-nums");
         case "unit":
-          return text(line.unitType || dash, "doc-cell-muted");
+          return text(line.unitType || dash, "text-xs text-muted-foreground");
         case "unitCostExTax":
-          return text(formatCurrency(line.unitCostExTax || 0), "money");
+          return text(formatCurrency(line.unitCostExTax || 0), "text-xs text-right tabular-nums");
         case "unitCostIncTax":
-          return text(formatCurrency(getUnitCostIncTax(line)), "money");
+          return text(formatCurrency(getUnitCostIncTax(line)), "text-xs text-right tabular-nums");
         case "markup":
-          return text(line.markupPercent != null ? `${line.markupPercent}%` : dash, "money");
+          return text(line.markupPercent != null ? `${line.markupPercent}%` : dash, "text-xs text-right tabular-nums");
         case "visible":
           return line.showInPdf
             ? <Eye className="h-3.5 w-3.5 mx-auto text-muted-foreground" aria-label="Shown on the document" />
@@ -1033,26 +978,26 @@ export default function VariationDetail() {
           </Select>
         );
       case "name":
+        // Text areas, so a long name or description wraps instead of being cut off.
         return (
-          <Input
-            value={line.name}
-            onChange={(e) => updateCostLine(index, "name", e.target.value)}
-            /* Muted to 40%: at full strength this hint read as a real row, so an
-               empty grid looked like it was already full of items called
-               "Item name". */
-            placeholder="Item name"
-            className={cn(CELL, "doc-cell-name placeholder:text-muted-foreground/40", !line.showInPdf && "line-through")}
-            data-testid={`input-name-${index}`}
-          />
-        );
-      case "description":
-        return (
-          <Input
-            value={line.description}
-            onChange={(e) => updateCostLine(index, "description", e.target.value)}
-            className={cn(CELL, "doc-cell-muted")}
-            data-testid={`input-description-${index}`}
-          />
+          <div className="w-full min-w-0">
+            <AutoTextarea
+              value={line.name}
+              minRows={1}
+              onChange={(e) => updateCostLine(index, "name", e.target.value.replace(/\n/g, " "))}
+              placeholder="Item name"
+              className={cn(CELL, "h-auto min-h-0 py-1 text-xs font-medium leading-4 placeholder:text-muted-foreground/50", !line.showInPdf && "line-through")}
+              data-testid={`input-name-${index}`}
+            />
+            <AutoTextarea
+              value={line.description}
+              minRows={1}
+              onChange={(e) => updateCostLine(index, "description", e.target.value)}
+              placeholder="Description"
+              className={cn(CELL, "h-auto min-h-0 py-0.5 text-[11px] leading-4 text-muted-foreground placeholder:text-muted-foreground/50")}
+              data-testid={`input-description-${index}`}
+            />
+          </div>
         );
       case "costCode":
         return (
@@ -1060,7 +1005,7 @@ export default function VariationDetail() {
             value={line.costCode || ""}
             onValueChange={(val) => updateCostLine(index, "costCode", val)}
             allowNone
-            triggerClassName={cn(CELL, "doc-cell-muted")}
+            triggerClassName={cn(CELL, "text-xs md:text-xs text-muted-foreground h-auto min-h-7 whitespace-normal text-left leading-4 [&_span]:whitespace-normal [&_span]:break-words")}
             data-testid={`select-cost-code-${index}`}
           />
         );
@@ -1075,7 +1020,7 @@ export default function VariationDetail() {
                engine already expects it — shared/variationTotals.ts keeps
                negative lines out of the global-markup base so a credit is not
                marked up. The clamp was the only thing stopping it. */
-            className={cn(CELL, "doc-cell text-right")}
+            className={cn(CELL, "text-right text-xs md:text-xs tabular-nums")}
             data-testid={`input-quantity-${index}`}
           />
         );
@@ -1085,7 +1030,7 @@ export default function VariationDetail() {
             value={line.unitType}
             onChange={(e) => updateCostLine(index, "unitType", e.target.value)}
             placeholder="each"
-            className={cn(CELL, "doc-cell-muted placeholder:text-muted-foreground/40")}
+            className={cn(CELL, "text-xs md:text-xs text-muted-foreground placeholder:text-muted-foreground/40")}
             data-testid={`input-unit-type-${index}`}
           />
         );
@@ -1093,6 +1038,7 @@ export default function VariationDetail() {
         return (
           <NumericInput
             value={line.unitCostExTax}
+            decimals={2}
             onCommit={(v) => updateCostLine(index, "unitCostExTax", v ?? 0)}
             emptyValue={0}
             /* No min: a variation line may be a credit. A deduction is
@@ -1100,7 +1046,7 @@ export default function VariationDetail() {
                engine already expects it — shared/variationTotals.ts keeps
                negative lines out of the global-markup base so a credit is not
                marked up. The clamp was the only thing stopping it. */
-            className={cn(CELL, "doc-cell text-right")}
+            className={cn(CELL, "text-right text-xs md:text-xs tabular-nums")}
             data-testid={`input-unit-cost-${index}`}
           />
         );
@@ -1108,6 +1054,7 @@ export default function VariationDetail() {
         return (
           <NumericInput
             value={getUnitCostIncTax(line)}
+            decimals={2}
             onCommit={(v) => setUnitCostFromInc(index, v ?? 0)}
             emptyValue={0}
             /* No min: a variation line may be a credit. A deduction is
@@ -1115,7 +1062,7 @@ export default function VariationDetail() {
                engine already expects it — shared/variationTotals.ts keeps
                negative lines out of the global-markup base so a credit is not
                marked up. The clamp was the only thing stopping it. */
-            className={cn(CELL, "doc-cell text-right")}
+            className={cn(CELL, "text-right text-xs md:text-xs tabular-nums")}
             data-testid={`input-unit-cost-inc-${index}`}
           />
         );
@@ -1127,7 +1074,7 @@ export default function VariationDetail() {
             emptyValue={null}
             min={0}
             placeholder="0"
-            className={cn(CELL, "doc-cell text-right placeholder:text-muted-foreground/40")}
+            className={cn(CELL, "text-right text-xs md:text-xs tabular-nums placeholder:text-muted-foreground/40")}
             data-testid={`input-markup-${index}`}
           />
         );
@@ -1135,7 +1082,7 @@ export default function VariationDetail() {
         const amtExTax = getCostLineAmountExTax(line);
         return (
           <span
-            className={cn("money px-1.5 w-full", amtExTax === 0 ? "money-zero" : "money-figure")}
+            className={cn("w-full px-1.5 text-right text-xs font-medium tabular-nums", amtExTax === 0 && "font-normal text-muted-foreground")}
             data-testid={`text-amt-ex-tax-${index}`}
           >
             {formatCurrency(amtExTax)}
@@ -1146,7 +1093,7 @@ export default function VariationDetail() {
         const amtExTax = getCostLineAmountExTax(line);
         const amtIncTax = line.taxable ? amtExTax * 1.1 : amtExTax;
         return (
-          <span className="money doc-cell-muted px-1.5" data-testid={`text-amt-inc-tax-${index}`}>
+          <span className="px-1.5 text-xs tabular-nums text-muted-foreground" data-testid={`text-amt-inc-tax-${index}`}>
             {formatCurrency(amtIncTax)}
           </span>
         );
@@ -1182,16 +1129,7 @@ export default function VariationDetail() {
     allowanceLines.reduce((sum, item) => sum + item.amount, 0);
 
   const calculateBillsTotal = () =>
-    centsToDollars(
-      getSelectedBills().reduce(
-        (sum: number, b: any) =>
-          sum +
-          (typeof b.subtotal === "number" && typeof b.tax === "number" && b.subtotal + b.tax === b.total
-            ? b.subtotal
-            : exGstFromInc(b.total || 0)),
-        0,
-      ),
-    );
+    centsToDollars(getSelectedBills().reduce((sum: number, b: any) => sum + billExGstCents(b), 0));
 
   const calculateLabourTotal = () =>
     getSelectedTimesheets().reduce((sum: number, t: any) => sum + toNumber(t.total), 0);
@@ -1235,7 +1173,7 @@ export default function VariationDetail() {
   const calculateTotal = () => centsToDollars(calculateTotals().totalCents);
 
   // Canonical AUD formatter (shared/money.ts), fed dollars from the helpers above.
-  const formatCurrency = (amount: number) => formatCents(dollarsToCents(amount));
+  const formatCurrency = (amount: number) => variationMoney(dollarsToCents(amount));
 
   /** A signed variation is finished as a document: no preview, and the archive
    *  stands in for it. Keyed on the signature rather than the status, because a
@@ -1267,34 +1205,34 @@ export default function VariationDetail() {
     const labour = calculateLabourTotal();
     const allowances = calculateAllowancesTotal();
     return [
-      { label: "Cost lines", cents: dollarsToCents(calculateCostLinesSubtotal()) },
+      { label: bills || labour || allowances ? "Typed lines (ex GST)" : "Cost lines (ex GST)", cents: dollarsToCents(calculateCostLinesSubtotal()) },
       {
-        label: `Bills (${selectedBillIds.length})`,
+        label: `Bills (${selectedBillIds.length}) ex GST`,
         cents: dollarsToCents(bills),
         tone: bills < 0 ? "negative" : "normal",
         hidden: bills === 0,
       },
       {
-        label: `Labour (${selectedTimesheetIds.length})`,
+        label: `Labour (${selectedTimesheetIds.length}) ex GST`,
         cents: dollarsToCents(labour),
         tone: labour < 0 ? "negative" : "normal",
         hidden: labour === 0,
       },
       {
-        label: `Allowances (${allowanceLines.length})`,
+        label: `Allowances (${allowanceLines.length}) ex GST`,
         cents: dollarsToCents(allowances),
         tone: allowances < 0 ? "negative" : "normal",
         hidden: allowances === 0,
       },
       {
-        label: "Global markup",
+        label: isLocked ? `Global markup (${globalMarkupValue()}%)` : "Global markup",
         cents: totals.globalMarkupCents,
         testId: "text-global-markup-amount",
         // The percentage input sits with the figure it drives.
         // A bordered box on a summary row read as a form field dropped into a
         // statement. Borderless until you touch it: it looks like the figure it
         // is, and still says "editable" on hover.
-        adornment: (
+        adornment: isLocked ? undefined : (
           <span className="inline-flex items-baseline -ml-1">
             <Input
               type="number"
@@ -1304,36 +1242,16 @@ export default function VariationDetail() {
               value={globalMarkup}
               onChange={(e) => setGlobalMarkup(e.target.value)}
               onFocus={(e) => e.target.select()}
-              className="h-5 w-9 px-0 text-body-sm text-right tabular-nums bg-transparent border-0 border-b border-dashed border-border shadow-none rounded-none focus-visible:ring-0 focus-visible:border-primary hover:border-muted-foreground/50 transition-colors"
+              className="h-5 w-9 px-0 text-xs md:text-xs text-right tabular-nums bg-transparent border-0 border-b border-dashed border-border shadow-none rounded-none focus-visible:ring-0 focus-visible:border-primary hover:border-muted-foreground/50 transition-colors"
               data-testid="input-global-markup"
             />
-            <span className="text-body-sm text-muted-foreground">%</span>
+            <span className="text-xs text-muted-foreground">%</span>
           </span>
         ),
       },
-      { label: "Subtotal ex GST", cents: totals.subtotalCents, tone: "strong", rule: true, testId: "text-subtotal" },
+      { label: "Subtotal (ex GST)", cents: totals.subtotalCents, tone: "strong", rule: true, testId: "text-subtotal" },
       { label: "GST (10%)", cents: totals.gstCents, testId: "text-gst" },
     ];
-  })();
-
-  /** The figures in the header strip. Markup only appears when there is one —
-   *  a "Global markup $0.00" column on every variation is noise. */
-  const headerStrip = (() => {
-    const totals = calculateTotals();
-    const items = [
-      { label: "Cost lines", value: formatCurrency(calculateCostLinesSubtotal()) },
-    ];
-    if (totals.globalMarkupCents !== 0) {
-      items.push({
-        label: `Global markup ${globalMarkupValue()}%`,
-        value: formatCents(totals.globalMarkupCents),
-      });
-    }
-    items.push(
-      { label: "Subtotal ex GST", value: formatCents(totals.subtotalCents) },
-      { label: "GST (10%)", value: formatCents(totals.gstCents) },
-    );
-    return items;
   })();
 
   // ── Save bills/timesheets helper ──────────────────────────────────────────
@@ -1882,1300 +1800,601 @@ export default function VariationDetail() {
     goToVariationList();
   };
 
-  if (variationLoading) {
-    // A skeleton of the real layout, not a centred spinner. Neon sits in
-    // us-east-1 and the app is used from Australia, so this is on screen for a
-    // noticeable beat — long enough that a blank page reads as a failure.
+  // Wait for the lines too: a page that opens on "Total $0.00" beside a live
+  // Approve button is showing a wrong price, however briefly.
+  const linesLoading =
+    isEditMode && !!variation &&
+    (baseline === null ||
+      (existingVariationBills.length > 0 && projectBillsLoading) ||
+      (existingVariationTimesheets.length > 0 && projectTimesheetsLoading));
+
+  if (variationLoading || linesLoading) {
     return (
       <div className="flex h-full flex-col" data-testid="loading-skeleton">
-        <div className="mx-3 mt-3 rounded-[10px] border border-border bg-card overflow-hidden">
-          <div className="h-11 px-3.5 flex items-center gap-2.5 border-b border-border/60">
-            <div className="h-4 w-28 rounded bg-muted animate-pulse" />
-            <div className="h-4 w-14 rounded-full bg-muted animate-pulse" />
-            <span className="flex-1" />
-            <div className="h-7 w-24 rounded-md bg-muted animate-pulse" />
-          </div>
-          <div className="px-3.5 py-2.5 flex items-end gap-9">
-            {[0, 1, 2].map((i) => (
-              <div key={i} className="flex flex-col gap-1.5">
-                <div className="h-2 w-16 rounded bg-muted animate-pulse" />
-                <div className="h-4 w-20 rounded bg-muted animate-pulse" />
-              </div>
-            ))}
-            <span className="flex-1" />
-            <div className="h-7 w-28 rounded bg-muted animate-pulse" />
-          </div>
+        <div className="flex h-11 items-center gap-2.5 border-b border-[hsl(var(--sheet-border))] px-5">
+          <div className="h-4 w-24 animate-pulse rounded bg-muted" /><span className="flex-1" /><div className="h-7 w-28 animate-pulse rounded bg-muted" />
         </div>
-        <div className="mx-3 mt-3 space-y-3">
-          {[0, 1].map((i) => (
-            <div key={i} className="rounded-[10px] border border-border bg-card overflow-hidden">
-              <div className="h-10 px-3.5 flex items-center gap-2.5 border-b border-border/60">
-                <div className="h-4 w-1 rounded-sm bg-muted animate-pulse" />
-                <div className="h-2.5 w-24 rounded bg-muted animate-pulse" />
-              </div>
-              <div className="p-4 space-y-2.5">
-                <div className="h-3 w-full rounded bg-muted animate-pulse" />
-                <div className="h-3 w-4/5 rounded bg-muted animate-pulse" />
-              </div>
-            </div>
-          ))}
+        <div className="space-y-4 px-4 py-4 md:px-6">
+          <div className="h-6 w-64 animate-pulse rounded bg-muted" />
+          <div className="h-[76px] animate-pulse rounded-lg bg-[hsl(var(--sheet-tint))]" />
+          {[0, 1, 2].map((i) => <div key={i} className="h-9 animate-pulse rounded bg-muted/60" />)}
         </div>
       </div>
     );
   }
 
-  const projectName = projects.find((p) => p.id === form.watch("projectId"))?.name || "";
+  const status = variation?.status ?? "draft";
+  const v = variation as any;
+  const projectId = form.watch("projectId");
+  const projectName = projects.find((p) => p.id === projectId)?.name || "";
+  const totals = calculateTotals();
+  const selectedBills = getSelectedBills();
+  const selectedTimesheets = getSelectedTimesheets();
+  const lineCount = costLines.length + selectedBills.length + selectedTimesheets.length + allowanceLines.length;
+  const hasImports = lineCount > costLines.length;
+  // Everything in the table before the global markup, so the first two figures add to the third.
+  const costsCents = totals.subtotalCents - totals.globalMarkupCents;
+  const kinds = [
+    ...["Material", "Labour", "Subcontractor", "Fee"].filter((t) => costLines.some((l) => l.type === t) || (t === "Labour" && selectedTimesheets.length > 0))
+      .map((t) => ({ Material: "Materials", Subcontractor: "Subcontractors", Fee: "Fees" } as Record<string, string>)[t] ?? t),
+    ...(selectedBills.length ? ["Bills"] : []),
+    ...(allowanceLines.length ? ["Allowances"] : []),
+  ];
+  const kindsText = kinds.length > 1 ? `${kinds.slice(0, -1).join(", ")} & ${kinds[kinds.length - 1]}` : kinds[0];
+  const lineMarkup = costLines.some((l) => (l.markupPercent ?? 0) !== 0);
+  const stats: VariationStat[] = [
+    {
+      label: hasImports ? "Costs ex GST" : "Cost lines ex GST", value: variationMoney(costsCents), testId: "stat-cost-lines",
+      sub: lineCount ? `${lineCount} line${lineCount === 1 ? "" : "s"} · ${kindsText}` : "No lines yet",
+    },
+    {
+      label: `Markup (${globalMarkupValue()}%)`, value: variationMoney(totals.globalMarkupCents), testId: "stat-markup",
+      sub: totals.globalMarkupCents !== 0 && totals.subtotalCents > 0
+        ? `Global markup · ${((totals.globalMarkupCents / totals.subtotalCents) * 100).toFixed(1)}% margin`
+        : lineMarkup ? "Marked up line by line" : "No global markup",
+    },
+    { label: "Subtotal ex GST", value: variationMoney(totals.subtotalCents), sub: `${signedVariationMoney(totals.gstCents)} GST (10%)`, testId: "stat-subtotal" },
+    { label: "Total inc GST", value: variationMoney(totals.totalCents), sub: `Contract ${signedVariationMoney(totals.totalCents)}`, accent: true, testId: "stat-total" },
+  ];
 
-  // ── Compact label ─────────────────────────────────────────────────────────
-  const FieldLabel = ({ children }: { children: React.ReactNode }) => (
-    <div className={labelCls}>{children}</div>
+  const daysChanged = form.watch("daysChanged") ?? 0;
+  const updatesSchedule = form.watch("updatesSchedule");
+  const deadline = form.watch("approvalDeadline");
+  const daysText = `${daysChanged > 0 ? "+" : ""}${daysChanged} day${Math.abs(daysChanged) === 1 ? "" : "s"}`;
+  const sentDate = variationDate(v?.portalSentAt);
+  const subtitle = !isEditMode ? (
+    projectName ? `For ${projectName}` : "Pick the work, price it, then create it"
+  ) : isApproved ? (
+    <span data-testid="banner-locked">{`Approved ${variationDate(v.approvedDate ?? v.clientSignedDate) ?? ""}`.trim()} · Locked. To change it, reject it first; the reason is kept on record</span>
+  ) : sentLock ? (
+    <span data-testid="banner-sent-locked">{sentDate ? `Sent ${sentDate} · ` : ""}{isSigned ? `Signed by ${v.clientSignedName}, waiting on you` : "Waiting on client approval"} · Click Edit to modify</span>
+  ) : status === "rejected" ? (
+    `Rejected${v.rejectionReason ? ` · ${v.rejectionReason}` : ""}`
+  ) : (
+    sentDate ? `Sent ${sentDate}` : `Created ${variationDate(v?.createdAt)} · Not sent yet`
   );
 
-  return (
-    <div className="flex h-full flex-col" data-testid="page-variation-detail">
+  const saving = createMutation.isPending || updateMutation.isPending;
+  const revisionLink = (row: any, testId: string) => (
+    <button type="button" onClick={() => setLocation(`${variationListPath(projectIdFromParams)}/${row.id}`)} className="font-medium text-foreground underline underline-offset-2 hover:text-primary" data-testid={testId}>
+      {row.variationNumber}
+    </button>
+  );
 
-      {/* ── Header ── */}
-      {/* Shared detail frame: header and cards share one 1280px column. */}
-      <DetailFrame
-        data-testid="variation-frame"
-        header={
-          <>
-        <DocumentHeader
-          onBack={handleCancel}
-          title={isEditMode ? form.watch("variationNumber") : "New Variation"}
-          status={
-            isEditMode && variation?.status ? (
-              /* Bare "action" isn't a known StatusBadge status — force the action tone. */
-              <StatusBadge
-                status={variation.status}
-                tone={variation.status === "action" ? "action" : undefined}
-              />
-            ) : undefined
-          }
-          strip={headerStrip}
-          headline={{ label: "Total inc GST", value: formatCurrency(calculateTotal()) }}
-          data-testid="header-variation"
-          actions={
-          <>
-            {isEditMode && variationLoading && <Loader2 className="w-3 h-3 animate-spin text-muted-foreground" />}
-            {/* Preview sits beside Save rather than in the overflow menu: it is
-                the thing you reach for repeatedly while drafting, not a
-                once-per-document action.
+  // ── cost table ────────────────────────────────────────────────────────────
+  const visibleCols = columns.filter((c) => c.visible);
+  const gridTemplate = `${visibleCols.map((c) => (c.id === "name" ? `minmax(${c.widthPx}px, 1fr)` : `${c.widthPx}px`)).join(" ")} 32px`;
+  const tableWidth = visibleCols.reduce((s, c) => s + c.widthPx, 0) + 32;
+  const pill = (type: string) => (
+    <span className={cn("inline-flex items-center whitespace-nowrap rounded px-1.5 py-0.5 text-[10.5px] font-medium", VARIATION_TYPE_COLORS[type] || VARIATION_TYPE_COLORS.Material)}>{type}</span>
+  );
+  const removeButton = (onClick: () => void, testId: string) => !isLocked && (
+    <button type="button" onClick={onClick} aria-label="Remove line" className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-[hsl(var(--mdt-group))] hover:text-destructive" data-testid={testId}>
+      <Trash2 className="h-3.5 w-3.5" />
+    </button>
+  );
+  const nameBlock = (name: React.ReactNode, sub?: React.ReactNode) => (
+    <div className="min-w-0 px-1.5 py-1 leading-4">
+      <p className="break-words text-xs font-medium">{name}</p>
+      {sub && <p className="break-words text-[11px] text-muted-foreground">{sub}</p>}
+    </div>
+  );
+  const plain = (value: React.ReactNode, cls?: string) => <span className={cn("px-1.5 py-1 text-xs tabular-nums", cls)}>{value}</span>;
 
-                It disappears once the client has signed. A preview renders the
-                variation AS IT IS NOW, which is not necessarily what was
-                signed — so after a signature it is not merely redundant, it is
-                misleading. The archived document takes its place below. */}
-            {isEditMode && !isSigned && (
-              <button
-                type="button"
-                onClick={() => setPreviewOpen(true)}
-                className="h-7 px-2.5 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center gap-1 whitespace-nowrap"
-                data-testid="button-preview-variation"
-              >
-                <Eye className="w-3 h-3" />
-                <span>Preview</span>
-              </button>
-            )}
-            {/* Only decisions stay as buttons — approving, rejecting, sending
-                for approval. The document verbs (preview, PDF, send, move to
-                action) live in the overflow menu beside Save. */}
-            {isEditMode && variation?.status === "action" && (
-              <button
-                type="button"
-                onClick={() => sendForApprovalMutation.mutate()}
-                disabled={sendForApprovalMutation.isPending}
-                className="h-7 px-2.5 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-1 whitespace-nowrap"
-                data-testid="button-send-for-approval"
-              >
-                {sendForApprovalMutation.isPending ? <Loader2 className="w-3 h-3 animate-spin" /> : <Send className="w-3 h-3" />}
-                <span>Send for Approval</span>
-              </button>
-            )}
-            {isApproved && (
-              <button
-                type="button"
-                onClick={() => setRejectDialogOpen(true)}
-                disabled={rejectMutation.isPending}
-                className="h-7 px-2.5 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center gap-1 whitespace-nowrap"
-                data-testid="button-reject-approved"
-              >
-                <X className="w-3 h-3" />
-                <span>Reject</span>
-              </button>
-            )}
-            {isEditMode && variation?.status === "pending" && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setRejectDialogOpen(true)}
-                  disabled={rejectMutation.isPending}
-                  className="h-7 px-2.5 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center gap-1 whitespace-nowrap"
-                  data-testid="button-reject"
-                >
-                  <X className="w-3 h-3" />
-                  <span>Reject</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setApproveDialogOpen(true)}
-                  disabled={approveMutation.isPending}
-                  className="h-7 px-2.5 text-xs border rounded-md bg-sage text-white border-sage/20 hover:bg-sage/90 active-elevate-2 flex items-center gap-1 whitespace-nowrap"
-                  data-testid="button-approve"
-                >
-                  <Check className="w-3 h-3" />
-                  <span>Approve</span>
-                </button>
-              </>
-            )}
+  /** Bills, hours and allowances sit in the same table as the typed lines. */
+  type ImportedLine = {
+    key: string; group: string; testId: string; type: string; name: string; sub?: string | null;
+    qty?: string; unit?: string; rate?: number; ex: number; inc: number; remove: () => void; removeTestId: string; allowance?: number;
+  };
+  const imported: ImportedLine[] = [
+    ...selectedBills.map((b: any) => ({
+      key: `bill-${b.id}`, group: "Bills", testId: `row-bill-${b.id}`, type: "Bill", name: b.supplierName || "Supplier",
+      sub: [b.billNumber, variationDate(b.billDate)].filter(Boolean).join(" · "),
+      ex: centsToDollars(billExGstCents(b)), inc: centsToDollars(b.total || 0),
+      remove: () => setSelectedBillIds((prev) => prev.filter((x) => x !== b.id)), removeTestId: `button-remove-bill-${b.id}`,
+    })),
+    ...selectedTimesheets.map((t: any) => {
+      const hours = Number(t.duration) || 0;
+      const ex = toNumber(t.total);
+      return {
+        key: `time-${t.id}`, group: "Labour from timesheets", testId: `row-timesheet-${t.id}`, type: "Labour", name: getUserName(t.userId), sub: variationDate(t.date),
+        qty: String(Math.round(hours * 100) / 100), unit: "hr", rate: hours ? ex / hours : undefined, ex, inc: ex * 1.1,
+        remove: () => setSelectedTimesheetIds((prev) => prev.filter((x) => x !== t.id)), removeTestId: `button-remove-timesheet-${t.id}`,
+      };
+    }),
+    ...allowanceLines.map((l, i) => ({
+      key: `allowance-${i}`, group: "Allowances", testId: `row-allowance-${i}`, type: "Allowance", name: l.description,
+      ex: l.amount, inc: l.taxable ? l.amount * 1.1 : l.amount, remove: () => deleteAllowanceLine(i), removeTestId: `button-delete-allowance-${i}`, allowance: i,
+    })),
+  ];
+  const allowanceName = (i: number) => (
+    <AutoTextarea
+      value={allowanceLines[i].description} minRows={1}
+      onChange={(e) => updateAllowanceLine(i, "description", e.target.value.replace(/\n/g, " "))}
+      placeholder="e.g. Kitchen allowance adjustment" className={cn(CELL, "h-auto min-h-7 py-1.5 text-xs font-medium leading-4")} data-testid={`input-allowance-description-${i}`}
+    />
+  );
+  // Often negative (a deduction), so no `min`.
+  const allowanceAmount = (i: number) => (
+    <NumericInput value={allowanceLines[i].amount} decimals={2} onCommit={(n) => updateAllowanceLine(i, "amount", n ?? 0)} emptyValue={0} className={cn(CELL, "text-right text-xs md:text-xs tabular-nums")} data-testid={`input-allowance-amount-${i}`} />
+  );
+  const allowanceMarkup = (i: number) => (
+    <Checkbox
+      checked={allowanceLines[i].applyGlobalMarkup} onCheckedChange={(on) => updateAllowanceLine(i, "applyGlobalMarkup", on === true)}
+      aria-label="Apply global markup to this adjustment"
+      title={allowanceLines[i].applyGlobalMarkup ? "Global markup applies to this adjustment" : "At cost: no global markup on this adjustment"}
+      data-testid={`checkbox-allowance-markup-${i}`}
+    />
+  );
+  const importedCell = (l: ImportedLine, columnId: string) => {
+    const i = l.allowance;
+    switch (columnId) {
+      case "type": return <span className="px-1.5 py-1">{pill(l.type)}</span>;
+      case "name": return i !== undefined && !isLocked ? allowanceName(i) : nameBlock(l.name || "—", l.sub);
+      case "qty": return plain(l.qty ?? "");
+      case "unit": return plain(l.unit ?? "", "text-muted-foreground");
+      case "unitCostExTax": return plain(l.rate !== undefined ? formatCurrency(l.rate) : "");
+      case "unitCostIncTax": return plain(l.rate !== undefined ? formatCurrency(l.rate * 1.1) : "");
+      case "markup": return i === undefined ? null : <span className="px-1.5 py-1">{allowanceMarkup(i)}</span>;
+      case "amtExTax": return i !== undefined && !isLocked ? allowanceAmount(i) : plain(formatCurrency(l.ex), cn("font-medium", l.ex < 0 && "text-[hsl(var(--mdt-danger))]"));
+      case "amtIncTax": return plain(formatCurrency(l.inc), "text-muted-foreground");
+      default: return null;
+    }
+  };
+  const tableRow = (key: React.Key, testId: string, cell: (id: string) => React.ReactNode, remove: React.ReactNode, faded = false) => (
+    <div key={key} role="row" data-testid={testId} className={cn("grid items-start border-t border-[hsl(var(--sheet-border))] py-1 hover:bg-[hsl(var(--mdt-hover))]", faded && "opacity-50")} style={{ gridTemplateColumns: gridTemplate }}>
+      {visibleCols.map((c) => (
+        <div key={c.id} className={cn("flex min-h-7 min-w-0 items-center px-0.5", VARIATION_COL_ALIGN[c.id] === "right" && "justify-end text-right", VARIATION_COL_ALIGN[c.id] === "center" && "justify-center")}>
+          {cell(c.id)}
+        </div>
+      ))}
+      <div className="flex min-h-7 items-center justify-center">{remove}</div>
+    </div>
+  );
+  const phoneCard = (key: React.Key, testId: string, body: React.ReactNode, faded = false) => (
+    <div key={key} className={cn("rounded-[7px] border border-[hsl(var(--sheet-border))] px-2.5 py-2", faded && "opacity-50")} data-testid={testId}>{body}</div>
+  );
+  const phoneRead = (o: { type: string; code?: string; name: string; sub?: string | null; rate?: string; ex: number; inc: number }) => (
+    <>
+      <div className="flex items-center gap-2 text-[11px] text-muted-foreground">{pill(o.type)}<span className="min-w-0 break-words">{o.code}</span></div>
+      <div className="mt-1.5 flex items-start justify-between gap-3 text-xs font-semibold"><span className="min-w-0 break-words">{o.name || "—"}</span><span className="flex-shrink-0 tabular-nums">{formatCurrency(o.ex)} ex</span></div>
+      {o.sub && <p className="mt-0.5 break-words text-[11px] text-muted-foreground">{o.sub}</p>}
+      <div className="mt-0.5 flex items-start justify-between gap-3 text-[11px] tabular-nums text-muted-foreground"><span>{o.rate}</span><span className="flex-shrink-0">{formatCurrency(o.inc)} inc</span></div>
+    </>
+  );
+  const phoneField = (label: string, field: React.ReactNode) => (
+    <div className="min-w-0"><p className="text-[10px] text-muted-foreground">{label}</p><div className="flex min-h-8 items-center rounded-md border border-[hsl(var(--sheet-border))]">{field}</div></div>
+  );
+  const codeText = (codeId: string) => { const c = allCostCodes.find((x) => x.id === codeId); return c ? `${c.code} · ${c.title}` : codeId; };
+  const lineIncTax = (l: CostLine) => getCostLineAmountExTax(l) * (l.taxable ? 1.1 : 1);
+
+  const phoneLines = (
+    <div className="space-y-1.5">
+      {costLines.map((line, i) => phoneCard(i, `row-cost-line-${i}`, isLocked ? phoneRead({
+        type: line.type, code: line.costCode && codeText(line.costCode), name: line.name || line.description, sub: line.name ? line.description : null,
+        rate: `${line.quantity} ${line.unitType || "each"} × ${formatCurrency(line.unitCostExTax || 0)} ex GST${line.markupPercent ? ` + ${line.markupPercent}%` : ""}`,
+        ex: getCostLineAmountExTax(line), inc: lineIncTax(line),
+      }) : (
+        <div className="space-y-2">
+          <div className="flex items-center gap-1">
+            <div className="w-28">{renderCostLineCell("type", line, i)}</div><span className="flex-1" />
+            {renderCostLineCell("visible", line, i)}{removeButton(() => deleteCostLine(i), `button-delete-${i}`)}
+          </div>
+          {phoneField("Item / Description", renderCostLineCell("name", line, i))}
+          {phoneField("Cost code", renderCostLineCell("costCode", line, i))}
+          <div className="grid grid-cols-2 gap-2">
+            {phoneField("Qty", renderCostLineCell("qty", line, i))}{phoneField("Unit", renderCostLineCell("unit", line, i))}
+            {phoneField("Unit cost ex GST", renderCostLineCell("unitCostExTax", line, i))}{phoneField("Markup %", renderCostLineCell("markup", line, i))}
+          </div>
+          <p className="flex justify-between text-xs tabular-nums"><span className="font-semibold">{formatCurrency(getCostLineAmountExTax(line))} ex</span><span className="text-muted-foreground">{formatCurrency(lineIncTax(line))} inc</span></p>
+        </div>
+      ), !line.showInPdf))}
+      {imported.map((l) => phoneCard(l.key, l.testId, (
+        l.allowance !== undefined && !isLocked ? (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">{pill(l.type)}{removeButton(l.remove, l.removeTestId)}</div>
+            {phoneField("Description", allowanceName(l.allowance))}
+            {phoneField("Adjustment ex GST", allowanceAmount(l.allowance))}
+            <label className="flex items-center gap-2 text-xs">{allowanceMarkup(l.allowance)}Apply the global markup</label>
+          </div>
+        ) : (
+          <>
+            {phoneRead({ type: l.type, name: l.name, sub: l.sub, rate: l.rate !== undefined ? `${l.qty} ${l.unit} × ${formatCurrency(l.rate)} ex GST` : undefined, ex: l.ex, inc: l.inc })}
+            {!isLocked && <div className="mt-1 flex justify-end">{removeButton(l.remove, l.removeTestId)}</div>}
           </>
-          }
-          primaryAction={
-            <div className="flex items-center gap-1.5 flex-shrink-0">
-              {sentLock && (
-                <button
-                  type="button"
-                  onClick={() => setConfirmEditOpen(true)}
-                  className="h-7 w-auto px-2.5 text-xs border rounded-md flex items-center gap-1 whitespace-nowrap flex-shrink-0 bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2"
-                  data-testid="button-edit-variation"
-                >
-                  <Pencil className="w-3 h-3" />
-                  <span>Edit</span>
-                </button>
-              )}
-              {/* Filled only when there is something to save. Previously it
-                  looked identical either way, so there was no way to tell
-                  whether you had unsaved work. */}
-              {!isLocked && (
-                <button
-                  type="button"
-                  onClick={form.handleSubmit(onSubmit)}
-                  disabled={createMutation.isPending || updateMutation.isPending || (isEditMode && !isDirty)}
-                  className={cn(
-                    "h-7 w-auto px-2.5 text-xs border rounded-md flex items-center gap-1 whitespace-nowrap flex-shrink-0 transition-colors",
-                    isEditMode && !isDirty
-                      ? "border-border text-muted-foreground bg-card cursor-default"
-                      : "bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2",
-                  )}
-                  data-testid="button-save"
-                >
-                  {(createMutation.isPending || updateMutation.isPending) ? (
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                  ) : (
-                    <FileText className="w-3 h-3" />
-                  )}
-                  <span>
-                    {!isEditMode
-                      ? "Create Variation"
-                      : isDirty
-                        ? "Save Changes"
-                        : "Saved"}
-                  </span>
-                </button>
-              )}
-              {isEditMode && (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <button
-                      type="button"
-                      className="h-7 w-7 border rounded-md hover-elevate active-elevate-2 flex items-center justify-center flex-shrink-0"
-                      aria-label="More actions"
-                      title="More actions"
-                      data-testid="button-variation-menu"
-                    >
-                      <MoreVertical className="w-3.5 h-3.5 text-muted-foreground" />
-                    </button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-48">
-                    <DropdownMenuItem onClick={handleDownloadPdf} disabled={pdfGenerating} data-testid="button-download-pdf">
-                      {pdfGenerating ? <Loader2 className="w-3.5 h-3.5 mr-2 animate-spin" /> : <Download className="w-3.5 h-3.5 mr-2" />}
-                      Download PDF
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={handleOpenSendModal} data-testid="button-send-to-client">
-                      <Mail className="w-3.5 h-3.5 mr-2" />
-                      Send to Client
-                    </DropdownMenuItem>
-                    {variation?.status === "draft" && (
-                      <DropdownMenuItem
-                        onClick={() => moveToActionMutation.mutate()}
-                        disabled={moveToActionMutation.isPending}
-                        data-testid="button-move-to-action"
-                      >
-                        {moveToActionMutation.isPending ? <Loader2 className="w-3.5 h-3.5 mr-2 animate-spin" /> : <Send className="w-3.5 h-3.5 mr-2" />}
-                        Move to Action
-                      </DropdownMenuItem>
-                    )}
-                    {/* Always available. An approved variation is locked, which
-                        makes duplicating it the only way to draft a change to
-                        the same work without unpicking the approval. */}
-                    <DropdownMenuItem
-                      onClick={handleDuplicate}
-                      disabled={duplicateMutation.isPending}
-                      data-testid="button-duplicate-variation"
-                    >
-                      {duplicateMutation.isPending ? <Loader2 className="w-3.5 h-3.5 mr-2 animate-spin" /> : <Copy className="w-3.5 h-3.5 mr-2" />}
-                      Duplicate
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
+        )
+      )))}
+    </div>
+  );
+
+  const desktopLines = (
+    <div className="overflow-x-auto rounded-[7px] border border-[hsl(var(--sheet-border))]">
+      <div style={{ minWidth: tableWidth }}>
+        <div role="row" className="grid bg-[hsl(var(--sheet-tint))]" style={{ gridTemplateColumns: gridTemplate }}>
+          {visibleCols.map((c, ci) => (
+            <div key={c.id} role="columnheader" className={cn("group/header relative flex h-7 items-center whitespace-nowrap px-2 text-[10.5px] font-semibold text-muted-foreground", VARIATION_COL_ALIGN[c.id] === "right" && "justify-end", VARIATION_COL_ALIGN[c.id] === "center" && "justify-center")}>
+              {c.label}
+              {ci < visibleCols.length - 1 && (
+                <div
+                  className={cn("absolute right-0 top-0 z-10 h-full w-1 cursor-col-resize", resizingColumn === c.id ? "bg-primary" : "opacity-0 hover:bg-primary group-hover/header:opacity-100")}
+                  style={{ touchAction: "none" }} onMouseDown={(e) => handleColumnResizeStart(e, c.id)} data-testid={`resize-handle-${c.id}`}
+                />
               )}
             </div>
-          }
+          ))}
+          <div role="columnheader" />
+        </div>
+        {costLines.map((line, i) => tableRow(i, `row-cost-line-${i}`, (cid) => renderCostLineCell(cid, line, i), removeButton(() => deleteCostLine(i), `button-delete-${i}`), !line.showInPdf))}
+        {imported.map((l, i) => (
+          <div key={l.key}>
+            {imported[i - 1]?.group !== l.group && (
+              <div className="border-t border-[hsl(var(--sheet-border))] bg-[hsl(var(--sheet-band))] px-2 py-1 text-[11px] font-semibold" data-testid={`group-${l.type.toLowerCase()}`}>
+                {l.group}<span className="ml-1.5 font-normal tabular-nums text-muted-foreground">{formatCurrency(imported.filter((x) => x.group === l.group).reduce((s, x) => s + x.ex, 0))} ex GST</span>
+              </div>
+            )}
+            {tableRow(l.key, l.testId, (cid) => importedCell(l, cid), removeButton(l.remove, l.removeTestId))}
+          </div>
+        ))}
+        {lineCount === 0 && <p className="border-t border-[hsl(var(--sheet-border))] px-3 py-5 text-center text-xs text-muted-foreground">No cost lines yet. Add a line, or import bills, labour or allowances.</p>}
+      </div>
+    </div>
+  );
+
+  const importButtons = !isLocked && (
+    <>
+      <span className="text-[11px] text-muted-foreground">Import:</span>
+      <button type="button" className={smallButton} onClick={() => setBillsModalOpen(true)} data-testid="button-import-bills">Bills</button>
+      <button type="button" className={smallButton} onClick={() => setLabourModalOpen(true)} data-testid="button-import-labour">Labour</button>
+      <button type="button" className={smallButton} onClick={() => setAllowancesModalOpen(true)} data-testid="button-import-allowance">Allowances</button>
+      <button type="button" className={cn(smallButton, "bg-card font-semibold")} onClick={addCostLine} data-testid="button-add-cost-line">+ Add line</button>
+    </>
+  );
+  const columnsMenu = !isMobile && (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button type="button" title="Columns" aria-label="Columns" className={cn(smallButton, "w-6 justify-center px-0")} data-testid="button-column-visibility"><Columns className="h-3 w-3" /></button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-64">
+        <div className="px-2 py-1.5 text-sm font-semibold">Columns</div>
+        {columns.map((column, ci) => (
+          <DropdownMenuItem key={column.id} onSelect={(e) => e.preventDefault()} className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-1 items-center">
+              <Checkbox checked={column.visible} onCheckedChange={() => toggleColumn(column.id)} className="mr-2 flex-shrink-0" data-testid={`checkbox-column-${column.id}`} />
+              <span className="truncate">{column.label}</span>
+            </div>
+            <div className="flex flex-shrink-0 items-center gap-0.5">
+              <button type="button" onClick={(e) => { e.stopPropagation(); moveColumnUp(column.id); }} disabled={ci === 0} className={cn("rounded p-0.5 hover-elevate", ci === 0 && "cursor-not-allowed opacity-30")} data-testid={`button-move-column-up-${column.id}`}><ChevronUp className="h-3.5 w-3.5" /></button>
+              <button type="button" onClick={(e) => { e.stopPropagation(); moveColumnDown(column.id); }} disabled={ci === columns.length - 1} className={cn("rounded p-0.5 hover-elevate", ci === columns.length - 1 && "cursor-not-allowed opacity-30")} data-testid={`button-move-column-down-${column.id}`}><ChevronDown className="h-3.5 w-3.5" /></button>
+            </div>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
+  // ── right rail ────────────────────────────────────────────────────────────
+  const scheduleNote = daysChanged === 0
+    ? "No days added, so the schedule stays as it is."
+    : updatesSchedule ? daysChanged > 0 ? `Approving pushes the project schedule out by ${daysText.slice(1)}.` : `Approving pulls the project schedule in by ${daysText.replace("-", "")}.` : "Approving leaves the project schedule alone.";
+  const detailsBody = (
+    <div>
+      <RailFact label="Variation no." testId="text-variation-number">
+        {isLocked || !isEditMode ? form.watch("variationNumber") : (
+          <Input className="h-7 w-32 text-right text-xs md:text-xs" {...form.register("variationNumber")} data-testid="input-variation-number" />
+        )}
+      </RailFact>
+      <RailFact label="Approval deadline" testId="text-approval-deadline">
+        {isLocked ? (variationDate(deadline) ?? "—") : (
+          <Popover>
+            <PopoverTrigger asChild>
+              <button type="button" className={smallButton} data-testid="button-approval-deadline"><CalendarIcon className="h-3 w-3" />{variationDate(deadline) ?? "Pick a date"}</button>
+            </PopoverTrigger>
+            <PopoverContent className="w-auto p-0" align="end">
+              <Calendar mode="single" selected={deadline} onSelect={(d) => form.setValue("approvalDeadline", d, { shouldDirty: true })} initialFocus />
+            </PopoverContent>
+          </Popover>
+        )}
+      </RailFact>
+      <RailFact label="EOT / Days changed" testId="text-days-changed">
+        {isLocked ? daysText : (
+          <span className="flex items-center gap-1.5">
+            <Input
+              type="number" placeholder="0" className="h-7 w-14 text-right text-xs md:text-xs" value={form.watch("daysChanged") ?? ""}
+              onChange={(e) => { const n = parseInt(e.target.value, 10); form.setValue("daysChanged", Number.isNaN(n) ? undefined : n, { shouldDirty: true }); }}
+              data-testid="input-days-changed"
+            />
+            days
+          </span>
+        )}
+      </RailFact>
+      <RailFact label={isLocked ? "On approval" : isEditMode ? "Updates schedule" : "Updates project schedule on approval"} testId="row-updates-schedule">
+        {isLocked ? (
+          <span className={cn("rounded px-1.5 py-0.5 text-[10.5px] font-medium", updatesSchedule ? "bg-[#edf6f1] text-[#3b8160] dark:bg-[#24382e] dark:text-[#8fcfae]" : "bg-[hsl(var(--sheet-band))] text-muted-foreground")} data-testid="badge-updates-schedule">
+            {updatesSchedule ? "Updates schedule" : "Schedule unchanged"}
+          </span>
+        ) : (
+          <Switch checked={updatesSchedule} onCheckedChange={(on) => form.setValue("updatesSchedule", on, { shouldDirty: true })} className="origin-right scale-75" aria-label="Updates project schedule on approval" data-testid="switch-updates-schedule" />
+        )}
+      </RailFact>
+      {!isApproved && <p className="mt-1 text-[11px] leading-4 text-muted-foreground" data-testid="text-schedule-hint">{scheduleNote}</p>}
+    </div>
+  );
+  const approvalHint = v?.clientSignedDate ? `${status === "rejected" ? "Rejected" : "Signed"} ${variationDate(v.clientSignedDate)}` : v?.portalViewedAt ? `Opened ${variationDate(v.portalViewedAt)}` : sentDate ? `Sent ${sentDate}` : "Not sent yet";
+  const rail = (
+    <>
+      {isEditMode && (
+        <RailSection phone={isMobile} title="Client Approval" hint={approvalHint} testId="section-signing-status">
+          <SigningStatusStrip
+            portalSentAt={v?.portalSentAt} portalViewedAt={v?.portalViewedAt} clientSignedName={v?.clientSignedName} clientSignedDate={v?.clientSignedDate}
+            status={status} rejectionReason={v?.rejectionReason} delivery={latestDelivery}
+          />
+          {isSigned && signedSend && <SignedDocument variationId={effectiveVariationId!} send={signedSend} />}
+          <VariationRemindersSection
+            variationId={effectiveVariationId!} status={status} portalSentAt={v?.portalSentAt} approvalDeadline={v?.approvalDeadline} signed={!!v?.clientSignedDate}
+          />
+        </RailSection>
+      )}
+      {isMobile && !isEditMode ? (
+        <FoldRow title="Details & Schedule" open testId="section-details">{detailsBody}</FoldRow>
+      ) : (
+        <RailSection phone={isMobile} title="Details & Schedule" hint={`${daysText} · ${updatesSchedule ? "Updates schedule" : "Schedule unchanged"}`} testId="section-details">{detailsBody}</RailSection>
+      )}
+      {isEditMode && projectId && (
+        <LinkedRecords
+          phone={isMobile} projectId={projectId} variationId={effectiveVariationId!} status={status} onApprove={() => setApproveDialogOpen(true)}
+          costCodes={Array.from(new Set(costLines.map((l) => l.costCode).filter(Boolean))).map((c) => ({ id: c, label: codeText(c) }))}
+          allowances={allowanceLines.map((l) => ({ id: l.sourceEstimateItemId ?? null, label: l.description || "Allowance" }))}
         />
+      )}
+      {isEditMode && <VariationNotes variationId={effectiveVariationId!} phone={isMobile} />}
+      {isEditMode && (
+        <RailSection phone={isMobile} title="Activity" testId="section-activity">
+          <VariationActivityFeed variation={variation} variationId={effectiveVariationId!} userName={getUserName} />
+        </RailSection>
+      )}
+    </>
+  );
 
-        {/* The revision chain. A rejected variation and the draft that replaced
-            it are two documents describing one piece of work; without this the
-            connection lives only in whoever pressed the button. Both ends are
-            shown, so you can walk it from either. */}
-        {isEditMode && ((variation as any)?.supersedes || (variation as any)?.supersededBy) && (
-          <div
-            className="rounded-[10px] bg-muted/60 border border-border px-4 py-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs"
-            data-testid="banner-revision-chain"
-          >
-            <GitBranch className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />
-            {(variation as any)?.supersedes && (
-              <span className="text-muted-foreground">
-                Revises{" "}
-                <button
-                  type="button"
-                  onClick={() =>
-                    setLocation(
-                      projectIdFromParams
-                        ? `/projects/${projectIdFromParams}/variations/${(variation as any).supersedes.id}`
-                        : `/variations/${(variation as any).supersedes.id}`,
-                    )
-                  }
-                  className="font-medium text-foreground underline underline-offset-2 hover:text-primary"
-                  data-testid="link-supersedes"
+  // ── the foot of the document ──────────────────────────────────────────────
+  const intro = form.watch("introductionText");
+  const closing = form.watch("closingText");
+  const terms = form.watch("termsAndConditions");
+  const hasTemplates = (companySettings?.termsTemplates?.length ?? 0) > 0 || !!companySettings?.termsAndConditions;
+  const templateName = selectedTemplateId === "company-default" ? "Company Default" : companySettings?.termsTemplates?.find((t) => t.id === selectedTemplateId)?.name;
+  const docRows = (
+    <div className="space-y-1.5" data-testid="section-documentation">
+      <FoldRow title="Closing text" hint={closing ? closing.split("\n")[0].slice(0, 70) : "None"} testId="section-closing-text">
+        {isLocked ? <p className="whitespace-pre-wrap text-xs">{closing || "No closing text."}</p> : (
+          <AutoTextarea placeholder="Enter closing text" minRows={2} className="bg-card text-xs" {...form.register("closingText")} value={closing ?? ""} data-testid="textarea-closing" />
+        )}
+      </FoldRow>
+      <FoldRow title="Terms & Conditions" hint={terms ? templateName ?? "Added" : "None"} testId="section-terms">
+        {isLocked ? <p className="whitespace-pre-wrap text-xs">{terms || "No terms on this variation."}</p> : (
+          <div className="space-y-2">
+            {hasTemplates && (
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-muted-foreground">Template</span>
+                <Select
+                  value={selectedTemplateId}
+                  onValueChange={(tid) => {
+                    if (!tid) return;
+                    setSelectedTemplateId(tid);
+                    const content = tid === "company-default" ? companySettings?.termsAndConditions : companySettings?.termsTemplates?.find((t) => t.id === tid)?.content;
+                    if (content) form.setValue("termsAndConditions", content, { shouldDirty: true });
+                  }}
                 >
-                  {(variation as any).supersedes.variationNumber}
-                </button>
-                {(variation as any).supersedes.status === "rejected" ? ", which was rejected." : "."}
-              </span>
+                  <SelectTrigger className="h-7 w-56 text-xs" data-testid="select-terms-template"><SelectValue placeholder="Choose a template…" /></SelectTrigger>
+                  <SelectContent>
+                    {companySettings?.termsAndConditions && <SelectItem value="company-default">Company Default</SelectItem>}
+                    {companySettings?.termsTemplates?.map((tpl) => <SelectItem key={tpl.id} value={tpl.id}>{tpl.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                <span className="flex-1" />
+                {terms && (
+                  <button type="button" onClick={() => { form.setValue("termsAndConditions", "", { shouldDirty: true }); setSelectedTemplateId(""); }} className="text-[11px] font-medium text-muted-foreground hover:text-foreground" data-testid="button-clear-terms">Clear</button>
+                )}
+              </div>
             )}
-            {(variation as any)?.supersededBy && (
-              <span className="text-muted-foreground">
-                Replaced by{" "}
-                <button
-                  type="button"
-                  onClick={() =>
-                    setLocation(
-                      projectIdFromParams
-                        ? `/projects/${projectIdFromParams}/variations/${(variation as any).supersededBy.id}`
-                        : `/variations/${(variation as any).supersededBy.id}`,
-                    )
-                  }
-                  className="font-medium text-foreground underline underline-offset-2 hover:text-primary"
-                  data-testid="link-superseded-by"
-                >
-                  {(variation as any).supersededBy.variationNumber}
-                </button>
-                {((variation as any).supersededByCount ?? 1) > 1
-                  ? ` and ${(variation as any).supersededByCount - 1} earlier revision${(variation as any).supersededByCount - 1 === 1 ? "" : "s"}.`
-                  : "."}
-              </span>
-            )}
+            <AutoTextarea placeholder={hasTemplates ? "Enter terms & conditions, or choose a template above" : "Enter terms & conditions"} minRows={3} maxRows={20} className="bg-card text-xs" {...form.register("termsAndConditions")} value={terms ?? ""} data-testid="textarea-terms" />
+            {!hasTemplates && <p className="text-[11px] text-muted-foreground">No templates yet. <a href="/settings" className="text-primary hover:underline">Add them in Company Settings</a>.</p>}
           </div>
         )}
-
-        {/* Approved-lock banner. Sits under the header card rather than inside
-            it — the card is the document's identity and figures, and a banner
-            wedged between them broke that read. */}
-        {sentLock && (
-          <div className="rounded-[10px] bg-muted/60 border border-border px-4 py-2 flex items-center gap-2 text-xs" data-testid="banner-sent-locked">
-            <Lock className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />
-            <span className="text-muted-foreground">
-              Sent to the client and waiting on their approval. Click Edit to change it.
-            </span>
-          </div>
-        )}
-        {isPendingWithClient && editUnlocked && (
-          <div className="rounded-[10px] bg-amber-light border border-amber/40 px-4 py-2 flex items-center gap-2 text-xs" data-testid="banner-editing-sent">
-            <Pencil className="w-3.5 h-3.5 text-amber flex-shrink-0" />
-            <span className="text-muted-foreground">
-              Editing a variation the client already has. They keep seeing the version you sent until you send it again, and they can't approve it if the total or days change.
-            </span>
-          </div>
-        )}
-        {isApproved && (
-          <div className="rounded-[10px] bg-sage/15 border border-sage/30 px-4 py-2 flex items-center gap-2 text-xs" data-testid="banner-locked">
-            <Check className="w-3.5 h-3.5 text-sage flex-shrink-0" />
-            <span className="text-muted-foreground">
-              This variation is approved and locked. To make changes, reject it first — the rejection reason is kept on record.
-            </span>
-          </div>
-        )}
-          </>
-        }
-      >
-          <Form {...form}>
-            <form onSubmit={form.handleSubmit(onSubmit)}>
-            {/* fieldset[disabled] is what makes the approved lock airtight in
-                the UI: every native input/select/button inside is disabled. */}
-            <div className="space-y-3 min-w-0">
-
-                {/* ── Client approval ── outside the locked fieldset: the
-                    activity links and reminder switches are most useful
-                    exactly while the variation is pending, which is when it is
-                    read-only. */}
-                {isEditMode && (variation as any)?.portalSentAt && (
-                  <DocumentCard data-testid="section-signing-status">
-                    <DocumentSection
-                      title="Client Approval"
-                      role={variation?.status === "rejected" ? "exception" : "client"}
-                      collapsible={false}
-                      divider={false}
-                      tint
-                      data-testid="signing-status"
-                    >
-                      <SigningStatusStrip
-                        portalSentAt={(variation as any).portalSentAt}
-                        portalViewedAt={(variation as any).portalViewedAt}
-                        clientSignedName={(variation as any).clientSignedName}
-                        clientSignedDate={(variation as any).clientSignedDate}
-                        status={variation?.status}
-                        rejectionReason={(variation as any).rejectionReason}
-                        delivery={latestDelivery}
-                      />
-                    </DocumentSection>
-
-                    {/* The signed document. Its own read-only slot rather than
-                        the attachments list — that list is for files a person
-                        chose to add and can delete, and the delete button is
-                        right there. An agreement the client signed should not
-                        sit one click from removal beside a site photo. */}
-                    {isSigned && signedSend && (
-                      <DocumentSection
-                        title="Signed Document"
-                        role="client"
-                        collapsible={false}
-                        data-testid="section-signed-document"
-                      >
-                        <div className="px-3.5 py-3 flex items-center gap-3">
-                          <FileText className="h-4 w-4 text-muted-foreground flex-shrink-0" />
-                          <div className="min-w-0 flex-1">
-                            <p className="text-body-sm font-medium text-foreground truncate">
-                              {`Variation ${form.watch("variationNumber") || ""}`.trim()} — as signed
-                            </p>
-                            <p className="doc-caption">
-                              Sent {format(new Date(signedSend.sentAt), "d MMM yyyy")}
-                              {(variation as any).clientSignedName
-                                ? ` · signed by ${(variation as any).clientSignedName}`
-                                : ""}
-                            </p>
-                          </div>
-                          {signedSend.hasPdf ? (
-                            <a
-                              href={`/api/variations/${effectiveVariationId}/sends/${signedSend.id}/pdf`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="h-7 px-2.5 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center gap-1 flex-shrink-0"
-                              data-testid="link-signed-document"
-                            >
-                              <Download className="h-3 w-3" />
-                              Download
-                            </a>
-                          ) : (
-                            /* Signed before the archive shipped, so there is no
-                               stored file. Say so rather than offer a download
-                               that 404s. */
-                            <span className="doc-caption flex-shrink-0" data-testid="text-no-archived-pdf">
-                              No copy archived
-                            </span>
-                          )}
-                        </div>
-                      </DocumentSection>
-                    )}
-
-                    <DocumentSection
-                      title="Activity"
-                      role="meta"
-                      divider={false}
-                      defaultOpen={isSigned}
-                      data-testid="section-activity"
-                    >
-                      <VariationActivityFeed
-                        variation={variation}
-                        variationId={effectiveVariationId!}
-                      />
-                    </DocumentSection>
-                  </DocumentCard>
-                )}
-
-                {/* ── Chasing the client ── off by default; switched on here. */}
-                {isEditMode && effectiveVariationId && (
-                  <DocumentCard data-testid="card-variation-reminders">
-                    <VariationRemindersSection
-                      variationId={effectiveVariationId}
-                      status={variation?.status}
-                      portalSentAt={(variation as any)?.portalSentAt}
-                      approvalDeadline={(variation as any)?.approvalDeadline}
-                      signed={!!(variation as any)?.clientSignedDate}
-                    />
-                  </DocumentCard>
-                )}
-
-            <fieldset disabled={isLocked} className="space-y-3 min-w-0">
-                {/* ── General Info ── */}
-                <DocumentCard>
-                  <DocumentSection
-                    title="General Info"
-                    role="client"
-                    collapsible={false}
-                    divider={false}
-                    data-testid="section-general-info"
-                  >
-                  {isLocked ? (
-                    <dl className="p-4 grid grid-cols-3 gap-x-4 gap-y-3" data-testid="variation-document-fields">
-                      {[
-                        { label: "Name", value: form.watch("name"), span: 2, testId: "text-name" },
-                        { label: "Variation No.", value: form.watch("variationNumber"), testId: "text-variation-number" },
-                        { label: "Approval deadline", value: form.watch("approvalDeadline") ? format(form.watch("approvalDeadline") as any, "d MMM yyyy") : null, testId: "text-approval-deadline" },
-                        { label: "Days changed", value: form.watch("daysChanged") ? String(form.watch("daysChanged")) : null, span: 2, testId: "text-days-changed" },
-                        { label: "Introduction", value: form.watch("introductionText"), span: 3, prose: true, testId: "text-introduction" },
-                      ].map((f) => (
-                        <div key={f.label} className={cn("min-w-0 space-y-0.5", f.span === 2 && "col-span-2", f.span === 3 && "col-span-3")}>
-                          <dt className="doc-field-label">{f.label}</dt>
-                          <dd className={cn(f.prose ? "doc-prose whitespace-pre-wrap" : "doc-body truncate")} data-testid={f.testId}>
-                            {f.value ? f.value : <span className="text-muted-foreground/60">—</span>}
-                          </dd>
-                        </div>
-                      ))}
-                    </dl>
-                  ) : (
-                  <div className="p-4 space-y-3">
-
-                    {/* Row 1: Name (col-span-2) + Variation Number */}
-                    <div className="grid grid-cols-3 gap-3">
-                      <div className="col-span-2 space-y-1">
-                        <FieldLabel>Name *</FieldLabel>
-                        <FormField
-                          control={form.control}
-                          name="name"
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormControl>
-                                <Input className="doc-input" placeholder="Enter variation name" {...field} data-testid="input-name" />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <FieldLabel>Variation No.</FieldLabel>
-                        <FormField
-                          control={form.control}
-                          name="variationNumber"
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormControl>
-                                <Input className="doc-input" placeholder="Auto-generated" {...field} data-testid="input-variation-number" />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                      </div>
-                    </div>
-
-                    {/* Row 2: Approval Deadline + Days Changed */}
-                    <div className="grid grid-cols-2 gap-3">
-                      <div className="space-y-1">
-                        <FieldLabel>Approval Deadline</FieldLabel>
-                        <FormField
-                          control={form.control}
-                          name="approvalDeadline"
-                          render={({ field }) => (
-                            <FormItem>
-                              <Popover>
-                                <PopoverTrigger asChild>
-                                  <FormControl>
-                                    <Button
-                                      variant="outline"
-                                      size="sm"
-                                      className={cn(
-                                        "doc-input-button text-left justify-start",
-                                        !field.value && "text-muted-foreground/55"
-                                      )}
-                                      data-testid="button-approval-deadline"
-                                    >
-                                      <CalendarIcon className="mr-2 h-3.5 w-3.5" />
-                                      {field.value ? format(field.value, "d MMM yyyy") : "Pick a date"}
-                                    </Button>
-                                  </FormControl>
-                                </PopoverTrigger>
-                                <PopoverContent className="w-auto p-0" align="start">
-                                  <Calendar mode="single" selected={field.value} onSelect={field.onChange} initialFocus />
-                                </PopoverContent>
-                              </Popover>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <FieldLabel>Days Changed</FieldLabel>
-                        <FormField
-                          control={form.control}
-                          name="daysChanged"
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormControl>
-                                <Input
-                                  type="number"
-                                  className="doc-input"
-                                  placeholder="0"
-                                  {...field}
-                                  onChange={(e) => field.onChange(e.target.value ? parseInt(e.target.value) : undefined)}
-                                  value={field.value || ""}
-                                  data-testid="input-days-changed"
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                      </div>
-                    </div>
-
-                    {/* Row 3: Introduction Text */}
-                    <div className="space-y-1">
-                      <FieldLabel>Introduction Text</FieldLabel>
-                      <FormField
-                        control={form.control}
-                        name="introductionText"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormControl>
-                              <AutoTextarea
-                                placeholder="Enter introduction text"
-                                minRows={2}
-                                className="doc-prose bg-card"
-                                {...field}
-                                data-testid="textarea-introduction"
-                              />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                    </div>
-
-                  </div>
-                  )}
-                  </DocumentSection>
-                </DocumentCard>
-
-                {/* ── Financials ── */}
-                <DocumentCard data-testid="section-financials">
-
-                  {/* Cost Lines sub-section */}
-                  <DocumentSection
-                    title="Cost Lines"
-                    role="manual"
-                    summary={costLines.length > 0 ? formatCurrency(calculateCostLinesSubtotal()) : undefined}
-                    defaultOpen
-                    data-testid="section-cost-lines"
-                    actions={
-                        <div className="flex items-center gap-1.5">
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <button
-                                type="button"
-                                title="Columns"
-                                aria-label="Columns"
-                                className="h-7 w-7 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center"
-                                data-testid="button-column-visibility"
-                              >
-                                <Columns className="h-3.5 w-3.5" />
-                              </button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-64">
-                              <div className="px-2 py-1.5 text-sm font-semibold">Columns</div>
-                              {columns.map((column, ci) => (
-                                <DropdownMenuItem
-                                  key={column.id}
-                                  onSelect={(e) => e.preventDefault()}
-                                  className="flex items-center justify-between gap-2"
-                                >
-                                  <div className="flex items-center flex-1 min-w-0">
-                                    <Checkbox
-                                      checked={column.visible}
-                                      onCheckedChange={() => toggleColumn(column.id)}
-                                      className="mr-2 flex-shrink-0"
-                                      data-testid={`checkbox-column-${column.id}`}
-                                    />
-                                    <span className="truncate">{column.label}</span>
-                                  </div>
-                                  <div className="flex items-center gap-0.5 flex-shrink-0">
-                                    <button
-                                      type="button"
-                                      onClick={(e) => { e.stopPropagation(); moveColumnUp(column.id); }}
-                                      disabled={ci === 0}
-                                      className={cn("p-0.5 rounded hover-elevate", ci === 0 && "opacity-30 cursor-not-allowed")}
-                                      data-testid={`button-move-column-up-${column.id}`}
-                                    >
-                                      <ChevronUp className="w-3.5 h-3.5" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={(e) => { e.stopPropagation(); moveColumnDown(column.id); }}
-                                      disabled={ci === columns.length - 1}
-                                      className={cn("p-0.5 rounded hover-elevate", ci === columns.length - 1 && "opacity-30 cursor-not-allowed")}
-                                      data-testid={`button-move-column-down-${column.id}`}
-                                    >
-                                      <ChevronDown className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-                                </DropdownMenuItem>
-                              ))}
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </div>
-                      }
-                    >
-                    {/* No "Add Item" button in the header: the Add Line row at
-                        the foot of the table is permanent, so it doubles as the
-                        empty state and one affordance covers both. */}
-                    <div
-                      className="doc-scroll-fade"
-                      data-at-end={costScrollAtEnd}
-                    >
-                    <div
-                      ref={costScrollRef}
-                      onScroll={updateCostScrollEnd}
-                      className="px-4 pt-3 doc-scroll-x"
-                    >
-                      {costLines.length === 0 ? null : (
-                        <div className="min-w-fit">
-                          {(() => {
-                            const visibleCostCols = columns.filter((c) => c.visible);
-                            const ACTIONS_COL_WIDTH = 48;
-                            const costGridTemplate = `${visibleCostCols.map((c) => `${c.widthPx}px`).join(" ")} ${ACTIONS_COL_WIDTH}px`;
-                            const costTableWidth = visibleCostCols.reduce((s, c) => s + c.widthPx, 0) + ACTIONS_COL_WIDTH;
-                            return (
-                              <div style={{ minWidth: `${costTableWidth}px` }}>
-                                <div
-                                  role="row"
-                                  className="grid items-center border-b border-border bg-card sticky top-0 z-10"
-                                  style={{ gridTemplateColumns: costGridTemplate, width: `${costTableWidth}px` }}
-                                >
-                                  {visibleCostCols.map((column, ci) => {
-                                    const align = VARIATION_COL_ALIGN[column.id] || "left";
-                                    return (
-                                      <div
-                                        key={column.id}
-                                        role="columnheader"
-                                        className={cn(
-                                          "h-7 px-1.5 flex items-center relative group/header doc-col-label",
-                                          align === "right" && "justify-end",
-                                          align === "center" && "justify-center",
-                                        )}
-                                      >
-                                        <span className="truncate">{column.label}</span>
-                                        {ci < visibleCostCols.length - 1 && (
-                                          <div
-                                            className={cn(
-                                              "hidden md:block absolute right-0 top-0 h-full w-1 cursor-col-resize z-10",
-                                              resizingColumn === column.id
-                                                ? "opacity-100 bg-primary w-[3px]"
-                                                : "opacity-0 group-hover/header:opacity-100 hover:bg-primary bg-muted",
-                                            )}
-                                            style={{ touchAction: "none" }}
-                                            onMouseDown={(e) => handleColumnResizeStart(e, column.id)}
-                                            data-testid={`resize-handle-${column.id}`}
-                                          />
-                                        )}
-                                      </div>
-                                    );
-                                  })}
-                                  <div role="columnheader" className="h-7 px-1.5 flex items-center justify-center" />
-                                </div>
-                                {costLines.map((line, index) => (
-                                  <div
-                                    key={index}
-                                    role="row"
-                                    data-testid={`row-cost-line-${index}`}
-                                    className={cn(
-                                      "grid items-center border-b border-border/40 transition-colors",
-                                      "hover:bg-muted/25",
-                                      !line.showInPdf && "opacity-40",
-                                    )}
-                                    style={{ gridTemplateColumns: costGridTemplate, width: `${costTableWidth}px` }}
-                                  >
-                                    {visibleCostCols.map((column) => {
-                                      const align = VARIATION_COL_ALIGN[column.id] || "left";
-                                      return (
-                                        <div
-                                          key={column.id}
-                                          className={cn(
-                                            "px-0.5 py-1 min-w-0 flex items-center",
-                                            align === "right" && "justify-end text-right",
-                                            align === "center" && "justify-center text-center",
-                                            // Computed, not typed. Same muted band the estimate
-                                            // grid uses, so the figures you can actually change
-                                            // come forward.
-                                            VARIATION_DERIVED_COLUMNS.has(column.id) && "bg-muted/40",
-                                          )}
-                                        >
-                                          {renderCostLineCell(column.id, line, index)}
-                                        </div>
-                                      );
-                                    })}
-                                    <div className="px-1 py-1 flex items-center justify-center">
-                                      {!isLocked && (
-                                      <button
-                                        type="button"
-                                        onClick={() => deleteCostLine(index)}
-                                        className="h-6 w-6 flex items-center justify-center rounded-md hover-elevate active-elevate-2 text-muted-foreground"
-                                        data-testid={`button-delete-${index}`}
-                                      >
-                                        <Trash2 className="h-3.5 w-3.5" />
-                                      </button>
-                                      )}
-                                    </div>
-                                  </div>
-                                ))}
-                              </div>
-                            );
-                          })()}
-                          <div className="flex items-center justify-end gap-6 pt-2 border-t border-border/30 text-sm">
-                            <span className="text-muted-foreground">Ex Tax:</span>
-                            <span className="font-semibold tabular-nums">{formatCurrency(calculateCostLinesSubtotal())}</span>
-                            <span className="text-muted-foreground">Inc Tax:</span>
-                            <span className="font-semibold tabular-nums">{formatCurrency(costLines.filter(l => l.taxable).reduce((s, l) => s + getCostLineAmountExTax(l) * 1.1, 0) + costLines.filter(l => !l.taxable).reduce((s, l) => s + getCostLineAmountExTax(l), 0))}</span>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                    </div>
-                    {!isLocked && (
-                      <AddLineRow
-                        onClick={addCostLine}
-                        data-testid="button-add-cost-line"
-                      />
-                    )}
-                  </DocumentSection>
-
-                  {/* Bills sub-section */}
-                  <DocumentSection
-                    title="Bills"
-                    role="supplier"
-                    count={selectedBillIds.length}
-                    summary={selectedBillIds.length > 0 ? formatCurrency(calculateBillsTotal()) : undefined}
-                    open={!billsCollapsed}
-                    onOpenChange={(o) => setBillsCollapsed(!o)}
-                    data-testid="section-bills"
-                    actions={
-                        <button
-                          type="button"
-                          onClick={(e) => { e.stopPropagation(); setBillsModalOpen(true); }}
-                          className="h-6 px-2 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center gap-1"
-                          data-testid="button-import-bills"
-                        >
-                          <Plus className="w-3 h-3" />
-                          Import Bills
-                        </button>
-                      }
-                      emptyAction={
-                        <button
-                          type="button"
-                          onClick={(e) => { e.stopPropagation(); setBillsModalOpen(true); }}
-                          className="text-[11px] font-medium text-primary hover:underline"
-                          data-testid="button-import-bills-empty"
-                        >
-                          + Import
-                        </button>
-                      }
-                    >
-                    <div className="px-4 py-3">
-                      {selectedBillIds.length === 0 ? (
-                        <p className="text-sm text-muted-foreground text-center py-2">No bills selected.</p>
-                      ) : (
-                        <Table>
-                          <TableHeader>
-                            <TableRow className="h-6 bg-muted/30">
-                              <TableHead className="text-data uppercase tracking-wide text-muted-foreground/50 font-normal py-0 px-2">Bill No.</TableHead>
-                              <TableHead className="text-data uppercase tracking-wide text-muted-foreground/50 font-normal py-0 px-2">Supplier</TableHead>
-                              <TableHead className="text-data uppercase tracking-wide text-muted-foreground/50 font-normal py-0 px-2">Date</TableHead>
-                              <TableHead className="text-right text-data uppercase tracking-wide text-muted-foreground/50 font-normal py-0 px-2 w-28">Total</TableHead>
-                              <TableHead className="w-8 py-0" />
-                            </TableRow>
-                          </TableHeader>
-                          <TableBody>
-                            {getSelectedBills().map((b: any) => (
-                              <TableRow key={b.id} className="h-9">
-                                <TableCell className="text-sm font-medium py-1 px-2">{b.billNumber}</TableCell>
-                                <TableCell className="text-sm text-muted-foreground py-1 px-2">{b.supplierName || "—"}</TableCell>
-                                <TableCell className="text-sm text-muted-foreground py-1 px-2">{b.billDate ? format(new Date(b.billDate), "d MMM yyyy") : "—"}</TableCell>
-                                <TableCell className="text-right text-sm font-medium py-1 px-2">{formatCurrency(b.total / 100)}</TableCell>
-                                <TableCell className="py-1 px-2 w-8">
-                                  <button type="button" onClick={() => setSelectedBillIds(prev => prev.filter(id => id !== b.id))} className="text-muted-foreground hover:text-destructive">
-                                    <X className="w-3.5 h-3.5" />
-                                  </button>
-                                </TableCell>
-                              </TableRow>
-                            ))}
-                          </TableBody>
-                        </Table>
-                      )}
-                    </div>
-                  </DocumentSection>
-
-                  {/* Labour sub-section */}
-                  <DocumentSection
-                    title="Labour"
-                    role="labour"
-                    count={selectedTimesheetIds.length}
-                    summary={selectedTimesheetIds.length > 0 ? formatCurrency(calculateLabourTotal()) : undefined}
-                    open={!labourCollapsed}
-                    onOpenChange={(o) => setLabourCollapsed(!o)}
-                    data-testid="section-labour"
-                    emptyAction={
-                      <button
-                        type="button"
-                        onClick={(e) => { e.stopPropagation(); setLabourModalOpen(true); }}
-                        className="text-[11px] font-medium text-primary hover:underline"
-                        data-testid="button-import-labour-empty"
-                      >
-                        + Import
-                      </button>
-                    }
-                    actions={
-                        <button
-                          type="button"
-                          onClick={(e) => { e.stopPropagation(); setLabourModalOpen(true); }}
-                          className="h-6 px-2 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center gap-1"
-                          data-testid="button-import-labour"
-                        >
-                          <Plus className="w-3 h-3" />
-                          Import Labour
-                        </button>
-                      }
-                    >
-                    <div className="px-4 py-3">
-                      {selectedTimesheetIds.length === 0 ? (
-                        <p className="text-sm text-muted-foreground text-center py-2">No labour selected.</p>
-                      ) : (
-                        <Table>
-                          <TableHeader>
-                            <TableRow className="h-6 bg-muted/30">
-                              <TableHead className="text-data uppercase tracking-wide text-muted-foreground/50 font-normal py-0 px-2">Date</TableHead>
-                              <TableHead className="text-data uppercase tracking-wide text-muted-foreground/50 font-normal py-0 px-2">Staff</TableHead>
-                              <TableHead className="text-right text-data uppercase tracking-wide text-muted-foreground/50 font-normal py-0 px-2">Hours</TableHead>
-                              <TableHead className="text-right text-data uppercase tracking-wide text-muted-foreground/50 font-normal py-0 px-2 w-28">Total</TableHead>
-                              <TableHead className="w-8 py-0" />
-                            </TableRow>
-                          </TableHeader>
-                          <TableBody>
-                            {getSelectedTimesheets().map((t: any) => (
-                              <TableRow key={t.id} className="h-9">
-                                <TableCell className="text-sm text-muted-foreground py-1 px-2">{t.date ? format(new Date(t.date), "d MMM yyyy") : "—"}</TableCell>
-                                <TableCell className="text-sm font-medium py-1 px-2">{getUserName(t.userId)}</TableCell>
-                                <TableCell className="text-right text-sm tabular-nums py-1 px-2">{Number(t.duration).toFixed(1)}</TableCell>
-                                <TableCell className="text-right text-sm font-medium py-1 px-2">{formatCurrency(toNumber(t.total))}</TableCell>
-                                <TableCell className="py-1 px-2 w-8">
-                                  <button type="button" onClick={() => setSelectedTimesheetIds(prev => prev.filter(id => id !== t.id))} className="text-muted-foreground hover:text-destructive">
-                                    <X className="w-3.5 h-3.5" />
-                                  </button>
-                                </TableCell>
-                              </TableRow>
-                            ))}
-                          </TableBody>
-                        </Table>
-                      )}
-                    </div>
-                  </DocumentSection>
-
-                  {/* Allowances sub-section */}
-                  <DocumentSection
-                    title="Allowances"
-                    role="manual"
-                    count={allowanceLines.length}
-                    summary={allowanceLines.length > 0 ? formatCurrency(calculateAllowancesTotal()) : undefined}
-                    open={!allowancesCollapsed}
-                    onOpenChange={(o) => setAllowancesCollapsed(!o)}
-                    data-testid="section-allowances"
-                    emptyAction={
-                      <button
-                        type="button"
-                        onClick={(e) => { e.stopPropagation(); setAllowancesModalOpen(true); }}
-                        className="text-[11px] font-medium text-primary hover:underline"
-                        data-testid="button-import-allowance-empty"
-                      >
-                        + Import
-                      </button>
-                    }
-                    actions={
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={(e) => { e.stopPropagation(); setAllowancesModalOpen(true); }}
-                            className="h-6 px-2 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center gap-1"
-                            data-testid="button-import-allowance"
-                          >
-                            <Plus className="w-3 h-3" />
-                            Import Allowance
-                          </button>
-                          <button
-                            type="button"
-                            onClick={addAllowanceLine}
-                            className="h-6 px-2 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center gap-1"
-                            data-testid="button-add-allowance"
-                          >
-                            <Plus className="w-3 h-3" />
-                            Add Manual
-                          </button>
-                        </div>
-                      }
-                    >
-                    <div className="px-4 py-3">
-                      {allowanceLines.length === 0 ? (
-                        <div className="py-1.5 flex items-center gap-3">
-                          <button
-                            type="button"
-                            onClick={() => setAllowancesModalOpen(true)}
-                            className="h-7 px-3 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center gap-1.5"
-                            data-testid="button-select-allowances-empty"
-                          >
-                            <Plus className="w-3 h-3" />
-                            Import from Project Allowances
-                          </button>
-                          <span className="text-xs text-muted-foreground/50">or add a manual adjustment above</span>
-                        </div>
-                      ) : (
-                        <>
-                          <Table>
-                            <TableHeader>
-                              <TableRow className="h-6 bg-muted/30">
-                                <TableHead className="text-data uppercase tracking-wide text-muted-foreground/50 font-normal py-0 px-2">Description</TableHead>
-                                <TableHead className="w-36 text-right text-data uppercase tracking-wide text-muted-foreground/50 font-normal py-0 px-2">Adjustment ($ ex GST)</TableHead>
-                                <TableHead
-                                  className="w-20 text-center text-data uppercase tracking-wide text-muted-foreground/50 font-normal py-0 px-2"
-                                  title="Apply this variation's global markup to the adjustment: an overrun is charged with margin, a deduction is credited with margin. Untick to charge or credit it at cost."
-                                >
-                                  Markup
-                                </TableHead>
-                                <TableHead className="w-8 py-0" />
-                              </TableRow>
-                            </TableHeader>
-                            <TableBody>
-                              {allowanceLines.map((line, index) => (
-                                <TableRow key={index} className="h-9" data-testid={`row-allowance-${index}`}>
-                                  <TableCell className="px-2 py-1">
-                                    <Input
-                                      value={line.description}
-                                      onChange={(e) => updateAllowanceLine(index, "description", e.target.value)}
-                                      placeholder="e.g. Kitchen allowance adjustment"
-                                      className="h-7 text-sm border-0 bg-transparent shadow-none focus-visible:ring-1 focus-visible:ring-ring px-1 rounded-sm"
-                                      data-testid={`input-allowance-description-${index}`}
-                                    />
-                                  </TableCell>
-                                  <TableCell className="px-2 py-1">
-                                    {/* Allowance adjustments are often negative
-                                        (a deduction), so no `min` here. */}
-                                    <NumericInput
-                                      value={line.amount}
-                                      onCommit={(v) => updateAllowanceLine(index, "amount", v ?? 0)}
-                                      emptyValue={0}
-                                      className={cn(CELL, "doc-cell text-right")}
-                                      data-testid={`input-allowance-amount-${index}`}
-                                    />
-                                  </TableCell>
-                                  <TableCell className="px-2 py-1 text-center">
-                                    <Checkbox
-                                      checked={line.applyGlobalMarkup}
-                                      onCheckedChange={(v) => updateAllowanceLine(index, "applyGlobalMarkup", v === true)}
-                                      aria-label="Apply global markup to this adjustment"
-                                      title={
-                                        line.applyGlobalMarkup
-                                          ? "Global markup applies to this adjustment"
-                                          : "At cost: no global markup on this adjustment"
-                                      }
-                                      data-testid={`checkbox-allowance-markup-${index}`}
-                                    />
-                                  </TableCell>
-                                  <TableCell className="px-2 py-1">
-                                    <button
-                                      type="button"
-                                      onClick={() => deleteAllowanceLine(index)}
-                                      className="h-6 w-6 flex items-center justify-center rounded-md hover-elevate active-elevate-2 text-muted-foreground"
-                                      data-testid={`button-delete-allowance-${index}`}
-                                    >
-                                      <Trash2 className="h-3.5 w-3.5" />
-                                    </button>
-                                  </TableCell>
-                                </TableRow>
-                              ))}
-                            </TableBody>
-                          </Table>
-                          <div className="flex items-center justify-end gap-2 pt-2 border-t text-sm">
-                            <span className="text-muted-foreground">Total Adjustments:</span>
-                            <span className={cn("font-semibold tabular-nums", calculateAllowancesTotal() < 0 ? "text-status-danger" : "")}>
-                              {formatCurrency(calculateAllowancesTotal())}
-                            </span>
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  </DocumentSection>
-
-                  {/* ── Variation Summary ── */}
-                  <DocumentSection
-                    title="Variation Summary"
-                    role="client"
-                    collapsible={false}
-                    divider={false}
-                    tint
-                    data-testid="summary-panel"
-                  >
-                    <MoneySummary
-                      rows={summaryRows}
-                      total={{ label: "Total inc GST", cents: calculateTotals().totalCents }}
-                    />
-                  </DocumentSection>
-
-                </DocumentCard>
-
-                {/* ── Documentation Card ── */}
-                <DocumentCard data-testid="section-documentation">
-
-                  {/* Closing Text sub-section */}
-                  <DocumentSection
-                    title="Closing Text"
-                    role="client"
-                    open={!closingCollapsed}
-                    onOpenChange={(o) => setClosingCollapsed(!o)}
-                    isEmpty={!form.watch("closingText")}
-                    data-testid="section-closing-text"
-                  >
-                      <div className="px-4 py-3">
-                        <FormField
-                          control={form.control}
-                          name="closingText"
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormControl>
-                                <AutoTextarea
-                                  placeholder="Enter closing text"
-                                  minRows={2}
-                                  className="doc-prose bg-card"
-                                  {...field}
-                                  data-testid="textarea-closing"
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                      </div>
-                  </DocumentSection>
-
-                  {/* Terms & Conditions sub-section */}
-                  <DocumentSection
-                    title="Terms & Conditions"
-                    role="client"
-                    open={!termsCollapsed}
-                    onOpenChange={(o) => setTermsCollapsed(!o)}
-                    isEmpty={!form.watch("termsAndConditions")}
-                    data-testid="section-terms"
-                  >
-                      {/* A template is a starting point, not a lock: picking one
-                          fills the box, and the box stays editable so a one-off
-                          clause can be added without editing Company Settings.
-                          It used to render as a read-only grey preview. */}
-                      <div className="px-4 py-3 space-y-2">
-                        {((companySettings?.termsTemplates?.length ?? 0) > 0 || companySettings?.termsAndConditions) && (
-                          <div className="flex items-center gap-2">
-                            <span className="doc-field-label">Template</span>
-                            <Select
-                              value={selectedTemplateId}
-                              onValueChange={(id) => {
-                                setSelectedTemplateId(id);
-                                if (id === "company-default") {
-                                  const defaultContent = companySettings?.termsAndConditions;
-                                  if (defaultContent) form.setValue("termsAndConditions", defaultContent, { shouldDirty: true });
-                                } else {
-                                  const tpl = companySettings?.termsTemplates?.find(t => t.id === id);
-                                  if (tpl) form.setValue("termsAndConditions", tpl.content, { shouldDirty: true });
-                                }
-                              }}
-                            >
-                              <SelectTrigger className="h-7 w-56 text-xs" data-testid="select-terms-template">
-                                <SelectValue placeholder="Choose a template…" />
-                              </SelectTrigger>
-                              <SelectContent>
-                                {companySettings?.termsAndConditions && (
-                                  <SelectItem value="company-default">Company Default</SelectItem>
-                                )}
-                                {companySettings?.termsTemplates?.map(tpl => (
-                                  <SelectItem key={tpl.id} value={tpl.id}>{tpl.name}</SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                            <span className="flex-1" />
-                            {form.watch("termsAndConditions") && (
-                              <button
-                                type="button"
-                                onClick={() => { form.setValue("termsAndConditions", "", { shouldDirty: true }); setSelectedTemplateId(""); }}
-                                className="text-[11px] font-medium text-muted-foreground hover:text-foreground"
-                                data-testid="button-clear-terms"
-                              >
-                                Clear
-                              </button>
-                            )}
-                          </div>
-                        )}
-                        <FormField
-                          control={form.control}
-                          name="termsAndConditions"
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormControl>
-                                <AutoTextarea
-                                  placeholder="Enter terms & conditions, or choose a template above"
-                                  minRows={3}
-                                  maxRows={20}
-                                  className="doc-prose bg-card"
-                                  {...field}
-                                  value={field.value ?? ""}
-                                  data-testid="textarea-terms"
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                        {(companySettings?.termsTemplates?.length ?? 0) === 0 && !companySettings?.termsAndConditions && (
-                          <p className="doc-caption">
-                            No templates configured.{" "}
-                            <a href="/settings" className="text-primary hover:underline">Add them in Company Settings</a>.
-                          </p>
-                        )}
-                      </div>
-                  </DocumentSection>
-
-                  {/* Attachments sub-section */}
-                  <DocumentSection
-                    title="Attachments"
-                    role="meta"
-                    count={attachments.length}
-                    divider={false}
-                    data-testid="section-attachments"
-                    actions={
-                      isEditMode ? (
-                        <button
-                          type="button"
-                          onClick={() => attachmentInputRef.current?.click()}
-                          disabled={uploadingAttachment}
-                          className="h-7 px-2 text-xs border rounded-md flex items-center gap-1 hover-elevate active-elevate-2 text-muted-foreground"
-                          data-testid="button-upload-attachment"
-                        >
-                          {uploadingAttachment ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
-                          Upload
-                        </button>
-                      ) : undefined
-                    }
-                    emptyAction={
-                      isEditMode ? (
-                        <button
-                          type="button"
-                          onClick={(e) => { e.stopPropagation(); attachmentInputRef.current?.click(); }}
-                          className="text-[11px] font-medium text-primary hover:underline"
-                          data-testid="button-upload-attachment-empty"
-                        >
-                          + Upload
-                        </button>
-                      ) : undefined
-                    }
-                  >
-                    <input
-                      ref={attachmentInputRef}
-                      type="file"
-                      className="hidden"
-                      onChange={(e) => { const f = e.target.files?.[0]; if (f) { handleUploadAttachment(f); e.target.value = ""; } }}
-                    />
-                    <div className="px-4 py-3">
-                      {attachments.length === 0 ? (
-                        <p className="text-sm text-muted-foreground text-center py-1" data-testid="attachments-empty">No attachments added.</p>
-                      ) : (
-                        <div className="space-y-1.5">
-                          {attachments.map((att, idx) => (
-                            <div key={idx} className="flex items-center gap-2 text-sm group">
-                              <Paperclip className="w-3 h-3 text-muted-foreground flex-shrink-0" />
-                              <span className="flex-1 truncate text-foreground">{att.name}</span>
-                              {att.size && (
-                                <span className="text-xs text-muted-foreground flex-shrink-0">
-                                  {(att.size / 1024).toFixed(0)}KB
-                                </span>
-                              )}
-                              <a
-                                href={att.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="opacity-0 group-hover:opacity-100 transition-opacity"
-                              >
-                                <ExternalLink className="w-3 h-3 text-muted-foreground hover:text-foreground" />
-                              </a>
-                              {isEditMode && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteAttachment(idx)}
-                                  className="opacity-0 group-hover:opacity-100 transition-opacity"
-                                  data-testid={`button-delete-attachment-${idx}`}
-                                >
-                                  <Trash2 className="w-3 h-3 text-muted-foreground hover:text-destructive" />
-                                </button>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </DocumentSection>
-
-                </DocumentCard>
-
-                {/* Schedule Impact card */}
-                {isEditMode && variation?.daysChanged && variation.daysChanged !== 0 && (
-                  <div className="rounded-lg border border-border bg-card overflow-hidden">
-                    <div className="h-8 flex items-center px-3 gap-2 border-b border-border/50 bg-muted/40">
-                      <div className="w-1.5 h-1.5 rounded-full bg-amber/70 flex-shrink-0" />
-                      <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Schedule Impact</span>
-                    </div>
-                    <div className="p-4">
-                      <div className="flex items-center gap-2">
-                        <CalendarIcon className="w-3.5 h-3.5 text-muted-foreground" />
-                        <span className="text-sm">
-                          {variation.daysChanged > 0 ? "+" : ""}{variation.daysChanged} day{Math.abs(variation.daysChanged) !== 1 ? "s" : ""}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Deadline card */}
-                {isEditMode && variation?.approvalDeadline && (
-                  <div className="rounded-lg border border-border bg-card overflow-hidden">
-                    <div className="h-8 flex items-center px-3 gap-2 border-b border-border/50 bg-muted/40">
-                      <div className="w-1.5 h-1.5 rounded-full bg-rose-accent/70 flex-shrink-0" />
-                      <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Deadline</span>
-                    </div>
-                    <div className="p-4">
-                      <div className="flex items-center gap-2">
-                        <Clock className="w-3.5 h-3.5 text-muted-foreground" />
-                        <span className="text-sm">{format(new Date(variation.approvalDeadline), "PPP")}</span>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-            </fieldset>
+      </FoldRow>
+      <FoldRow title="Attachments" hint={attachments.length ? `${attachments.length} file${attachments.length === 1 ? "" : "s"}` : "None"} testId="section-attachments">
+        <input ref={attachmentInputRef} type="file" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) { handleUploadAttachment(f); e.target.value = ""; } }} />
+        <div className="space-y-1.5 text-xs">
+          {attachments.length === 0 && <p className="text-muted-foreground" data-testid="attachments-empty">{isEditMode ? "No attachments added." : "Create the variation first, then add files."}</p>}
+          {attachments.map((att, idx) => (
+            <div key={idx} className="flex items-center gap-2">
+              <Paperclip className="h-3 w-3 flex-shrink-0 text-muted-foreground" />
+              <a href={att.url} target="_blank" rel="noopener noreferrer" className="min-w-0 flex-1 break-words hover:underline">{att.name}</a>
+              {att.size && <span className="flex-shrink-0 text-[11px] text-muted-foreground">{(att.size / 1024).toFixed(0)}KB</span>}
+              {isEditMode && removeButton(() => handleDeleteAttachment(idx), `button-delete-attachment-${idx}`)}
             </div>
-              </form>
-            </Form>
-      </DetailFrame>
+          ))}
+          {isEditMode && !isLocked && (
+            <button type="button" onClick={() => attachmentInputRef.current?.click()} disabled={uploadingAttachment} className={smallButton} data-testid="button-upload-attachment">
+              {uploadingAttachment ? <Loader2 className="h-3 w-3 animate-spin" /> : <Upload className="h-3 w-3" />}Upload
+            </button>
+          )}
+        </div>
+      </FoldRow>
+    </div>
+  );
+
+  const green = "border-[#3b8160] bg-[#3b8160] text-white hover:bg-[#33704f]";
+  const plum = "border-primary bg-primary text-primary-foreground hover:bg-primary/90";
+  const canReject = isEditMode && (status === "pending" || isApproved);
+  const rejectButtonId = isApproved ? "button-reject-approved" : "button-reject";
+  const spin = <Loader2 className="h-3 w-3 animate-spin" />;
+
+  return (
+    <div className="flex h-full min-h-0 flex-col" data-testid="page-variation-detail">
+      <VariationBar
+        label={isEditMode ? form.watch("variationNumber") : "New variation"}
+        status={isEditMode ? <VariationStatusDot status={status} testId="status-variation" /> : undefined}
+        onBack={handleCancel}
+      >
+        {/* No preview once signed: it draws the variation as it is NOW, which
+            may not be what was signed. The archived PDF stands in for it. */}
+        {!isMobile && isEditMode && !isSigned && <button type="button" onClick={() => setPreviewOpen(true)} className={barButton} data-testid="button-preview-variation">Preview</button>}
+        {!isMobile && canReject && (
+          <button type="button" onClick={() => setRejectDialogOpen(true)} disabled={rejectMutation.isPending} className={cn(barButton, "text-[hsl(var(--mdt-danger))]")} data-testid={rejectButtonId}>Reject</button>
+        )}
+        {!isMobile && status === "action" && (
+          <button type="button" onClick={() => sendForApprovalMutation.mutate()} disabled={sendForApprovalMutation.isPending} className={barButton} data-testid="button-send-for-approval">
+            {sendForApprovalMutation.isPending ? spin : <Send className="h-3 w-3" />}Send for Approval
+          </button>
+        )}
+        {!isMobile && status === "pending" && (
+          <button type="button" onClick={() => setApproveDialogOpen(true)} disabled={approveMutation.isPending} className={cn(barButton, green)} data-testid="button-approve"><Check className="h-3 w-3" />Approve</button>
+        )}
+        {sentLock && <button type="button" onClick={() => setConfirmEditOpen(true)} className={cn(barButton, plum)} data-testid="button-edit-variation">Edit</button>}
+        {!isEditMode && <button type="button" onClick={handleCancel} className={barButton} data-testid="button-cancel">Cancel</button>}
+        {/* Filled only when there is something to save. */}
+        {!isLocked && (
+          <button type="button" onClick={form.handleSubmit(onSubmit)} disabled={saving || (isEditMode && !isDirty)} className={cn(barButton, (!isEditMode || isDirty) && plum)} data-testid="button-save">
+            {saving && spin}{!isEditMode ? (isMobile ? "Create" : "Create Variation") : isDirty ? (isMobile ? "Save" : "Save Changes") : "Saved"}
+          </button>
+        )}
+        {isEditMode && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" className={cn(barButton, "w-7 justify-center px-0")} aria-label="More actions" title="More actions" data-testid="button-variation-menu"><MoreHorizontal className="h-3.5 w-3.5" /></button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-48">
+              <DropdownMenuItem onClick={handleDownloadPdf} disabled={pdfGenerating} data-testid="button-download-pdf"><Download className="mr-2 h-3.5 w-3.5" />Download PDF</DropdownMenuItem>
+              <DropdownMenuItem onClick={handleOpenSendModal} data-testid="button-send-to-client"><Mail className="mr-2 h-3.5 w-3.5" />Send to Client</DropdownMenuItem>
+              {status === "draft" && (
+                <DropdownMenuItem onClick={() => moveToActionMutation.mutate()} disabled={moveToActionMutation.isPending} data-testid="button-move-to-action"><Send className="mr-2 h-3.5 w-3.5" />Move to Action</DropdownMenuItem>
+              )}
+              {/* Always there: an approved variation is locked, so this is the only way to draft a change to it. */}
+              <DropdownMenuItem onClick={handleDuplicate} disabled={duplicateMutation.isPending} data-testid="button-duplicate-variation"><Copy className="mr-2 h-3.5 w-3.5" />Duplicate</DropdownMenuItem>
+              {isMobile && canReject && <DropdownMenuItem onClick={() => setRejectDialogOpen(true)} className="text-destructive" data-testid={rejectButtonId}><X className="mr-2 h-3.5 w-3.5" />Reject</DropdownMenuItem>}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </VariationBar>
+
+      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden" data-testid="variation-frame">
+        <Form {...form}>
+          <form onSubmit={form.handleSubmit(onSubmit)}>
+            <div className="space-y-3 px-4 pb-1 pt-3.5 md:px-6">
+              <div>
+                {isLocked ? (
+                  <h1 className="break-words text-lg font-bold leading-6 md:text-xl" data-testid="text-name">{form.watch("name")}</h1>
+                ) : (
+                  <FormField control={form.control} name="name" render={({ field }) => (
+                    <FormItem>
+                      <FormControl>
+                        <Input placeholder="Variation name *" className="-ml-2 h-9 border-transparent bg-transparent px-2 text-lg font-bold shadow-none hover:border-[hsl(var(--sheet-border))] focus-visible:ring-1 md:text-xl" {...field} data-testid="input-name" />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )} />
+                )}
+                <p className="mt-0.5 text-xs text-muted-foreground" data-testid="text-variation-subtitle">{isMobile && isEditMode && projectName ? `${projectName} · ` : ""}{subtitle}</p>
+              </div>
+              {(v?.supersedes || v?.supersededBy) && (
+                <p className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground" data-testid="banner-revision-chain">
+                  <GitBranch className="h-3.5 w-3.5 flex-shrink-0" />
+                  {v.supersedes && <span>Revises {revisionLink(v.supersedes, "link-supersedes")}{v.supersedes.status === "rejected" ? ", which was rejected." : "."}</span>}
+                  {v.supersededBy && (
+                    <span>Replaced by {revisionLink(v.supersededBy, "link-superseded-by")}{(v.supersededByCount ?? 1) > 1 ? ` and ${v.supersededByCount - 1} earlier revision${v.supersededByCount === 2 ? "" : "s"}.` : "."}</span>
+                  )}
+                </p>
+              )}
+              {isPendingWithClient && editUnlocked && (
+                <p className="rounded-[7px] border border-amber/40 bg-amber-light px-3 py-2 text-xs text-muted-foreground" data-testid="banner-editing-sent">
+                  Editing a variation the client already has. They keep seeing the version you sent until you send it again, and they can't approve it if the total or days change.
+                </p>
+              )}
+              <VariationStats stats={stats} />
+            </div>
+
+            <div className="lg:flex lg:items-stretch">
+              <main className="min-w-0 flex-1 space-y-5 px-4 py-4 md:px-6">
+                {isLocked && intro && (
+                  <section data-testid="section-general-info">
+                    <SectionTitle>Introduction</SectionTitle>
+                    <p className={cn("whitespace-pre-wrap text-xs leading-5", !introOpen && "line-clamp-2")} data-testid="text-introduction">{intro}</p>
+                    {(intro.length > 180 || intro.split("\n").length > 2) && (
+                      <button type="button" className="text-[11px] font-medium text-muted-foreground hover:text-foreground" onClick={() => setIntroOpen((o) => !o)} data-testid="button-toggle-introduction">{introOpen ? "Show less" : "Show more"}</button>
+                    )}
+                  </section>
+                )}
+                {/* Disables every native control in the document while it is locked. */}
+                <fieldset disabled={isLocked} className="min-w-0 space-y-5">
+                  {!isLocked && (
+                    <section data-testid="section-general-info">
+                      <SectionTitle>Introduction</SectionTitle>
+                      <AutoTextarea placeholder="A line or two for the client" minRows={1} className="bg-transparent text-xs" {...form.register("introductionText")} value={intro ?? ""} data-testid="textarea-introduction" />
+                    </section>
+                  )}
+                  <section data-testid="section-cost-lines">
+                    <SectionTitle
+                      hint={isMobile ? `(${lineCount})` : `${variationMoney(costsCents)} ex GST`}
+                      actions={<div className="flex flex-wrap items-center gap-1.5">{importButtons}{columnsMenu}</div>}
+                    >
+                      Cost lines
+                    </SectionTitle>
+                    {isMobile ? phoneLines : desktopLines}
+                    {!isLocked && (
+                      <button type="button" onClick={() => addAllowanceLine()} className="mt-1.5 text-[11px] font-medium text-muted-foreground hover:text-foreground" data-testid="button-add-allowance">+ Manual allowance adjustment</button>
+                    )}
+                  </section>
+                  <section className="ml-auto w-full rounded-lg bg-[hsl(var(--sheet-tint))] px-3.5 py-3 md:w-[340px]" data-testid="summary-panel">
+                    <h2 className="mb-1.5 text-[11px] font-semibold uppercase tracking-[0.03em] text-muted-foreground">Variation Summary</h2>
+                    {summaryRows.filter((r) => !r.hidden).map((r) => (
+                      <div key={r.label} className="flex items-center justify-between gap-4 py-[3px] text-xs">
+                        <span className="flex min-w-0 items-center gap-1 text-muted-foreground">{r.label}{r.adornment}</span>
+                        <span className={cn("flex-shrink-0 font-medium tabular-nums", r.cents < 0 && "text-[hsl(var(--mdt-danger))]")} data-testid={r.testId}>{variationMoney(r.cents)}</span>
+                      </div>
+                    ))}
+                    <div className="mt-1.5 flex items-center justify-between gap-4 rounded-md bg-[hsl(var(--primary-light))] px-2 py-1.5 text-sm md:rounded-none md:border-t md:border-[hsl(var(--sheet-border))] md:bg-transparent md:px-0 md:pb-0 md:pt-2 dark:bg-white/5 dark:md:bg-transparent">
+                      <span className="font-semibold">Total (inc GST)</span>
+                      <span className="flex-shrink-0 font-bold tabular-nums text-primary dark:text-[hsl(270_30%_78%)]" data-testid="text-total">{variationMoney(totals.totalCents)}</span>
+                    </div>
+                  </section>
+                  {!isMobile && docRows}
+                </fieldset>
+              </main>
+              <aside className="space-y-1.5 border-[hsl(var(--sheet-border))] px-4 pb-6 md:space-y-4 md:px-6 md:py-4 lg:w-[340px] lg:flex-shrink-0 lg:border-l" data-testid="variation-rail">
+                {rail}
+                {isMobile && <fieldset disabled={isLocked} className="min-w-0">{docRows}</fieldset>}
+              </aside>
+            </div>
+          </form>
+        </Form>
+      </div>
+
+      {isMobile && isEditMode && (!isSigned || status === "pending" || status === "action") && (
+        <div className="flex flex-shrink-0 gap-2 border-t border-[hsl(var(--sheet-border))] bg-card px-4 py-2.5" data-testid="variation-phone-bar">
+          {!isSigned && <button type="button" onClick={() => setPreviewOpen(true)} className={cn(barButton, "h-10 flex-1 justify-center text-[13px]")} data-testid="button-preview-variation">Preview PDF</button>}
+          {status === "pending" && <button type="button" onClick={() => setApproveDialogOpen(true)} disabled={approveMutation.isPending} className={cn(barButton, green, "h-10 flex-1 justify-center text-[13px]")} data-testid="button-approve"><Check className="h-3.5 w-3.5" />Approve</button>}
+          {status === "action" && <button type="button" onClick={() => sendForApprovalMutation.mutate()} disabled={sendForApprovalMutation.isPending} className={cn(barButton, plum, "h-10 flex-1 justify-center text-[13px]")} data-testid="button-send-for-approval">Send for Approval</button>}
+        </div>
+      )}
 
       <ImportBillsDialog
         open={billsModalOpen}
@@ -3210,7 +2429,9 @@ export default function VariationDetail() {
         <DialogContent data-testid="dialog-approve-variation">
           <DialogHeader>
             <DialogTitle>Approve Variation</DialogTitle>
-            <DialogDescription>Are you sure you want to approve this variation?</DialogDescription>
+            <DialogDescription>
+              This adds {variationMoney(totals.totalCents)} inc GST to the contract and locks the variation. {scheduleNote}
+            </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setApproveDialogOpen(false)} data-testid="button-cancel-approve">Cancel</Button>
@@ -3295,6 +2516,7 @@ export default function VariationDetail() {
             />
           }
           filename={`VAR-${(variation as any).variationNumber || "export"}.pdf`}
+          chip={[variation.variationNumber, variation.name].filter(Boolean).join(" · ")}
           /* handleOpenSendModal, not setSendModalOpen — it is what mints the
              portal token and composes the subject and message. Opening the
              dialog directly gave the preview's Send button an empty form,

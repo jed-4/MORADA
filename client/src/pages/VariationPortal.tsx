@@ -16,6 +16,7 @@ export default function VariationPortal() {
     attachments: any[];
     notItemisedIncCents: number;
     labourTotalCents: number;
+    labourIncCents?: number;
     project: any;
     company: any;
     columns?: Record<string, boolean>;
@@ -65,6 +66,7 @@ export default function VariationPortal() {
           items={data.items}
           bills={data.bills}
           labourTotalCents={data.labourTotalCents}
+          labourIncCents={data.labourIncCents}
           notItemisedIncCents={data.notItemisedIncCents}
           attachments={data.attachments}
           company={data.company}

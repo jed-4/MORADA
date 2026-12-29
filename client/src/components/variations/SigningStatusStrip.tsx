@@ -1,6 +1,5 @@
-import { format } from "date-fns";
-import { AlertTriangle, Check, Eye, PenLine, Send, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { variationDateTime } from "./variationUi";
 
 /**
  * Where a variation is up to with the client: sent → opened → signed.
@@ -37,53 +36,20 @@ export interface SigningStatusStripProps {
   className?: string;
 }
 
-const when = (d: string | Date | null | undefined) =>
-  d ? format(new Date(d), "d MMM yyyy 'at' h:mma").replace("AM", "am").replace("PM", "pm") : null;
+const when = variationDateTime;
 
-function Step({
-  icon: Icon,
-  label,
-  detail,
-  done,
-  tone = "done",
-  last = false,
-}: {
-  icon: typeof Send;
-  label: string;
-  detail: string;
-  done: boolean;
-  tone?: "done" | "bad";
-  last?: boolean;
-}) {
+function Step({ label, detail, done, tone = "done" }: { label: string; detail: string; done: boolean; tone?: "done" | "bad" }) {
   return (
-    <div className="flex items-center gap-2.5 min-w-0">
-      <div
+    <div className="flex items-start gap-2 py-1 text-xs leading-4">
+      <span
         className={cn(
-          "h-6 w-6 rounded-full flex items-center justify-center flex-shrink-0 border",
-          !done && "border-dashed border-border bg-card text-muted-foreground/50",
-          done && tone === "done" && "border-transparent bg-sage/15 text-sage",
-          done && tone === "bad" && "border-transparent bg-coral/15 text-coral",
+          "mt-[4.5px] h-[7px] w-[7px] flex-shrink-0 rounded-full",
+          !done ? "bg-[hsl(var(--mdt-off))]" : tone === "bad" ? "bg-[hsl(var(--mdt-danger))]" : "bg-[hsl(var(--mdt-on))]",
         )}
         aria-hidden
-      >
-        <Icon className="h-3 w-3" />
-      </div>
-      <div className="min-w-0">
-        <p className={cn("doc-field-label", done ? "text-muted-foreground" : "text-muted-foreground/50")}>
-          {label}
-        </p>
-        <p
-          className={cn(
-            "text-body-sm truncate",
-            done ? "text-foreground font-medium" : "text-muted-foreground/60",
-          )}
-        >
-          {detail}
-        </p>
-      </div>
-      {/* Connector. Solid once the NEXT step is reached is overkill — a single
-          hairline reads as a sequence without implying progress it can't know. */}
-      {!last && <div className="hidden sm:block h-px w-6 bg-border flex-shrink-0 ml-1" />}
+      />
+      <span className={cn("flex-shrink-0", done ? "font-medium" : "text-muted-foreground")}>{label}</span>
+      <span className="ml-auto min-w-0 break-words text-right tabular-nums text-muted-foreground">{detail}</span>
     </div>
   );
 }
@@ -120,32 +86,27 @@ export function SigningStatusStrip({
             : "Sent";
 
   return (
-    <div className={cn("px-3.5 py-3 flex flex-wrap items-center gap-x-5 gap-y-3", className)}>
+    <div className={className} data-testid="signing-status">
       <Step
-        icon={undelivered ? AlertTriangle : Send}
         label={sent ? deliveryLabel : "Sent"}
         detail={sent ?? "Not sent yet"}
         done={!!sent}
         tone={undelivered ? "bad" : "done"}
       />
       <Step
-        icon={Eye}
         label="Opened"
         detail={viewed ?? (sent ? "Not opened yet" : "—")}
         done={!!viewed}
       />
       {rejected ? (
         <Step
-          icon={X}
           label="Rejected"
           detail={clientSignedName ? `${clientSignedName}${signed ? ` · ${signed}` : ""}` : (signed ?? "Rejected")}
           done
           tone="bad"
-          last
         />
       ) : (
         <Step
-          icon={clientSignedName ? Check : PenLine}
           label="Signed"
           detail={
             clientSignedName
@@ -155,20 +116,19 @@ export function SigningStatusStrip({
                 : "—"
           }
           done={!!clientSignedName}
-          last
         />
       )}
 
       {undelivered && (
-        <p className="w-full text-body-sm text-coral border-t border-border/60 pt-2.5" data-testid="text-delivery-problem">
-          <span className="doc-field-label mr-1.5 text-coral">Not delivered</span>
+        <p className="mt-1.5 text-xs text-[hsl(var(--mdt-danger))]" data-testid="text-delivery-problem">
+          <span className="mr-1 font-semibold">Not delivered.</span>
           {delivery?.detail || "The email did not reach the recipient. Check the address and send it again."}
         </p>
       )}
 
       {rejected && rejectionReason && (
-        <p className="w-full text-body-sm text-muted-foreground border-t border-border/60 pt-2.5">
-          <span className="doc-field-label mr-1.5">Reason</span>
+        <p className="mt-1.5 whitespace-pre-wrap text-xs text-muted-foreground">
+          <span className="mr-1 font-semibold text-foreground">Reason:</span>
           {rejectionReason}
         </p>
       )}
