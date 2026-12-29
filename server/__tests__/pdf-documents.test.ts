@@ -197,10 +197,24 @@ async function main() {
 
   await check("an RFQ asks for a price rather than suggesting one", async () => {
     const [page1] = await pagesOf(rfqDoc());
-    assert.ok(page1.includes("Your Rate"), "no column for the supplier to price into");
+    assert.ok(page1.includes("Colorbond gutter") && page1.includes("48"), "the scope to price is missing");
     assert.ok(page1.includes("Quotes due by"), "the deadline is not in the masthead");
     // An RFQ has no total of its own; printing one would anchor the quote.
     assert.ok(!/Total \(inc\. GST\)/.test(page1), "an RFQ should not carry a total");
+  });
+
+  await check("an RFQ groups its scope, dates it the Australian way, and never prints our estimate", async () => {
+    const pages = await pagesOf(rfqDoc({
+      items: [
+        { id: "a", section: "Gutters", description: "Colorbond gutter", quantity: "48", unit: "m", notes: null, unitPrice: 9871, lineTotal: 473808 },
+        { id: "b", section: "Downpipes", description: "Round downpipe", quantity: "6", unit: "ea", notes: null, unitPrice: 6543, lineTotal: 39258 },
+      ],
+      portalUrl: "https://example.test/portal/rfq/abc", contact: { name: "Site Contact", email: "contact@example.test" },
+      terms: "Payment 30 days from invoice.",
+    }));
+    const all = pages.join(" ");
+    for (const text of ["GUTTERS", "DOWNPIPES", "18 Sep 2026", "Site Contact", "Payment 30 days"]) assert.ok(all.includes(text), `missing: ${text}`);
+    assert.ok(!/98\.71|65\.43|4,738|392\.58/.test(all), "our estimate reached the supplier");
   });
 
   await check("an invoice leads with what is still owed", async () => {

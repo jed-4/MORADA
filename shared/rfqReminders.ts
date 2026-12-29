@@ -6,6 +6,7 @@
  * the supplier receives. A separate preview implementation would drift.
  */
 import type { Rfq, RfqRecipient } from "./schema";
+import { formatRfqDate } from "./rfqSummary";
 
 export interface ReminderContext {
   rfq: Pick<Rfq, "rfqNumber" | "title" | "dueDate">;
@@ -20,11 +21,9 @@ export interface ReminderContext {
 }
 
 function formatDueDate(value: Date | string | null | undefined): string {
-  if (!value) return "no set date";
-  const d = typeof value === "string" ? new Date(value) : value;
-  if (Number.isNaN(d.getTime())) return "no set date";
-  // en-AU: suppliers read 3 Mar 2026, not 3/3/2026 or Mar 3.
-  return d.toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" });
+  // Not toLocaleDateString: the server runs in UTC, where an Australian due
+  // date is still the day before.
+  return formatRfqDate(value) || "no set date";
 }
 
 function daysRemaining(dueDate: Date | string | null | undefined, now: Date): string {

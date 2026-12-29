@@ -1,1448 +1,471 @@
-import { useParams, useLocation } from "wouter";
-import type { AssignablePerson } from "@shared/assignable";
-import { useQuery, useMutation } from "@tanstack/react-query";
-import { useState, useEffect, useRef, useMemo, useCallback } from "react";
-import { pdf } from "@react-pdf/renderer";
-import { cn } from "@/lib/utils";
+/**
+ * One RFQ: the package, and the suppliers pricing it. Quotes come first,
+ * because comparing them is what the page is for.
+ */
+import { useEffect, useRef, useState } from "react";
+import { useLocation, useParams } from "wouter";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { Archive, ArchiveRestore, Bell, Check, ChevronDown, ChevronRight, Loader2, MoreHorizontal, Pencil, Send, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { EmptyState } from "@/components/EmptyState";
-import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import { Label } from "@/components/ui/label";
+import { AutoTextarea } from "@/components/ui/auto-textarea";
+import { NumericInput } from "@/components/ui/numeric-input";
 import { Switch } from "@/components/ui/switch";
-import { Calendar } from "@/components/ui/calendar";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from "@/components/ui/dialog";
-import {
-  ArrowLeft,
-  FileText,
-  Download,
-  Send,
-  Eye,
-  EyeOff,
-  Calendar as CalendarIcon,
-  Loader2,
-  Plus,
-  Trash2,
-  Pencil,
-  Paperclip,
-  Upload,
-  X,
-  Clock,
-  Bell,
-  ExternalLink,
-  CheckCircle2,
-  AlertCircle,
-  ChevronDown,
-  ChevronRight,
-  ClipboardList,
-  Info,
-  ListChecks,
-  ScrollText,
-  StickyNote,
-  History,
-  Radio,
-  DollarSign,
-  Save,
-} from "lucide-react";
-import { ProjectIcon } from "@/components/ProjectIcon";
-import { RFQDocument } from "@/components/rfq/pdf/RFQDocument";
-import { SendRFQDialog } from "@/components/rfq/SendRFQDialog";
-import { UploadQuoteDialog } from "@/components/rfq/UploadQuoteDialog";
-import { QuoteComparisonView } from "@/components/rfq/QuoteComparisonView";
-import type { Rfq, RfqItem, RfqQuote, RfqTemplate, CostCode, EstimateItem, Project, User, RfqRecipient, RfqReminderTemplate } from "@shared/schema";
-import { format } from "date-fns";
-import { apiRequest, queryClient } from "@/lib/queryClient";
-import { dollarsToCents, formatCents, incGstFromEx } from "@shared/money";
+import { Textarea } from "@/components/ui/textarea";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { DocumentPreviewModal } from "@/components/ui/DocumentPreviewModal";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useToast } from "@/hooks/use-toast";
-import { StatusBadge } from "@/components/StatusBadge";
-import { CostCodeSelect } from "@/components/CostCodeSelect";
-import { DetailFrame } from "@/components/detail/DetailFrame";
-import { DocumentHeader } from "@/components/detail/DocumentHeader";
-import { DocumentSection, DocumentCard } from "@/components/detail/DocumentSection";
-import { RfqRecipientsPanel } from "@/components/rfq/RfqRecipientsPanel";
-import { RFQ_STATUS_LABEL } from "@shared/rfqStatus";
-import { RfqActivityFeed } from "@/components/rfq/RfqActivityFeed";
-import { RfqRemindersDialog } from "@/components/rfq/RfqRemindersDialog";
-import { RfqAttachments } from "@/components/rfq/RfqAttachments";
+import { apiRequest } from "@/lib/queryClient";
+import { cn } from "@/lib/utils";
+import { centsToDollars, dollarsToCents, formatCents } from "@shared/money";
 import { reminderDueAt } from "@shared/rfqReminders";
+import { formatRfqDate, formatRfqMoment, type SupplierRfq } from "@shared/rfqSummary";
+import type { AssignablePerson } from "@shared/assignable";
+import type { Project, RfqReminderTemplate } from "@shared/schema";
+import { AcceptQuoteDialog, type AcceptTarget } from "@/components/rfq/AcceptQuoteDialog";
+import { ChaseDialog } from "@/components/rfq/ChaseDialog";
+import { LogQuoteDialog, type LogQuoteTarget } from "@/components/rfq/LogQuoteDialog";
+import { RfqActivityFeed } from "@/components/rfq/RfqActivityFeed";
+import { RfqAttachments, rfqFileColumns, rfqFiles } from "@/components/rfq/RfqAttachments";
+import { RfqRemindersDialog } from "@/components/rfq/RfqRemindersDialog";
+import { RfqScopeTable } from "@/components/rfq/RfqScopeTable";
+import { SendRFQDialog } from "@/components/rfq/SendRFQDialog";
+import { SupplierPicker, type PickedSupplier } from "@/components/rfq/SupplierPicker";
+import { barButton, Fact, QuoteFacts, RfqBar, RfqMissing, Section, textButton, useRfqCrumbs } from "@/components/rfq/RfqPageParts";
+import {
+  canAccept, canChase, dueState, money, QUIET_FIELD, refreshRfqs, RfqDateField, rfqListPath, RfqNameField, rfqPath, RfqStatusDot,
+  supplierRfqPath, SupplierStatusDot, useRfqBundle, useStageNames, useTradeNames, VsEstimate, vsText, vsTone, type RfqView,
+} from "@/components/rfq/rfqUi";
+import { plainText, rfqTerms, useRfqDocument } from "@/components/rfq/useRfqPdf";
 
-// Radix Select cannot hold an empty string value, so "no selection" needs a
-// sentinel rather than "".
-const UNASSIGNED = "__unassigned__";
-
-/**
- * Field styling for the editorial layout. Boxed inputs read as a form pasted
- * onto the page; an underline keeps the value as the thing you see and the
- * chrome as a hint, which is what the rest of this page now does.
- */
-const EDITORIAL_INPUT =
-  "h-8 px-0 text-sm rounded-none border-0 border-b border-border bg-transparent " +
-  "shadow-none focus-visible:ring-0 focus-visible:border-primary transition-colors";
-
-const EDITORIAL_TEXTAREA =
-  "text-sm resize-none rounded-md border-0 bg-muted/30 shadow-none " +
-  "focus-visible:ring-1 focus-visible:ring-primary/40";
-
-/**
- * Label + popover calendar, assembled by hand in two places on this page with
- * the two copies already drifting (one used a Calendar icon, one a Clock, and
- * only one had a sensible empty state). One control now.
- */
-function DateField({
-  label,
-  value,
-  placeholder,
-  icon,
-  onChange,
-}: {
-  label: string;
-  value: Date | null | undefined;
-  placeholder: string;
-  icon: React.ReactNode;
-  onChange: (date: Date | undefined) => void;
-}) {
+function Stats({ view }: { view: RfqView }) {
+  const { figures: f, rfq } = view;
+  const due = dueState(rfq);
+  const stats = [
+    { label: "QUOTES", value: `${f.quoted} / ${f.total}`, sub: "supplier RFQs quoted" },
+    { label: "LOWEST EX GST", value: f.lowest ? money(f.lowestExGst!) : "—", sub: f.lowest ? `${f.lowest.name} · ${money(f.lowest.incGst!)} inc GST` : "No quotes yet" },
+    {
+      label: "VS ESTIMATE", value: f.vsEstimate === null ? "—" : vsText(f.vsEstimate), tone: f.vsEstimate === null ? "" : vsTone(f.vsEstimate),
+      sub: f.estimate === null ? "No estimate yet" : `Estimate ${money(f.estimate)} ex GST`,
+    },
+    {
+      label: "DUE", value: formatRfqDate(rfq.dueDate) || "—", tone: due === "overdue" ? "text-[hsl(var(--mdt-danger))]" : "",
+      sub: rfq.dueDate ? `Response due · ${due}` : "No response date set",
+    },
+  ];
   return (
-    <div className="space-y-1.5">
-      <Label className="text-xs text-muted-foreground">{label}</Label>
-      <Popover>
-        <PopoverTrigger asChild>
-          <Button
-            variant="ghost"
-            className={cn(
-              "w-full justify-start h-8 px-0 text-sm font-normal rounded-none",
-              "border-0 border-b border-border bg-transparent hover:bg-transparent",
-              "hover:border-primary transition-colors",
-              !value && "text-muted-foreground",
-            )}
-          >
-            {icon}
-            {value ? format(value, "MMM d, yyyy") : placeholder}
-          </Button>
-        </PopoverTrigger>
-        <PopoverContent className="w-auto p-0" align="start">
-          <Calendar
-            mode="single"
-            selected={value || undefined}
-            onSelect={onChange}
-            initialFocus
-          />
-        </PopoverContent>
-      </Popover>
+    <div className="grid grid-cols-2 gap-4 rounded-lg bg-[hsl(var(--sheet-tint))] px-[18px] py-3 sm:grid-cols-4" data-testid="rfq-stats">
+      {stats.map((s) => (
+        <div key={s.label} className="min-w-0">
+          <p className="text-[11px] font-medium leading-4 text-muted-foreground">{s.label}</p>
+          <p className={cn("mt-0.5 break-words text-lg font-semibold leading-[26px] tabular-nums sm:text-xl", s.tone)}>{s.value}</p>
+          <p className="break-words text-xs text-muted-foreground">{s.sub}</p>
+        </div>
+      ))}
     </div>
   );
 }
 
-export default function RFQDetail() {
-  const { id } = useParams<{ id: string }>();
-  const [, setLocation] = useLocation();
-  const { toast } = useToast();
+const QUOTE_COLS = "sm:grid-cols-[minmax(0,1fr)_120px_110px_124px_92px]";
 
-  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
-  const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [showPreview, setShowPreview] = useState(false);
-  const [showSendDialog, setShowSendDialog] = useState(false);
-  const [showUploadQuoteDialog, setShowUploadQuoteDialog] = useState(false);
-  const [showRemindersDialog, setShowRemindersDialog] = useState(false);
-  const [showAddItemDialog, setShowAddItemDialog] = useState(false);
-  const [editingItem, setEditingItem] = useState<RfqItem | null>(null);
-  const [hasChanges, setHasChanges] = useState(false);
-  const [descOpen, setDescOpen] = useState(true);
-  const [tcCollapsed, setTcCollapsed] = useState(false);
-  const [attachCollapsed, setAttachCollapsed] = useState(true);
-  const pdfUrlRef = useRef<string | null>(null);
-
-  const [formData, setFormData] = useState({
-    title: "",
-    description: "",
-    scope: "",
-    dueDate: null as Date | null,
-    deadline: null as Date | null,
-    termsTemplateId: "",
-    customTerms: "",
-    internalNotes: "",
-    isExternal: false,
-    externalNotes: "",
-    followUpEnabled: false,
-    followUpDaysBefore: 3,
-  });
-
-  const [newItem, setNewItem] = useState({
-    description: "",
-    quantity: "",
-    unit: "each",
-    unitPrice: "",
-    costCodeId: "",
-    notes: "",
-  });
-  const [showImportDialog, setShowImportDialog] = useState(false);
-  const [selectedEstimateItems, setSelectedEstimateItems] = useState<string[]>([]);
-
-  const { data: rfq, isLoading: rfqLoading } = useQuery<Rfq>({
-    queryKey: ["/api/rfqs", id],
-    enabled: !!id,
-  });
-
-  const { data: items = [], isLoading: itemsLoading } = useQuery<RfqItem[]>({
-    queryKey: ["/api/rfqs", id, "items"],
-    enabled: !!id,
-  });
-
-  const { data: quotes = [] } = useQuery<RfqQuote[]>({
-    queryKey: ["/api/rfqs", id, "quotes"],
-    enabled: !!id,
-  });
-
-  // The builder's own pricing for the scope, ex GST. Summed in cents so it
-  // agrees with the per-row totals to the last cent.
-  const itemsTotalCents = useMemo(
-    () =>
-      items.reduce((sum, item) => {
-        const qty = item.quantity ? parseFloat(item.quantity.toString()) : 0;
-        return sum + Math.round(qty * (item.unitPrice ?? 0));
-      }, 0),
-    [items],
-  );
-
-  const { data: rfqTemplates = [] } = useQuery<RfqTemplate[]>({
-    queryKey: ["/api/rfq-templates"],
-  });
-
-  const { data: companySettings } = useQuery<{
-    // logoUrl, not logo. This page asked for `logo` — a field company_settings
-    // has never had — so every RFQ PDF went out with no logo at all while the
-    // other document pages, which all read logoUrl, rendered theirs fine.
-    logoUrl?: string | null;
-    companyName?: string | null;
-    abn?: string | null;
-    email?: string | null;
-    phone?: string | null;
-    brandColor?: string | null;
-    documentStyle?: string | null;
-    termsAndConditions?: string | null;
-    termsTemplates?: Array<{ id: string; name: string; content: string; defaultFor: string[] }>;
-  }>({
-    queryKey: ["/api/company-settings"],
-  });
-
-  const { data: costCodes = [] } = useQuery<CostCode[]>({
-    queryKey: ["/api/cost-codes"],
-  });
-
-  const { data: projects = [] } = useQuery<Project[]>({
-    queryKey: ["/api/projects"],
-  });
-
-  const project = projects.find((p) => p.id === rfq?.projectId);
-
-  // Branding for the RFQ PDF, resolved the same way every other document page
-  // does it. The logo path is absolutised because @react-pdf fetches it itself
-  // and has no page origin to resolve a relative path against.
-  const rfqLogoUrl = companySettings?.logoUrl
-    ? (companySettings.logoUrl.startsWith("http")
-        ? companySettings.logoUrl
-        : `${window.location.origin}${companySettings.logoUrl}`)
-    : undefined;
-  const rfqDocStyle = (companySettings?.documentStyle as "style1" | "style2" | undefined) || "style1";
-  const rfqBrandColor = companySettings?.brandColor || "#6d28d9";
-
-  const { data: teamUsers = [] } = useQuery<AssignablePerson[]>({
-    queryKey: ["/api/users/assignable"],
-  });
-
-  const { data: reminderTemplates = [] } = useQuery<RfqReminderTemplate[]>({
-    queryKey: ["/api/rfq-reminder-templates"],
-  });
-
-  const { data: recipients = [] } = useQuery<RfqRecipient[]>({
-    queryKey: ["/api/rfqs", id, "recipients"],
-    enabled: !!id,
-  });
-
-  // One line in the sidebar so you know what is coming without opening the
-  // modal. Only suppliers still awaiting a response are ever chased.
-  const nextReminderLabel = useMemo(() => {
-    const awaiting = recipients.filter(
-      (r) => !r.isExternal && (r.status === "sent" || r.status === "viewed"),
-    );
-    if (awaiting.length === 0) return "No suppliers are awaiting a response.";
-
-    const upcoming = reminderTemplates
-      .filter((t) => t.enabled)
-      .flatMap((t) =>
-        awaiting
-          .map((r) => reminderDueAt(t, { sentAt: r.sentAt, dueDate: rfq?.dueDate }))
-          .filter((d): d is Date => !!d && d > new Date()),
-      )
-      .sort((a, b) => a.getTime() - b.getTime());
-
-    if (upcoming.length === 0) {
-      return `Chasing ${awaiting.length} supplier${awaiting.length === 1 ? "" : "s"} — nothing scheduled.`;
-    }
-    return `Next: ${format(upcoming[0], "d MMM")} to ${awaiting.length} supplier${awaiting.length === 1 ? "" : "s"}.`;
-  }, [recipients, reminderTemplates, rfq?.dueDate]);
-
-  // Owner and project assignment save immediately rather than joining the
-  // dirty-form Save flow — they're registry bookkeeping, not document edits,
-  // and a half-saved owner is worse than no owner.
-  const assignMutation = useMutation({
-    mutationFn: async (patch: { ownerId?: string | null; projectId?: string }) =>
-      apiRequest(`/api/rfqs/${id}`, "PATCH", patch),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/rfqs", id] });
-      queryClient.invalidateQueries({ queryKey: ["/api/rfqs"] });
-      toast({ title: "RFQ updated" });
-    },
-    onError: (error: any) =>
-      toast({ title: "Failed to update", description: error.message, variant: "destructive" }),
-  });
-
-  const { data: estimateItems = [] } = useQuery<EstimateItem[]>({
-    queryKey: ["/api/projects", rfq?.projectId, "estimate-items"],
-    enabled: !!rfq?.projectId,
-  });
-
-  useEffect(() => {
-    if (rfq) {
-      setFormData({
-        title: rfq.title || "",
-        description: rfq.description || "",
-        scope: rfq.scope || "",
-        dueDate: rfq.dueDate ? new Date(rfq.dueDate) : null,
-        deadline: rfq.deadline ? new Date(rfq.deadline) : null,
-        termsTemplateId: rfq.termsTemplateId || "",
-        customTerms: rfq.customTerms || "",
-        internalNotes: rfq.internalNotes || "",
-        isExternal: rfq.isExternal || false,
-        externalNotes: rfq.externalNotes || "",
-        followUpEnabled: rfq.followUpEnabled || false,
-        followUpDaysBefore: rfq.followUpDaysBefore || 3,
-      });
-    }
-  }, [rfq]);
-
-  const updateRfqMutation = useMutation({
-    mutationFn: async (data: Partial<typeof formData>) => {
-      return await apiRequest(`/api/rfqs/${id}`, "PATCH", {
-        ...data,
-        dueDate: data.dueDate?.toISOString(),
-        deadline: data.deadline?.toISOString(),
-      });
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/rfqs", id] });
-      setHasChanges(false);
-      toast({ title: "RFQ saved" });
-    },
-    onError: (error: any) => {
-      toast({ title: "Failed to save", description: error.message, variant: "destructive" });
-    },
-  });
-
-  const createItemMutation = useMutation({
-    mutationFn: async (data: typeof newItem) => {
-      return await apiRequest("/api/rfq-items", "POST", {
-        rfqId: id,
-        description: data.description,
-        quantity: parseFloat(data.quantity) || 0,
-        unit: data.unit,
-        unitPrice: data.unitPrice ? Math.round(parseFloat(data.unitPrice) * 100) : null,
-        costCodeId: data.costCodeId || null,
-        notes: data.notes,
-        displayOrder: items.length,
-      });
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/rfqs", id, "items"] });
-      setShowAddItemDialog(false);
-      setNewItem({ description: "", quantity: "", unit: "each", unitPrice: "", costCodeId: "", notes: "" });
-      toast({ title: "Item added" });
-    },
-  });
-
-  const importItemsMutation = useMutation({
-    mutationFn: async (estimateItemIds: string[]) => {
-      const selectedItems = estimateItems.filter(ei => estimateItemIds.includes(ei.id));
-      const promises = selectedItems.map((ei, index) =>
-        // Field names matter here: this read ei.costCodeId / ei.itemDescription
-        // / ei.unit / ei.unitPrice, none of which exist on estimate_items. Every
-        // import produced a blank description, unit forced to "each" and no
-        // price. The real columns are name / unitType / unitCostExTax, and
-        // costCode is a text code (not an id), so it can't populate costCodeId.
-        apiRequest("/api/rfq-items", "POST", {
-          rfqId: id,
-          estimateItemId: ei.id,
-          description: ei.name || ei.description || "Untitled item",
-          quantity: ei.quantity ?? 0,
-          unit: ei.unitType || null,
-          // estimate_items prices are dollars ex tax (doublePrecision);
-          // rfq_items.unitPrice is cents.
-          unitPrice: ei.unitCostExTax ? dollarsToCents(ei.unitCostExTax) : null,
-          notes: "",
-          displayOrder: items.length + index,
-        })
-      );
-      return Promise.all(promises);
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/rfqs", id, "items"] });
-      setShowImportDialog(false);
-      setSelectedEstimateItems([]);
-      toast({ title: `${selectedEstimateItems.length} items imported` });
-    },
-  });
-
-  // The edit path the page has been missing: editingItem was declared and never
-  // used, and PATCH /api/rfq-items/:id had no client caller at all — so you
-  // could add and delete a line but never fix a typo in one.
-  const updateItemMutation = useMutation({
-    mutationFn: async ({ itemId, data }: { itemId: string; data: typeof newItem }) =>
-      apiRequest(`/api/rfq-items/${itemId}`, "PATCH", {
-        description: data.description,
-        quantity: data.quantity === "" ? null : parseFloat(data.quantity),
-        unit: data.unit || null,
-        unitPrice: data.unitPrice ? Math.round(parseFloat(data.unitPrice) * 100) : null,
-        costCodeId: data.costCodeId || null,
-        notes: data.notes,
-      }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/rfqs", id, "items"] });
-      closeItemDialog();
-      toast({ title: "Item updated" });
-    },
-    onError: (error: any) =>
-      toast({ title: "Failed to update item", description: error.message, variant: "destructive" }),
-  });
-
-  const openItemDialog = (item?: RfqItem) => {
-    if (item) {
-      setEditingItem(item);
-      setNewItem({
-        description: item.description ?? "",
-        quantity: item.quantity != null ? String(item.quantity) : "",
-        unit: item.unit ?? "each",
-        // rfq_items.unitPrice is cents; the form works in dollars.
-        unitPrice: item.unitPrice != null ? (item.unitPrice / 100).toFixed(2) : "",
-        costCodeId: item.costCodeId ?? "",
-        notes: item.notes ?? "",
-      });
-    } else {
-      setEditingItem(null);
-      setNewItem({ description: "", quantity: "", unit: "each", unitPrice: "", costCodeId: "", notes: "" });
-    }
-    setShowAddItemDialog(true);
-  };
-
-  const closeItemDialog = () => {
-    setShowAddItemDialog(false);
-    setEditingItem(null);
-    setNewItem({ description: "", quantity: "", unit: "each", unitPrice: "", costCodeId: "", notes: "" });
-  };
-
-  const deleteItemMutation = useMutation({
-    mutationFn: async (itemId: string) => {
-      return await apiRequest(`/api/rfq-items/${itemId}`, "DELETE");
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/rfqs", id, "items"] });
-      toast({ title: "Item deleted" });
-    },
-  });
-
-  // PDF generation, shared by Preview, Download and Send.
-  //
-  // Was gated on items.length, so an RFQ with a scope but no itemised lines
-  // could never produce a PDF at all — and the blob only existed while Preview
-  // was open, which is why Download sat disabled and Send refused to attach
-  // anything until you had opened the preview first.
-  const buildPdf = useCallback(async (): Promise<Blob | null> => {
-    if (!rfq) return null;
-    setIsGenerating(true);
-    try {
-      return await pdf(
-        <RFQDocument
-          rfq={rfq}
-          items={items}
-          company={{
-            name: companySettings?.companyName || "",
-            abn: companySettings?.abn,
-            email: companySettings?.email,
-            phone: companySettings?.phone,
-          }}
-          project={project ? { name: project.name, address: (project as any).address } : null}
-          brandColor={rfqBrandColor}
-          documentStyle={rfqDocStyle}
-          logoUrl={rfqLogoUrl}
-        />
-      ).toBlob();
-    } catch (error) {
-      console.error("Error generating PDF:", error);
-      toast({ title: "Could not generate the PDF", variant: "destructive" });
-      return null;
-    } finally {
-      setIsGenerating(false);
-    }
-  }, [rfq, items, companySettings, toast]);
-
-  // Render for the inline preview only when it is open. Rendering eagerly on
-  // every page load would make @react-pdf run for every RFQ anyone opens, which
-  // is a lot of work for a panel most visits never expand.
-  useEffect(() => {
-    if (!rfq || !showPreview) return;
-    let isCancelled = false;
-
-    buildPdf().then((blob) => {
-      if (isCancelled || !blob) return;
-      setPdfBlob(blob);
-      if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
-      const url = URL.createObjectURL(blob);
-      pdfUrlRef.current = url;
-      setPdfUrl(url);
-    });
-
-    return () => {
-      isCancelled = true;
-    };
-  }, [buildPdf, rfq, showPreview]);
-
-  // Revoke only when the page goes away — regenerating swaps the URL above, and
-  // revoking on every dependency change killed the live preview.
-  useEffect(() => {
-    return () => {
-      if (pdfUrlRef.current) {
-        URL.revokeObjectURL(pdfUrlRef.current);
-        pdfUrlRef.current = null;
-      }
-    };
-  }, []);
-
-  // Download and Send both build on demand rather than depending on Preview
-  // having been opened first — the old flow left Download disabled and Send
-  // silently refusing to attach anything until you had.
-  const handleDownloadPdf = async () => {
-    if (!rfq) return;
-    const blob = pdfBlob ?? (await buildPdf());
-    if (!blob) return;
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `RFQ-${rfq.rfqNumber}.pdf`;
-    link.click();
-    // Revoke on a delay; revoking immediately can cancel the download.
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
-  };
-
-  const handleSave = () => {
-    updateRfqMutation.mutate(formData);
-  };
-
-  const handleFieldChange = (field: string, value: any) => {
-    setFormData(prev => ({ ...prev, [field]: value }));
-    setHasChanges(true);
-  };
-
-  // The T&C library lives on company_settings.termsTemplates and is edited in
-  // Settings → Terms & Conditions. This selector used to read /api/rfq-templates
-  // — the whole-RFQ template table, an entirely different thing — which is why
-  // picking a template never filled anything in.
-  const termsTemplates = companySettings?.termsTemplates ?? [];
-
-  const handleTermsTemplateChange = (templateId: string) => {
-    if (templateId === "custom") {
-      handleFieldChange("termsTemplateId", "");
-      return;
-    }
-    handleFieldChange("termsTemplateId", templateId);
-    const template = termsTemplates.find((t) => t.id === templateId);
-    if (template) {
-      handleFieldChange("customTerms", template.content);
-    }
-  };
-
-  const formatDate = (date: Date | string | null | undefined) => {
-    if (!date) return "Not set";
-    const d = typeof date === "string" ? new Date(date) : date;
-    return format(d, "MMM d, yyyy");
-  };
-
-  const goBack = () => {
-    setLocation("/rfqs");
-  };
-
-  if (rfqLoading || itemsLoading) {
-    return (
-      <div className="flex items-center justify-center h-full">
-        <Loader2 className="w-8 h-8 animate-spin text-muted-foreground" />
-      </div>
-    );
-  }
-
-  if (!rfq) {
-    return (
-      <div className="flex flex-col items-center justify-center h-full gap-4">
-        <AlertCircle className="w-12 h-12 text-muted-foreground" />
-        <p className="text-muted-foreground">RFQ not found</p>
-        <Button variant="outline" onClick={goBack}>
-          <ArrowLeft className="w-4 h-4 mr-2" />
-          Back to RFQs
-        </Button>
-      </div>
-    );
-  }
-
-  const quotedTotals = quotes.map((q) => q.totalAmount).filter((n) => n > 0);
-  const lowestQuote = quotedTotals.length ? Math.min(...quotedTotals) : null;
-  const headerStrip = [
-    { label: "Response due", value: formData.dueDate ? format(new Date(formData.dueDate), "d MMM yyyy") : "—" },
-    { label: "Work deadline", value: formData.deadline ? format(new Date(formData.deadline), "d MMM yyyy") : "—" },
-    { label: "Quotes", value: String(quotes.length) },
-    { label: "Your estimate ex GST", value: itemsTotalCents > 0 ? formatCents(itemsTotalCents) : "—" },
-  ];
-  const hbtn = "h-7 px-2.5 text-xs border rounded-md flex items-center gap-1 whitespace-nowrap flex-shrink-0";
-  const hbtnPrimary = `${hbtn} bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2`;
-  const hbtnQuiet = `${hbtn} bg-card hover-elevate active-elevate-2`;
+function QuoteRow({ row, view, open, onToggle, onOpen, onAccept, onLog }: {
+  row: SupplierRfq; view: RfqView; open: boolean; onToggle: () => void; onOpen: () => void; onAccept: () => void; onLog: () => void;
+}) {
+  const f = view.figures;
+  const isLowest = row === f.lowest;
+  const diff = row.exGst !== null && f.estimate !== null ? row.exGst - f.estimate : null;
+  const Chevron = open ? ChevronDown : ChevronRight;
+  const quiet = "hover:bg-[hsl(var(--sheet-band))]";
+  const action = canAccept(row, f) ? (
+    <button
+      type="button" onClick={onAccept} data-testid={`button-accept-${row.key}`}
+      className={cn("rounded-md px-3 py-1.5 text-[13px] font-medium", isLowest ? "bg-primary text-primary-foreground hover:bg-primary/90" : quiet)}
+    >
+      Accept
+    </button>
+  ) : !row.quote && !f.awarded ? (
+    <button type="button" onClick={onLog} data-testid={`button-log-${row.key}`} className={cn("whitespace-nowrap rounded-md px-3 py-1.5 text-[13px] text-muted-foreground hover:text-foreground", quiet)}>
+      Log quote
+    </button>
+  ) : null;
 
   return (
-    <div className="flex h-full flex-col" data-testid="page-rfq-detail">
-      {/* ── Header ── same document header as the PO and variation pages. */}
-      {/* Shared detail frame: header and cards share one 1280px column. */}
-      <DetailFrame
-        data-testid="rfq-frame"
-        header={
-          <>
-        <DocumentHeader
-          backTo="/rfqs"
-          projectId={rfq.projectId}
-          title={rfq.rfqNumber}
-          status={
-            <div className="flex items-center gap-1.5 flex-shrink-0">
-              <StatusBadge
-                status={rfq.status}
-                label={RFQ_STATUS_LABEL[rfq.status] ?? rfq.status}
-                tone={rfq.status === "confirmed" ? "success" : undefined}
+    <div className="border-b border-[hsl(var(--sheet-border))]" data-testid={`quote-row-${row.key}`}>
+      <div className={cn("items-center gap-2 py-2.5 sm:grid", QUOTE_COLS)}>
+        {/* On a phone the button is the whole row; from sm up its cells join the grid. */}
+        <button type="button" onClick={onToggle} aria-expanded={open} className="flex w-full items-start gap-2 text-left sm:contents" data-testid={`quote-toggle-${row.key}`}>
+          <span className="flex min-w-0 flex-1 items-start gap-1.5 text-left">
+            <Chevron className="mt-[3px] h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
+            <span className="min-w-0">
+              <span className="flex flex-wrap items-baseline gap-x-2 text-sm font-medium">
+                <span className="min-w-0 break-words">{row.name}</span>
+                {isLowest && f.quoted > 1 && <span className="whitespace-nowrap text-xs font-normal text-[hsl(var(--mdt-on))]">Lowest</span>}
+              </span>
+              <SupplierStatusDot status={row.status} className="mt-0.5 text-xs text-muted-foreground sm:hidden" />
+            </span>
+          </span>
+          <span className="flex-shrink-0 text-right">
+            {row.exGst === null ? <span className="text-muted-foreground">—</span> : <span className="text-base font-semibold tabular-nums">{money(row.exGst)}</span>}
+            {row.exGst !== null && <span className="block text-xs text-muted-foreground sm:hidden">ex GST{diff !== null && <> · <VsEstimate diff={diff} /></>}</span>}
+          </span>
+          <span className="hidden text-right text-[13px] sm:block"><VsEstimate diff={diff} /></span>
+          <span className="hidden pl-4 text-left text-[13px] sm:block"><SupplierStatusDot status={row.status} /></span>
+        </button>
+        <span className="hidden text-right sm:block">{action}</span>
+      </div>
+      {open && (
+        <div className="pb-4 pl-5 sm:pr-24" data-testid={`quote-details-${row.key}`}>
+          <QuoteFacts row={row} />
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+            <button type="button" onClick={onOpen} className="text-xs font-medium hover:underline" data-testid={`link-supplier-${row.key}`}>Open supplier RFQ ↗</button>
+            <span className="sm:hidden">{action}</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Shows a figure; click to type one, or go back to the lines' total. */
+function EstimateField({ view, onSave }: { view: RfqView; onSave: (cents: number | null) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState<number | null>(null);
+  const { estimate } = view.figures;
+  const start = estimate === null ? null : centsToDollars(estimate);
+  if (editing) return (
+    <NumericInput
+      autoFocus value={value} onCommit={setValue} min={0} decimals={2} className="h-7 w-28 rounded border border-input bg-transparent px-1.5 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring" aria-label="Estimate ex GST" data-testid="input-estimate"
+      onBlur={() => { setEditing(false); if (value !== start) onSave(value === null ? null : dollarsToCents(value)); }}
+      onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+    />
+  );
+  return (
+    <>
+      <button type="button" className={QUIET_FIELD} onClick={() => { setValue(start); setEditing(true); }} data-testid="field-estimate">
+        {estimate === null ? <span className="text-muted-foreground">Add estimate</span> : <span className="tabular-nums">{money(estimate)}</span>}
+      </button>
+      {view.rfq.estimateExGst !== null && view.itemsTotal > 0 && view.itemsTotal !== estimate && (
+        <button type="button" className="block text-left text-xs text-muted-foreground hover:text-foreground" onClick={() => onSave(null)}>Use scope total, {formatCents(view.itemsTotal)}</button>
+      )}
+    </>
+  );
+}
+
+/** Text that saves when you leave it, and never loses what you're typing to a refresh. */
+function useBlurSave(saved: string, save: (v: string, reset: () => void) => void) {
+  const [value, setValue] = useState(saved);
+  const focused = useRef(false);
+  useEffect(() => { if (!focused.current) setValue(saved); }, [saved]);
+  return {
+    value,
+    onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => setValue(e.target.value),
+    onFocus: () => { focused.current = true; },
+    onBlur: () => { focused.current = false; if (value.trim() !== saved.trim()) save(value.trim(), () => setValue(saved)); },
+  };
+}
+
+export default function RFQDetail() {
+  const { id, projectId } = useParams<{ id: string; projectId?: string }>();
+  const { view, isLoading } = useRfqBundle(id);
+  useRfqCrumbs(projectId, view?.rfq);
+  if (!view) return <RfqMissing loading={isLoading} back={rfqListPath(projectId)} />;
+  return <RfqPage key={view.rfq.id} view={view} inProject={projectId} />;
+}
+
+type DialogId = "send" | "preview" | "reminders" | "terms" | "delete" | "chase";
+
+function RfqPage({ view, inProject }: { view: RfqView; inProject?: string }) {
+  const { rfq, items, rows, figures } = view;
+  const [, navigate] = useLocation();
+  const { toast } = useToast();
+  const { render, settings, project, ready } = useRfqDocument(rfq.projectId);
+  const trades = useTradeNames();
+  const stages = useStageNames(rfq.projectId);
+  const { data: team = [] } = useQuery<AssignablePerson[]>({ queryKey: ["/api/users/assignable"] });
+  const { data: projects = [] } = useQuery<Project[]>({ queryKey: ["/api/projects"] });
+  const { data: reminders = [] } = useQuery<RfqReminderTemplate[]>({ queryKey: ["/api/rfq-reminder-templates"] });
+
+  const [opened, setOpened] = useState<Set<string>>(new Set());
+  const [accepting, setAccepting] = useState<AcceptTarget | null>(null);
+  const [logging, setLogging] = useState<LogQuoteTarget | null>(null);
+  const [dialog, setDialog] = useState<DialogId | null>(null);
+  const showing = (d: DialogId) => ({ open: dialog === d, onOpenChange: (o: boolean) => setDialog(o ? d : null) });
+  const [previewFor, setPreviewFor] = useState("");
+  const [building, setBuilding] = useState(false);
+  const [termsDraft, setTermsDraft] = useState("");
+
+  const failed = (title: string) => (e: any) => { toast({ title, description: e?.message, variant: "destructive" }); };
+  const patch = useMutation({
+    mutationFn: (body: Record<string, unknown>) => apiRequest(`/api/rfqs/${rfq.id}`, "PATCH", body),
+    onSettled: refreshRfqs, onError: failed("Couldn't save"),
+  });
+  const save = (body: Record<string, unknown>) => patch.mutate(body);
+  // An RFQ needs a title, so clearing it puts the old one back.
+  const title = useBlurSave(rfq.title, (v, reset) => (v ? save({ title: v }) : reset()));
+  const notes = useBlurSave(rfq.internalNotes ?? "", (v) => save({ internalNotes: v || null }));
+
+  const addSupplier = useMutation({
+    mutationFn: (s: PickedSupplier) => apiRequest("/api/rfq-recipients", "POST", {
+      rfqId: rfq.id, supplierId: s.supplierId, supplierName: s.supplierName, supplierEmail: s.supplierEmail, isExternal: rfq.isExternal || !s.supplierEmail,
+    }),
+    onSuccess: (_r, s) => { toast({ title: `${s.supplierName} added` }); },
+    onSettled: refreshRfqs, onError: failed("Couldn't add the supplier"),
+  });
+  // Moves the suppliers nothing has happened with yet; the rest stay as they are.
+  const trackOnly = useMutation({
+    mutationFn: async (on: boolean) => {
+      await apiRequest(`/api/rfqs/${rfq.id}`, "PATCH", { isExternal: on });
+      const move = rows.filter((r) => r.recipient && !r.quote && !r.recipient.sentAt && r.recipient.status === "not_sent" && r.recipient.isExternal !== on && (on || r.recipient.supplierEmail));
+      await Promise.all(move.map((r) => apiRequest(`/api/rfq-recipients/${r.recipient!.id}`, "PATCH", { isExternal: on })));
+    },
+    onSettled: refreshRfqs, onError: failed("Couldn't change how it's sent"),
+  });
+  const archive = useMutation({
+    mutationFn: (archived: boolean) => apiRequest("/api/rfqs/archive", "POST", { ids: [rfq.id], archived }),
+    onSuccess: (_r, archived) => { toast({ title: archived ? "RFQ archived" : "RFQ restored" }); },
+    onSettled: refreshRfqs, onError: failed("Couldn't archive"),
+  });
+  const remove = useMutation({
+    mutationFn: () => apiRequest(`/api/rfqs/${rfq.id}`, "DELETE"),
+    onSuccess: () => { navigate(rfqListPath(inProject)); refreshRfqs(); toast({ title: "RFQ deleted" }); },
+    onError: failed("Couldn't delete"),
+  });
+
+  const accept = (row: SupplierRfq) => setAccepting({ rfq, row, estimate: figures.estimate, projectName: project?.name });
+  const log = (key?: string) => setLogging({ rfqs: [{ id: rfq.id, number: rfq.rfqNumber, title: rfq.title, rows }], key });
+  const toggle = (key: string) => setOpened((s) => {
+    const next = new Set(s);
+    next.has(key) ? next.delete(key) : next.add(key);
+    return next;
+  });
+  const edit = () => navigate(`${rfqPath(rfq.id, inProject)}/edit`);
+
+  // Cheapest first, then whoever hasn't priced it.
+  const price = (r: SupplierRfq) => r.exGst ?? Number.MAX_SAFE_INTEGER;
+  const sorted = [...rows].sort((a, b) => price(a) - price(b) || a.name.localeCompare(b.name));
+  const lowest = figures.lowest && canAccept(figures.lowest, figures) ? figures.lowest : null;
+  const waiting = rows.filter(canChase);
+  const terms = rfqTerms(rfq, settings);
+  const templates = settings?.termsTemplates ?? [];
+
+  const nextChase = (() => {
+    if (!waiting.length) return "Nobody to chase";
+    if (!rfq.followUpEnabled) return "Off";
+    const now = Date.now();
+    const next = reminders.filter((t) => t.enabled)
+      .flatMap((t) => waiting.map((r) => reminderDueAt(t, { sentAt: r.recipient!.sentAt, dueDate: rfq.dueDate })))
+      .filter((d): d is Date => !!d && d.getTime() > now)
+      .sort((a, b) => a.getTime() - b.getTime())[0];
+    return next ? `Next chase ${formatRfqMoment(next)}` : "No more chases scheduled";
+  })();
+
+  // ── document ──
+  const copies = rows.filter((r) => r.recipient);
+  const copy = copies.find((r) => r.key === previewFor) ?? copies[0];
+  const token = copy?.recipient && !copy.recipient.portalTokenRevoked ? copy.recipient.portalToken : null;
+  const document_ = () => render(rfq, items, copy?.recipient, token ? `${window.location.origin}/portal/rfq/${token}` : null);
+  const downloadPdf = async () => {
+    setBuilding(true);
+    try {
+      const { pdf } = await import("@react-pdf/renderer");
+      const url = URL.createObjectURL(await pdf(document_()).toBlob());
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${rfq.rfqNumber}.pdf`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    } catch (e) {
+      failed("Couldn't make the PDF")(e);
+    } finally {
+      setBuilding(false);
+    }
+  };
+
+  const ArchiveIcon = rfq.archivedAt ? ArchiveRestore : Archive;
+  const taken = new Set(rows.map((r) => r.recipient?.supplierId).filter((x): x is string => !!x));
+
+  return (
+    <div className="mdt-scope flex h-full min-h-0 flex-col" data-testid="page-rfq-detail">
+      <RfqBar back={rfqListPath(inProject)} label={rfq.rfqNumber}>
+        <button type="button" className={barButton} disabled={!ready} onClick={() => setDialog("preview")} data-testid="button-preview-pdf">Preview</button>
+        <button type="button" className={barButton} disabled={!ready || building} onClick={downloadPdf} data-testid="button-download-pdf">
+          {building ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-label="Making the PDF" /> : "PDF"}
+        </button>
+        <button type="button" className={cn(barButton, "hidden sm:block")} onClick={() => setDialog("send")} data-testid="button-send-rfq">Send</button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild><button type="button" className={barButton} aria-label="More" data-testid="button-more"><MoreHorizontal className="h-4 w-4" /></button></DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onClick={edit}><Pencil className="mr-2 h-4 w-4" />Edit RFQ</DropdownMenuItem>
+            {rfq.isDraft && <DropdownMenuItem onClick={() => save({ isDraft: false })} data-testid="menu-mark-out"><Check className="mr-2 h-4 w-4" />Mark as out for quote</DropdownMenuItem>}
+            <DropdownMenuItem onClick={() => setDialog("chase")}><Send className="mr-2 h-4 w-4" />Send chase</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setDialog("reminders")}><Bell className="mr-2 h-4 w-4" />Chase settings</DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => archive.mutate(!rfq.archivedAt)}><ArchiveIcon className="mr-2 h-4 w-4" />{rfq.archivedAt ? "Restore" : "Archive"}</DropdownMenuItem>
+            <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setDialog("delete")}><Trash2 className="mr-2 h-4 w-4" />Delete</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </RfqBar>
+
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="lg:flex lg:min-h-full">
+          <main className="min-w-0 flex-1 space-y-8 px-4 py-5 sm:px-9 sm:py-8">
+            <div className="space-y-4">
+              <AutoTextarea
+                {...title} minRows={1} maxRows={4} aria-label="Title" data-testid="input-title"
+                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }}
+                className="min-h-0 resize-none rounded-none border-0 bg-transparent p-0 text-xl font-bold leading-7 shadow-none focus-visible:ring-0 sm:text-[26px] sm:leading-[34px] md:text-[26px]"
               />
-              {rfq.isExternal && (
-                <Badge variant="outline" className="text-xs gap-1">
-                  <ExternalLink className="w-3 h-3" />
-                  External
-                </Badge>
-              )}
-            </div>
-          }
-          context={[formData.title, project?.name].filter(Boolean).join(" · ") || null}
-          strip={headerStrip}
-          headline={lowestQuote !== null ? { label: "Lowest quote", value: formatCents(lowestQuote) } : undefined}
-          data-testid="header-rfq"
-          actions={
-            <>
-              <button
-                type="button"
-                onClick={() => setShowPreview(!showPreview)}
-                className={hbtnQuiet}
-                data-testid="button-preview-pdf"
-              >
-                {showPreview ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-                <span>{showPreview ? "Hide preview" : "Preview"}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleDownloadPdf}
-                disabled={isGenerating}
-                className={hbtnQuiet}
-                data-testid="button-download-pdf"
-              >
-                <Download className="w-3 h-3" />
-                <span>PDF</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowSendDialog(true)}
-                className={hbtnQuiet}
-                data-testid="button-send-rfq"
-              >
-                <Send className="w-3 h-3" />
-                <span>Send</span>
-              </button>
-            </>
-          }
-          primaryAction={
-            /* Filled only when there is something to save. */
-            <button
-              type="button"
-              onClick={handleSave}
-              disabled={updateRfqMutation.isPending || !hasChanges}
-              className={hasChanges ? hbtnPrimary : `${hbtn} border-border text-muted-foreground bg-card cursor-default`}
-              data-testid="button-save"
-            >
-              {updateRfqMutation.isPending ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />}
-              <span>{hasChanges ? "Save Changes" : "Saved"}</span>
-            </button>
-          }
-        />
-          </>
-        }
-      >
-          {/* ── The request ── */}
-          <DocumentCard>
-            <DocumentSection title="Details" role="manual" collapsible={false} data-testid="section-rfq-info">
-              <div className="px-3.5 pb-3">
-
-            <div className="pt-3 space-y-3">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <Label className="text-xs text-muted-foreground">Title</Label>
-                  <Input
-                    value={formData.title}
-                    onChange={(e) => handleFieldChange("title", e.target.value)}
-                    placeholder="What are you asking for?"
-                    className={EDITORIAL_INPUT}
-                    data-testid="input-rfq-title"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label className="text-xs text-muted-foreground">Project</Label>
-                  <div className="h-8 flex items-center gap-2 text-sm border-b border-transparent">
-                    {project ? (
-                      <>
-                        <ProjectIcon
-                          icon={project.icon || "Briefcase"}
-                          color={project.color}
-                          className="w-3.5 h-3.5 flex-shrink-0"
-                        />
-                        <span className="truncate">{project.name}</span>
-                      </>
-                    ) : (
-                      // Registry RFQs legitimately have no job yet.
-                      <span className="text-muted-foreground/60 italic">General enquiry</span>
-                    )}
-                  </div>
-                </div>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <DateField
-                  label="Response Due"
-                  value={formData.dueDate}
-                  placeholder="Set due date"
-                  icon={<CalendarIcon className="w-4 h-4 mr-2 text-muted-foreground" />}
-                  onChange={(date) => handleFieldChange("dueDate", date)}
-                />
-                <DateField
-                  label="Work Deadline"
-                  value={formData.deadline}
-                  placeholder="Set deadline"
-                  icon={<Clock className="w-4 h-4 mr-2 text-muted-foreground" />}
-                  onChange={(date) => handleFieldChange("deadline", date)}
-                />
-              </div>
+              <Stats view={view} />
             </div>
 
-            {/* Description — collapsible sub-section */}
-            <div className="mt-3 border-t border-border/50">
-              <button
-                type="button"
-                onClick={() => setDescOpen((o) => !o)}
-                className="h-7 w-full flex items-center gap-1.5 hover-elevate"
-              >
-                {descOpen
-                  ? <ChevronDown className="w-3 h-3 text-muted-foreground flex-shrink-0" />
-                  : <ChevronRight className="w-3 h-3 text-muted-foreground flex-shrink-0" />}
-                <span className="text-xs text-muted-foreground">Description</span>
-              </button>
-              {descOpen && (
-                <div className="pb-1">
-                  <Textarea
-                    value={formData.description}
-                    onChange={(e) => handleFieldChange("description", e.target.value)}
-                    placeholder="Brief description of the request..."
-                    className={cn("min-h-[60px]", EDITORIAL_TEXTAREA)}
-                    data-testid="input-description"
-                  />
-                </div>
-              )}
-            </div>
-
-        
-              </div>
-            </DocumentSection>
-            <DocumentSection title="Owner & chasing" role="meta" collapsible={false} divider={false} data-testid="section-rfq-owner">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 px-3.5 pb-3.5">
-                <div className="space-y-1.5" data-testid="block-rfq-owner">
-                  <Label className="text-xs text-muted-foreground">Owner</Label>
-
-        <div className="pt-2 space-y-3">
-          <div className="space-y-1.5">
-            <Select
-              value={rfq.ownerId ?? UNASSIGNED}
-              onValueChange={(value) =>
-                assignMutation.mutate({ ownerId: value === UNASSIGNED ? null : value })
-              }
-            >
-              <SelectTrigger className="h-7 text-xs" data-testid="select-rfq-owner">
-                <SelectValue placeholder="Unassigned" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={UNASSIGNED}>Unassigned</SelectItem>
-                {teamUsers.map((user) => (
-                  <SelectItem key={user.id} value={user.id}>
-                    {`${user.firstName ?? ""} ${user.lastName ?? ""}`.trim() || user.email}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <p className="text-data text-muted-foreground">Who is chasing this</p>
-          </div>
-
-          <div className="space-y-1.5">
-            {rfq.projectId ? null : (
-              // Attach-once: a general enquiry can be pulled into a job when the
-              // job becomes real, but an RFQ suppliers have already quoted
-              // against is never re-parented.
-              <Select
-                value={UNASSIGNED}
-                onValueChange={(value) => {
-                  if (value !== UNASSIGNED) assignMutation.mutate({ projectId: value });
-                }}
-              >
-                <SelectTrigger className="h-7 text-xs" data-testid="select-rfq-project">
-                  <SelectValue placeholder="General — no project" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={UNASSIGNED}>General — no project</SelectItem>
-                  {projects.map((project) => (
-                    <SelectItem key={project.id} value={project.id}>
-                      {project.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            )}
-          </div>
-        </div>
-      
-                </div>
-                <div className="space-y-1.5" data-testid="block-rfq-track-only">
-                  <div className="flex items-center justify-between gap-2">
-                    <Label className="text-xs text-muted-foreground">Track only — sent outside Morada</Label>
-                    <Switch
-            checked={formData.isExternal}
-            onCheckedChange={(checked) => handleFieldChange("isExternal", checked)}
-          />
-                  </div>
-
-            {formData.isExternal && (
-              <div className="p-3">
-                <Textarea
-                  value={formData.externalNotes}
-                  onChange={(e) => handleFieldChange("externalNotes", e.target.value)}
-                  placeholder="Where was this RFQ sent? (email, phone, etc.)"
-                  className={cn("min-h-[60px]", EDITORIAL_TEXTAREA)}
-                />
-              </div>
-            )}
-      
-                </div>
-                <div className="space-y-1.5" data-testid="block-rfq-reminders">
-                  <div className="flex items-center justify-between gap-2">
-                    <Label className="text-xs text-muted-foreground">Chase suppliers who go quiet</Label>
-                    <Switch
-            checked={formData.followUpEnabled}
-            onCheckedChange={(checked) => handleFieldChange("followUpEnabled", checked)}
-            aria-label="Chase suppliers who haven't responded"
-          />
-                  </div>
-
-        <div className="p-3 space-y-2">
-          {formData.followUpEnabled ? (
-            <>
-              <p className="text-data text-muted-foreground">
-                {nextReminderLabel}
-              </p>
-              {/* The schedule and wording are company-level — every RFQ chases
-                  the same way, so this is a link to the shared settings rather
-                  than a per-RFQ copy of them. */}
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-6 text-xs w-full"
-                onClick={() => setShowRemindersDialog(true)}
-                data-testid="button-manage-reminders"
-              >
-                <Bell className="w-3 h-3 mr-1" />
-                Manage reminders
-              </Button>
-            </>
-          ) : (
-            <p className="text-data text-muted-foreground">
-              Suppliers who don't respond won't be chased.
-            </p>
-          )}
-        </div>
-      
-                </div>
-              </div>
-            </DocumentSection>
-          </DocumentCard>
-
-          {/* Suppliers — the main event. One row per request, each with its own state. */}
-          <RfqRecipientsPanel rfqId={rfq.id} quotes={quotes} />
-
-          {/* ── What suppliers are pricing ── */}
-          <DocumentCard>
-            <DocumentSection
-              title="Scope of Work"
-              role="client"
-              defaultOpen
-              summary={formData.scope?.trim() ? undefined : "Not written yet"}
-              data-testid="section-scope"
-            >
-              <div className="px-3.5 pb-3">
-                <Textarea
-                  value={formData.scope}
-                  onChange={(e) => handleFieldChange("scope", e.target.value)}
-                  placeholder="Detailed scope including specifications, quantities, delivery requirements..."
-                  className={cn("min-h-[80px]", EDITORIAL_TEXTAREA)}
-                  data-testid="input-scope"
-                />
-
-              </div>
-            </DocumentSection>
-            <DocumentSection
-              title="Line Items"
-              role="supplier"
-              count={items.length}
-              summary={itemsTotalCents > 0 ? `Your estimate ${formatCents(itemsTotalCents)} ex GST` : undefined}
-              defaultOpen
-              actions={
+            <Section
+              title="Quotes" testId="section-quotes"
+              actions={!figures.awarded && (
                 <>
-                  {estimateItems.length > 0 && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => setShowImportDialog(true)}
-                      className="h-6 px-1.5 text-xs font-medium text-primary rounded hover:bg-primary/10 hover:text-primary"
-                      data-testid="button-import-items"
-                    >
-                      <FileText className="w-3 h-3 mr-1" />
-                      Import from estimate
-                    </Button>
-                  )}
+                  <button type="button" className={textButton} onClick={() => log()} data-testid="button-log-quote">+ Log quote</button>
+                  <SupplierPicker trade={rfq.trade} taken={taken} onPick={(s) => addSupplier.mutate(s)} trigger={<button type="button" className={textButton} data-testid="button-add-supplier">+ Add supplier</button>} />
                 </>
-              }
-              data-testid="section-line-items"
-            >
-            
-            {items.length === 0 ? (
-              <EmptyState
-                variant="inline"
-                title="No line items yet"
-                description="Add items or import from the estimate."
-                className="py-8"
-              />
-            ) : (
-              <Table>
-                {/* Type scale, hairline rules and hover-revealed row actions
-                    all match components/LineItemsTable, so the RFQ schedule and
-                    the allowance tables read as the same control. */}
-                <TableHeader>
-                  <TableRow className="hover:bg-transparent border-b border-border">
-                    <TableHead className="h-auto py-2 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">Cost Code</TableHead>
-                    <TableHead className="h-auto py-2 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">Description</TableHead>
-                    <TableHead className="h-auto py-2 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground w-20 text-right">Qty</TableHead>
-                    <TableHead className="h-auto py-2 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground w-16">Unit</TableHead>
-                    <TableHead className="h-auto py-2 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground w-24 text-right">Unit Ex</TableHead>
-                    <TableHead className="h-auto py-2 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground w-24 text-right">Unit Inc</TableHead>
-                    <TableHead className="h-auto py-2 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground w-24 text-right">Total Ex</TableHead>
-                    <TableHead className="h-auto py-2 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground w-24 text-right">Total Inc</TableHead>
-                    <TableHead className="h-auto py-2 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground w-10"></TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {items.map((item) => {
-                    const costCode = costCodes.find(cc => cc.id === item.costCodeId);
-                    const qty = item.quantity ? parseFloat(item.quantity.toString()) : 0;
-                    // Stay in cents: rounding dollars per row and summing them
-                    // drifts against the same figure computed from the total.
-                    const totalCents = Math.round(qty * (item.unitPrice ?? 0));
-                    return (
-                      <TableRow
-                        key={item.id}
-                        className="group border-b border-border hover:bg-muted/40 cursor-pointer"
-                        onClick={() => openItemDialog(item)}
-                      >
-                        <TableCell className="py-2 text-xs text-muted-foreground">
-                          {costCode ? `${costCode.code}` : "-"}
-                        </TableCell>
-                        <TableCell className="py-2 text-xs">
-                          {item.description}
-                        </TableCell>
-                        <TableCell className="py-2 text-xs text-right tabular-nums">
-                          {qty > 0 ? qty.toFixed(2) : "-"}
-                        </TableCell>
-                        <TableCell className="py-2 text-xs">{item.unit || "-"}</TableCell>
-                        <TableCell className="py-2 text-xs text-right tabular-nums">
-                          {item.unitPrice ? formatCents(item.unitPrice) : "-"}
-                        </TableCell>
-                        <TableCell className="py-2 text-xs text-right tabular-nums text-muted-foreground">
-                          {item.unitPrice ? formatCents(incGstFromEx(item.unitPrice)) : "-"}
-                        </TableCell>
-                        <TableCell className="py-2 text-xs text-right font-medium tabular-nums">
-                          {totalCents > 0 ? formatCents(totalCents) : "-"}
-                        </TableCell>
-                        <TableCell className="py-2 text-xs text-right font-medium tabular-nums text-muted-foreground">
-                          {totalCents > 0 ? formatCents(incGstFromEx(totalCents)) : "-"}
-                        </TableCell>
-                        <TableCell className="py-2" onClick={(e) => e.stopPropagation()}>
-                          <div className="flex items-center justify-end gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-                            <Button
-                              size="icon"
-                              variant="ghost"
-                              className="h-6 w-6"
-                              onClick={() => openItemDialog(item)}
-                              title="Edit item"
-                              data-testid={`button-edit-item-${item.id}`}
-                            >
-                              <Pencil className="w-3 h-3 text-muted-foreground" />
-                            </Button>
-                            <Button
-                              size="icon"
-                              variant="ghost"
-                              className="h-6 w-6"
-                              onClick={() => deleteItemMutation.mutate(item.id)}
-                              title="Delete item"
-                              data-testid={`button-delete-item-${item.id}`}
-                            >
-                              <Trash2 className="w-3 h-3 text-destructive" />
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                  {/* Inline add row, aligned to the columns — the same
-                      affordance LineItemsTable uses, rather than only a button
-                      floating in the sub-header. */}
-                  <TableRow
-                    className="border-b border-border hover:bg-muted/40 cursor-pointer"
-                    onClick={() => openItemDialog()}
-                    data-testid="row-add-line-item"
-                  >
-                    <TableCell colSpan={9} className="py-2">
-                      <span className="text-xs font-medium flex items-center gap-1.5 text-primary">
-                        <Plus className="h-3.5 w-3.5" /> Add line
-                      </span>
-                    </TableCell>
-                  </TableRow>
-                  {items.length > 0 && items.some(i => i.unitPrice) && (
-                    <TableRow className="hover:bg-transparent border-0">
-                      <TableCell colSpan={6} className="pt-2 text-xs font-semibold text-right">
-                        Your estimate:
-                      </TableCell>
-                      <TableCell className="pt-2 text-xs font-semibold text-right tabular-nums">
-                        {formatCents(itemsTotalCents)}
-                      </TableCell>
-                      <TableCell className="pt-2 text-xs font-semibold text-right tabular-nums text-muted-foreground">
-                        {formatCents(incGstFromEx(itemsTotalCents))}
-                      </TableCell>
-                      <TableCell className="border-0" />
-                    </TableRow>
-                  )}
-                </TableBody>
-              </Table>
-            )}
-
-            </DocumentSection>
-            <DocumentSection
-              title="Terms & Conditions"
-              role="client"
-              open={!tcCollapsed}
-              onOpenChange={(o) => setTcCollapsed(!o)}
-              summary={formData.customTerms?.trim() ? undefined : "None"}
-              actions={
-                <Select
-              value={formData.termsTemplateId || "custom"}
-              onValueChange={handleTermsTemplateChange}
-            >
-              <SelectTrigger className="w-[140px] h-6 text-xs">
-                <SelectValue placeholder="Select template" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="custom">Custom</SelectItem>
-                {termsTemplates.map((template) => (
-                  <SelectItem key={template.id} value={template.id}>
-                    {template.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-              }
-              data-testid="section-terms"
-            >
-
-            <div>
-              {(
-                <div className="p-3">
-                  <Textarea
-                    value={formData.customTerms}
-                    onChange={(e) => handleFieldChange("customTerms", e.target.value)}
-                    placeholder="Terms and conditions to include in the RFQ..."
-                    className={cn("min-h-[80px]", EDITORIAL_TEXTAREA)}
-                    data-testid="input-terms"
-                  />
-                </div>
               )}
-            </div>
-
-        
-            </DocumentSection>
-            <DocumentSection
-              title="Attachments"
-              role="meta"
-              count={rfq.attachmentUrls?.length ?? 0}
-              open={!attachCollapsed}
-              onOpenChange={(o) => setAttachCollapsed(!o)}
-              divider={false}
-              data-testid="section-attachments"
             >
-
-          <RfqAttachments rfq={rfq} />
-        
-            </DocumentSection>
-          </DocumentCard>
-
-          {/* ── What came back ── */}
-          <DocumentCard>
-            <DocumentSection
-              title="Quotes Received"
-              role="supplier"
-              count={quotes.length}
-              summary={lowestQuote !== null ? `Lowest ${formatCents(lowestQuote)}` : undefined}
-              defaultOpen={quotes.length > 0}
-              isEmpty={quotes.length === 0}
-              actions={
-                <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => setShowUploadQuoteDialog(true)}
-              className="h-6 px-1.5 text-xs font-medium text-primary rounded hover:bg-primary/10 hover:text-primary"
-              data-testid="button-upload-quote"
-            >
-              <Upload className="w-3 h-3 mr-1" />
-              Upload quote
-            </Button>
-              }
-              emptyAction={
-                <button
-                  type="button"
-                  onClick={() => setShowUploadQuoteDialog(true)}
-                  className="text-xs font-medium text-primary hover:underline"
-                  data-testid="button-upload-quote-empty"
-                >
-                  + Upload quote
-                </button>
-              }
-              divider={false}
-              data-testid="section-quotes"
-            >
-
-            {quotes.length === 0 ? (
-              <EmptyState variant="inline" title="No quotes received yet" className="py-8" />
-            ) : (
-              <QuoteComparisonView rfqId={rfq.id} quotes={quotes} rfq={rfq} />
-            )}
-        
-            </DocumentSection>
-          </DocumentCard>
-
-          {/* ── Team only ── */}
-          <DocumentCard>
-            <DocumentSection
-              title="Internal Notes"
-              role="meta"
-              defaultOpen={!!formData.internalNotes?.trim()}
-              summary="Only your team sees these"
-              data-testid="section-internal-notes"
-            >
-
-            <div className="p-3">
-              <Textarea
-                value={formData.internalNotes}
-                onChange={(e) => handleFieldChange("internalNotes", e.target.value)}
-                placeholder="Notes for your team..."
-                className={cn("min-h-[80px]", EDITORIAL_TEXTAREA)}
-                data-testid="input-internal-notes"
-              />
-            </div>
-      
-            </DocumentSection>
-            <DocumentSection title="Activity" role="meta" divider={false} data-testid="section-activity">
-
-        <RfqActivityFeed rfq={rfq} quotes={quotes} />
-      
-            </DocumentSection>
-          </DocumentCard>
-
-          {showPreview && (
-            <DocumentCard>
-              <DocumentSection title="PDF Preview" role="client" collapsible={false} divider={false} summary="What the supplier receives" data-testid="section-pdf-preview">
-
-              {isGenerating ? (
-                <div className="flex items-center justify-center h-[500px] bg-muted/20">
-                  <Loader2 className="w-8 h-8 animate-spin text-muted-foreground" />
-                </div>
-              ) : pdfUrl ? (
-                <iframe
-                  src={pdfUrl}
-                  className="w-full h-[500px]"
-                  title="RFQ PDF Preview"
-                />
+              {rows.length === 0 ? (
+                <p className="border-y border-[hsl(var(--sheet-border))] py-6 text-[13px] text-muted-foreground">No suppliers yet. Add the ones you want to price this, or log a quote you already have.</p>
               ) : (
-                <div className="flex items-center justify-center h-[500px] bg-muted/20 text-muted-foreground">
-                  Failed to generate preview
-                </div>
+                <>
+                  <div className={cn("hidden gap-2 border-b border-[hsl(var(--sheet-border))] pb-2 text-xs text-muted-foreground sm:grid", QUOTE_COLS)}>
+                    <span className="pl-5">Supplier</span><span className="text-right">Quote ex GST</span><span className="text-right">vs estimate</span><span className="pl-4">Status</span><span />
+                  </div>
+                  {sorted.map((row) => (
+                    <QuoteRow
+                      key={row.key} row={row} view={view} open={opened.has(row.key)} onToggle={() => toggle(row.key)}
+                      onOpen={() => navigate(supplierRfqPath(rfq.id, row.key, inProject))} onAccept={() => accept(row)} onLog={() => log(row.key)}
+                    />
+                  ))}
+                </>
               )}
-            
-              </DocumentSection>
-            </DocumentCard>
+            </Section>
+
+            <Section title="Scope of work" testId="section-scope" actions={<button type="button" className={textButton} onClick={edit} data-testid="button-edit-scope">Edit</button>}>
+              {[rfq.description, rfq.scope].map(plainText).filter(Boolean).map((t, i) => <p key={i} className="mb-3 whitespace-pre-wrap break-words text-[13px]">{t}</p>)}
+              {items.length > 0 ? <RfqScopeTable items={items} /> : (
+                <p className="text-[13px] text-muted-foreground">No line items yet. <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={edit}>Add some</button></p>
+              )}
+            </Section>
+          </main>
+
+          <aside className="space-y-7 border-[hsl(var(--sheet-border))] px-4 pb-10 pt-2 sm:px-9 lg:w-[300px] lg:flex-shrink-0 lg:border-l lg:px-6 lg:py-7">
+            <Section small title="Details" testId="section-details">
+              <Fact label="Status"><RfqStatusDot status={rfq.status} />{rfq.archivedAt && <span className="text-muted-foreground"> · Archived</span>}</Fact>
+              {!rfq.projectId && (
+                <Fact label="Project">
+                  <Select onValueChange={(v) => { if (v) save({ projectId: v }); }}>
+                    <SelectTrigger className="h-7 text-xs"><SelectValue placeholder="Add to a project" /></SelectTrigger>
+                    <SelectContent>{projects.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}</SelectContent>
+                  </Select>
+                </Fact>
+              )}
+              <Fact label="Trade"><RfqNameField className={QUIET_FIELD} value={rfq.trade} options={trades} placeholder="Add trade" onChange={(trade) => save({ trade })} testId="field-trade" /></Fact>
+              <Fact label="Stage"><RfqNameField className={QUIET_FIELD} value={rfq.stage} options={stages} placeholder="Add stage" onChange={(stage) => save({ stage })} testId="field-stage" /></Fact>
+              <Fact label="Due"><RfqDateField className={QUIET_FIELD} value={rfq.dueDate} onChange={(d) => save({ dueDate: d?.toISOString() ?? null })} testId="field-due" /></Fact>
+              <Fact label="Work deadline"><RfqDateField className={QUIET_FIELD} value={rfq.deadline} onChange={(d) => save({ deadline: d?.toISOString() ?? null })} testId="field-deadline" /></Fact>
+              <Fact label="Estimate ex GST"><EstimateField view={view} onSave={(estimateExGst) => save({ estimateExGst })} /></Fact>
+              <Fact label="Owner">
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild><button type="button" className={QUIET_FIELD} data-testid="field-owner">{rfq.ownerName || <span className="text-muted-foreground">Add owner</span>}</button></DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
+                    {team.map((p) => <DropdownMenuItem key={p.id} onClick={() => save({ ownerId: p.id, ownerName: p.displayName })}>{p.displayName}</DropdownMenuItem>)}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </Fact>
+              <Fact label="Chasing">{nextChase}</Fact>
+              <div className="mt-2 space-y-2.5 text-xs">
+                <label className="flex items-start justify-between gap-3 font-normal">
+                  <span>Track only — sent outside Morada</span>
+                  <Switch checked={rfq.isExternal} disabled={trackOnly.isPending} onCheckedChange={(v) => trackOnly.mutate(v)} data-testid="switch-track-only" />
+                </label>
+                <label className="flex items-start justify-between gap-3 font-normal">
+                  <span>Chase suppliers who go quiet</span>
+                  <Switch checked={rfq.followUpEnabled} disabled={patch.isPending} onCheckedChange={(v) => save({ followUpEnabled: v })} data-testid="switch-chase" />
+                </label>
+                <button type="button" className="text-muted-foreground hover:text-foreground" onClick={() => setDialog("reminders")} data-testid="button-chase-settings">Chase settings</button>
+              </div>
+            </Section>
+
+            <Section small title="Terms & attachments" testId="section-terms">
+              <button type="button" onClick={() => { setTermsDraft(terms?.text ?? ""); setDialog("terms"); }} className="mb-2.5 block w-full text-left text-xs hover:underline" data-testid="button-terms">
+                {terms ? <>{terms.name}<span className="mt-0.5 line-clamp-2 text-muted-foreground">{terms.text}</span></> : <span className="text-muted-foreground">Add terms and conditions</span>}
+              </button>
+              <RfqAttachments files={rfqFiles(rfq)} onChange={(f) => save(rfqFileColumns(f))} />
+            </Section>
+
+            <Section small title="Notes" testId="section-notes">
+              <AutoTextarea
+                {...notes} minRows={2} maxRows={14} placeholder="Add a note…" aria-label="Internal notes" data-testid="textarea-notes"
+                className="resize-none rounded-md border-0 bg-[hsl(var(--sheet-tint))] px-2.5 py-2 text-xs shadow-none focus-visible:ring-1 focus-visible:ring-primary/40 md:text-xs"
+              />
+              <p className="mt-1.5 text-xs text-muted-foreground">Only your team sees these</p>
+            </Section>
+
+            <Section small title="Activity" testId="section-activity"><RfqActivityFeed rfq={rfq} rows={rows} /></Section>
+          </aside>
+        </div>
+      </div>
+
+      <div className="flex flex-shrink-0 items-center justify-between gap-3 border-t border-[hsl(var(--sheet-border))] bg-[hsl(var(--sheet))] px-4 py-2.5 sm:hidden" data-testid="rfq-phone-bar">
+        <button type="button" className="px-2 py-2 text-[13px]" onClick={() => setDialog("send")} data-testid="button-send-phone">Send</button>
+        {lowest && <Button className="h-9 text-[13px]" onClick={() => accept(lowest)} data-testid="button-accept-lowest">Accept lowest · {formatCents(lowest.exGst!)} ex GST</Button>}
+      </div>
+
+      <AcceptQuoteDialog target={accepting} onClose={() => setAccepting(null)} />
+      <LogQuoteDialog target={logging} onClose={() => setLogging(null)} />
+      <SendRFQDialog {...showing("send")} view={view} />
+      <ChaseDialog rows={dialog === "chase" ? rows.map((row) => ({ number: rfq.rfqNumber, row })) : null} onClose={() => setDialog(null)} />
+      <RfqRemindersDialog {...showing("reminders")} rfq={rfq} />
+      {dialog === "preview" && (
+        <DocumentPreviewModal
+          {...showing("preview")} audience="supplier" document={document_()} documentKey={copy?.key ?? "none"} filename={`${rfq.rfqNumber}.pdf`}
+          sidebar={copies.length > 1 ? (
+            <div className="space-y-1 p-3 text-[13px]">
+              <p className="px-2 pb-1 text-xs text-muted-foreground">Copy for</p>
+              {copies.map((r) => (
+                <button key={r.key} type="button" onClick={() => setPreviewFor(r.key)} className={cn("block w-full rounded px-2 py-1.5 text-left", r === copy ? "bg-muted font-medium" : "hover:bg-muted/60")}>{r.name}</button>
+              ))}
+            </div>
+          ) : undefined}
+        />
+      )}
+      <Dialog {...showing("terms")}>
+        <DialogContent className="max-w-xl">
+          <DialogHeader className="text-left">
+            <DialogTitle>Terms and conditions</DialogTitle>
+            <DialogDescription>Printed on the PDF each supplier gets.</DialogDescription>
+          </DialogHeader>
+          {templates.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {templates.map((t) => <Button key={t.id} type="button" size="sm" variant="outline" className="h-7 text-xs" onClick={() => setTermsDraft(plainText(t.content))}>Use {t.name}</Button>)}
+            </div>
           )}
-      </DetailFrame>
-
-      {/* Add Item Dialog */}
-      <Dialog open={showAddItemDialog} onOpenChange={(o) => (o ? setShowAddItemDialog(true) : closeItemDialog())}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>{editingItem ? "Edit Line Item" : "Add Line Item"}</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4 py-4">
-            <div className="space-y-2">
-              <Label className="text-xs">Cost Code</Label>
-              <CostCodeSelect
-                value={newItem.costCodeId}
-                onValueChange={(v) => setNewItem(prev => ({ ...prev, costCodeId: v }))}
-                placeholder="Select cost code..."
-                allowNone
-                data-testid="select-new-item-cost-code"
-              />
-            </div>
-            <div className="space-y-2">
-              <Label className="text-xs">Description</Label>
-              <Input
-                value={newItem.description}
-                onChange={(e) => setNewItem(prev => ({ ...prev, description: e.target.value }))}
-                placeholder="Item description"
-                data-testid="input-new-item-description"
-              />
-            </div>
-            <div className="grid grid-cols-3 gap-4">
-              <div className="space-y-2">
-                <Label className="text-xs">Quantity</Label>
-                <Input
-                  type="number"
-                  value={newItem.quantity}
-                  onChange={(e) => setNewItem(prev => ({ ...prev, quantity: e.target.value }))}
-                  placeholder="0"
-                />
-              </div>
-              <div className="space-y-2">
-                <Label className="text-xs">Unit</Label>
-                <Select value={newItem.unit} onValueChange={(v) => setNewItem(prev => ({ ...prev, unit: v }))}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="each">each</SelectItem>
-                    <SelectItem value="m">m</SelectItem>
-                    <SelectItem value="m2">m²</SelectItem>
-                    <SelectItem value="m3">m³</SelectItem>
-                    <SelectItem value="lm">lm</SelectItem>
-                    <SelectItem value="kg">kg</SelectItem>
-                    <SelectItem value="hr">hr</SelectItem>
-                    <SelectItem value="lot">lot</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-2">
-                <Label className="text-xs">Unit Price ($)</Label>
-                <Input
-                  type="number"
-                  step="0.01"
-                  value={newItem.unitPrice}
-                  onChange={(e) => setNewItem(prev => ({ ...prev, unitPrice: e.target.value }))}
-                  placeholder="0.00"
-                />
-              </div>
-            </div>
-            <div className="space-y-2">
-              <Label className="text-xs">Notes</Label>
-              <Textarea
-                value={newItem.notes}
-                onChange={(e) => setNewItem(prev => ({ ...prev, notes: e.target.value }))}
-                placeholder="Additional notes..."
-                className="min-h-[60px] resize-none"
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={closeItemDialog}>Cancel</Button>
+          <Textarea value={termsDraft} onChange={(e) => setTermsDraft(e.target.value)} className="min-h-[260px] text-[13px]" aria-label="Terms" data-testid="textarea-terms" />
+          <DialogFooter className="flex-row justify-end gap-2 sm:space-x-0">
+            <Button variant="ghost" onClick={() => setDialog(null)}>Cancel</Button>
             <Button
-              onClick={() =>
-                editingItem
-                  ? updateItemMutation.mutate({ itemId: editingItem.id, data: newItem })
-                  : createItemMutation.mutate(newItem)
-              }
-              disabled={
-                !newItem.description || createItemMutation.isPending || updateItemMutation.isPending
-              }
-              className="bg-primary hover:bg-primary/90 text-white"
-              data-testid="button-save-item"
+              data-testid="button-save-terms"
+              onClick={() => {
+                const text = termsDraft.trim();
+                save({ customTerms: text || null, termsTemplateId: templates.find((t) => plainText(t.content) === text)?.id ?? null });
+                setDialog(null);
+              }}
             >
-              {createItemMutation.isPending || updateItemMutation.isPending ? (
-                <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Saving...</>
-              ) : editingItem ? (
-                "Save changes"
-              ) : (
-                "Add Item"
-              )}
+              Save
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-
-      {/* Import from Estimate Dialog */}
-      <Dialog open={showImportDialog} onOpenChange={setShowImportDialog}>
-        <DialogContent className="max-w-2xl max-h-[80vh]">
-          <DialogHeader>
-            <DialogTitle>Import Line Items from Estimate</DialogTitle>
-          </DialogHeader>
-          <div className="py-4">
-            <p className="text-sm text-muted-foreground mb-4">
-              Select estimate items to import as RFQ line items. Cost codes and pricing will be copied.
-            </p>
-            <div className="border rounded-lg max-h-[400px] overflow-y-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow className="h-8 sticky top-0 bg-background">
-                    <TableHead className="w-10">
-                      <input
-                        type="checkbox"
-                        checked={selectedEstimateItems.length === estimateItems.length && estimateItems.length > 0}
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            setSelectedEstimateItems(estimateItems.map(i => i.id));
-                          } else {
-                            setSelectedEstimateItems([]);
-                          }
-                        }}
-                        className="rounded"
-                      />
-                    </TableHead>
-                    <TableHead className="text-xs">Description</TableHead>
-                    <TableHead className="text-xs w-24 text-right">Qty</TableHead>
-                    <TableHead className="text-xs w-20">Unit</TableHead>
-                    <TableHead className="text-xs w-28 text-right">Unit Price</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {estimateItems.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={5} className="text-center py-8 text-muted-foreground">
-                        No estimate items available for this project
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    estimateItems.map((item) => (
-                      <TableRow key={item.id} className="h-10">
-                        <TableCell>
-                          <input
-                            type="checkbox"
-                            checked={selectedEstimateItems.includes(item.id)}
-                            onChange={(e) => {
-                              if (e.target.checked) {
-                                setSelectedEstimateItems(prev => [...prev, item.id]);
-                              } else {
-                                setSelectedEstimateItems(prev => prev.filter(id => id !== item.id));
-                              }
-                            }}
-                            className="rounded"
-                          />
-                        </TableCell>
-                        <TableCell className="text-sm">
-                          {item.name || item.description || "Untitled item"}
-                        </TableCell>
-                        <TableCell className="text-sm text-right">
-                          {item.quantity || "-"}
-                        </TableCell>
-                        <TableCell className="text-sm">{item.unitType || "-"}</TableCell>
-                        <TableCell className="text-sm text-right">
-                          {/* estimate_items prices are dollars, not cents. */}
-                          {item.unitCostExTax ? formatCents(dollarsToCents(item.unitCostExTax)) : "-"}
-                        </TableCell>
-                      </TableRow>
-                    ))
-                  )}
-                </TableBody>
-              </Table>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setShowImportDialog(false)}>Cancel</Button>
-            <Button
-              onClick={() => importItemsMutation.mutate(selectedEstimateItems)}
-              disabled={selectedEstimateItems.length === 0 || importItemsMutation.isPending}
-              className="bg-primary hover:bg-primary/90 text-white"
-            >
-              {importItemsMutation.isPending ? (<><Loader2 className="w-4 h-4 mr-2 animate-spin" />Importing...</>) : `Import ${selectedEstimateItems.length} Items`}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Send RFQ Dialog */}
-      {rfq && (
-        <SendRFQDialog
-          open={showSendDialog}
-          onOpenChange={setShowSendDialog}
-          rfq={rfq}
-          getPdf={buildPdf}
-        />
-      )}
-
-      <RfqRemindersDialog
-        open={showRemindersDialog}
-        onOpenChange={setShowRemindersDialog}
-        rfq={rfq}
+      <ConfirmDialog
+        {...showing("delete")} title={`Delete ${rfq.rfqNumber}?`} destructive confirmLabel="Delete"
+        description="Its suppliers and quotes are deleted too. This can't be undone. Archive it instead to keep the record." onConfirm={() => remove.mutate()}
       />
-
-      {/* Upload Quote Dialog */}
-      {rfq && (
-        <UploadQuoteDialog
-          open={showUploadQuoteDialog}
-          onOpenChange={setShowUploadQuoteDialog}
-          rfq={rfq}
-        />
-      )}
     </div>
   );
 }

@@ -40,6 +40,8 @@ export interface NumericInputProps
   /** Whole numbers only — day counts, offsets, durations. Blocks the decimal
    *  point at the keystroke rather than rounding it away after the fact. */
   integer?: boolean;
+  /** Always show this many decimals when not being typed in, e.g. 2 for "24.90". */
+  decimals?: number;
 }
 
 /** Allows "", "-", "1.", ".5", "-1.25" — every state on the way to a number. */
@@ -57,6 +59,7 @@ const NumericInput = React.forwardRef<HTMLInputElement, NumericInputProps>(
       max,
       selectOnFocus = true,
       integer = false,
+      decimals,
       className,
       onFocus,
       onBlur,
@@ -75,7 +78,7 @@ const NumericInput = React.forwardRef<HTMLInputElement, NumericInputProps>(
       return out;
     };
 
-    const display = draft ?? (value === null || value === undefined ? "" : String(value));
+    const display = draft ?? (value === null || value === undefined ? "" : decimals === undefined ? String(value) : value.toFixed(decimals));
 
     return (
       <input

@@ -6453,6 +6453,16 @@ export const rfqs = pgTable("rfqs", {
 
 
   title: text("title").notNull(), // e.g., "Concrete Pour - Slab"
+  // RFQs revamp (migration 0185). Trade and stage are names, not ids: the
+  // builder can type one that isn't in a list. Stage matches a scope stage by name.
+  trade: text("trade"),
+  stage: text("stage"),
+  // Cents EX GST, typed by hand. Null = the scope lines added up
+  // (rfqEstimateCents in shared/rfqSummary.ts — read it through that).
+  estimateExGst: integer("estimate_ex_gst"),
+  // Saved as a draft: suppliers tracked by hand don't count as "out" yet.
+  isDraft: boolean("is_draft").notNull().default(false),
+  archivedAt: timestamp("archived_at"),
   description: text("description"), // Brief description
   scope: text("scope"), // Wunderbuild-style rich-text scope of work (6-line auto-grow)
   dueDate: timestamp("due_date"), // When responses are due
@@ -6506,7 +6516,12 @@ export const insertRfqSchema = createInsertSchema(rfqs).omit({
   sentAt: true,
   pdfUrl: true,
   followUpSentAt: true,
+  archivedAt: true,
 }).extend({
+  trade: z.string().trim().max(200).nullable().optional().transform((v) => (v === undefined ? undefined : v || null)),
+  stage: z.string().trim().max(200).nullable().optional().transform((v) => (v === undefined ? undefined : v || null)),
+  estimateExGst: z.number().int().min(0).max(2_000_000_000).nullable().optional(),
+  isDraft: z.boolean().optional(),
   title: z.string().min(1, "Title is required"),
   // Optional so a registry entry can exist before there is a job. Empty string
   // normalises to null — the project pickers emit "" for "no project", and a
@@ -6563,10 +6578,15 @@ export const rfqItems = pgTable("rfq_items", {
   estimateItemId: varchar("estimate_item_id").references(() => estimateItems.id, { onDelete: "set null" }),
   costCodeId: varchar("cost_code_id").references(() => costCodes.id, { onDelete: "set null" }),
   
+  section: text("section"), // Heading the line sits under (0185)
   description: text("description").notNull(),
   quantity: numeric("quantity", { precision: 10, scale: 2 }),
   unit: text("unit"),
-  unitPrice: integer("unit_price"), // In cents
+  unitPrice: integer("unit_price"), // Our estimate, cents EX GST. Never shown to a supplier.
+  // Exact line total, cents EX GST (0185). Null = quantity x unitPrice. Set when
+  // the line came from an estimate, whose total can't always be rebuilt from a
+  // rounded unit price. Editing quantity or unit price clears it.
+  lineTotal: integer("line_total"),
   notes: text("notes"),
   
   displayOrder: integer("display_order").notNull().default(0),
@@ -6595,6 +6615,13 @@ export const insertRfqItemSchema = createInsertSchema(rfqItems).omit({
 // were stripped by Zod and the user's items were silently discarded.
 export const insertRfqSchemaWithItems = insertRfqSchema.extend({
   items: z.array(insertRfqItemSchema.omit({ rfqId: true })).optional(),
+  // The supplier RFQs to create under it. Preferred over supplierIds/Names.
+  recipients: z.array(z.object({
+    supplierId: z.string().nullable().optional(),
+    supplierName: z.string().trim().min(1, "Supplier name is required"),
+    supplierEmail: z.string().trim().nullable().optional(),
+    isExternal: z.boolean().optional(),
+  })).max(100).optional(),
 });
 
 export type InsertRfqItem = z.infer<typeof insertRfqItemSchema>;
@@ -6609,7 +6636,11 @@ export const rfqQuotes = pgTable("rfq_quotes", {
   supplierName: text("supplier_name"),
   supplierEmail: text("supplier_email"), // For portal submissions
   
-  totalAmount: integer("total_amount").notNull(), // In cents
+  totalAmount: integer("total_amount").notNull(), // Cents INC GST
+  quoteReference: text("quote_reference"), // The supplier's own number (0185)
+  receivedAt: timestamp("received_at"), // The day it arrived (0185); null = createdAt
+  inclusions: text("inclusions"),
+  exclusions: text("exclusions"),
   leadTime: text("lead_time"), // e.g., "2-3 weeks"
   validUntil: timestamp("valid_until"), // Quote expiry
   notes: text("notes"),
@@ -6648,6 +6679,7 @@ export const insertRfqQuoteSchema = createInsertSchema(rfqQuotes).omit({
   acceptedAt: z.coerce.date().nullable().optional().nullable(),
   declinedAt: z.coerce.date().nullable().optional().nullable(),
   submittedAt: z.coerce.date().nullable().optional().nullable(),
+  receivedAt: z.coerce.date().nullable().optional(),
 });
 
 export type InsertRfqQuote = z.infer<typeof insertRfqQuoteSchema>;

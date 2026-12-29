@@ -133,6 +133,7 @@ const ResetPassword = lazy(() => import("@/pages/ResetPassword"));
 const Messages = lazy(() => import("@/pages/Messages"));
 const RFQs = lazy(() => import("@/pages/RFQs"));
 const RFQDetail = lazy(() => import("@/pages/RFQDetail"));
+const SupplierRFQ = lazy(() => import("@/pages/SupplierRFQ"));
 const RFQPortal = lazy(() => import("@/pages/RFQPortal"));
 const POPortal = lazy(() => import("@/pages/POPortal"));
 const VariationPortal = lazy(() => import("@/pages/VariationPortal"));
@@ -261,6 +262,8 @@ function Router() {
       <Route path="/projects/:projectId/costings" component={ProjectCostings} />
       <Route path="/projects/:projectId/selections/:id" component={Dashboard} />
       <Route path="/projects/:projectId/rfqs/new" component={CreateRFQ} />
+      <Route path="/projects/:projectId/rfqs/:id/edit" component={CreateRFQ} />
+      <Route path="/projects/:projectId/rfqs/:id/suppliers/:supplierKey" component={SupplierRFQ} />
       <Route path="/projects/:projectId/rfqs/:id" component={RFQDetail} />
       <Route path="/projects/:projectId/rfis/new" component={CreateRFI} />
       <Route path="/projects/:projectId/rfis/:id" component={RFIDetail} />
@@ -320,6 +323,8 @@ function Router() {
       <Route path="/estimates/:id" component={EstimateDetail} />
       <Route path="/rfqs" component={RFQs} />
       <Route path="/rfqs/new" component={CreateRFQ} />
+      <Route path="/rfqs/:id/edit" component={CreateRFQ} />
+      <Route path="/rfqs/:id/suppliers/:supplierKey" component={SupplierRFQ} />
       <Route path="/rfqs/:id" component={RFQDetail} />
       <Route path="/rfis" component={RFIs} />
       <Route path="/rfis/new" component={CreateRFI} />

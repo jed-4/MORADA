@@ -31,6 +31,16 @@ import { registerRoutes } from "../routes";
 import { storage } from "../storage";
 import { pool } from "../db";
 
+// No email leaves the machine: calls to the mail provider are answered here.
+const realFetch = globalThis.fetch;
+const outbox: any[] = [];
+globalThis.fetch = (async (input: any, init?: any) => {
+  const url = String(input?.url ?? input);
+  if (!url.includes("api.resend.com")) return realFetch(input, init);
+  outbox.push(JSON.parse(init?.body ?? "{}"));
+  return new Response(JSON.stringify({ id: `test-${outbox.length}` }), { status: 200, headers: { "Content-Type": "application/json" } });
+}) as typeof fetch;
+
 let baseUrl = "";
 let httpServer: any = null;
 
@@ -674,11 +684,9 @@ async function main() {
     assert.strictEqual(created.status, 201, JSON.stringify(created.body));
     sendRfqId = created.body.id;
 
-    // No supplierEmail: the send still tokenises and marks sent, it just can't
-    // email — which is the "copy the link yourself" path.
     const recip = await api("POST", "/api/rfq-recipients", {
       cookie: A.cookie,
-      body: { rfqId: sendRfqId, supplierId: contactA.id, supplierName: "Smith Concrete" },
+      body: { rfqId: sendRfqId, supplierId: contactA.id, supplierName: "Smith Concrete", supplierEmail: "smith@example.test" },
     });
     assert.strictEqual(recip.status, 201, JSON.stringify(recip.body));
     sendRecipientId = recip.body.id;
@@ -690,6 +698,8 @@ async function main() {
     assert.strictEqual(after!.status, "sent", `recipient status ${after!.status}`);
     assert.ok(after!.sentAt, "sentAt not stamped");
     assert.ok(after!.portalToken, "no portal token minted");
+    const mail = outbox.find((m) => m.to.includes("smith@example.test"));
+    assert.ok(mail?.html.includes(`/portal/rfq/${after!.portalToken}`), "the email doesn't carry the supplier's link");
   });
 
   await test("the minted token actually opens the portal", async () => {
@@ -707,12 +717,17 @@ async function main() {
 
   await test("re-sending keeps the same portal token", async () => {
     const before = await storage.getRFQRecipient(sendRecipientId);
-    await api("POST", `/api/rfqs/${sendRfqId}/send`, { cookie: A.cookie, body: {} });
+    // Sending with nobody named never repeats an email already sent…
+    const again = await api("POST", `/api/rfqs/${sendRfqId}/send`, { cookie: A.cookie, body: {} });
+    assert.strictEqual(again.status, 400, "an unnamed send went out twice");
+    // …naming the supplier does.
+    const named = await api("POST", `/api/rfqs/${sendRfqId}/send`, { cookie: A.cookie, body: { recipientIds: [sendRecipientId] } });
+    assert.deepStrictEqual(named.body.sent, ["Smith Concrete"]);
     const after = await storage.getRFQRecipient(sendRecipientId);
     assert.strictEqual(after!.portalToken, before!.portalToken, "supplier's link changed on re-send");
   });
 
-  await test("an external recipient is marked sent but never emailed", async () => {
+  await test("a track-only supplier is never emailed, tokenised or marked sent", async () => {
     const recip = await api("POST", "/api/rfq-recipients", {
       cookie: A.cookie,
       body: {
@@ -736,7 +751,8 @@ async function main() {
     );
 
     const after = await storage.getRFQRecipient(externalRecipientId);
-    assert.strictEqual(after!.status, "sent");
+    assert.strictEqual(after!.status, "not_sent");
+    assert.ok(!outbox.some((m) => m.to.includes("someone@example.test")), "it was emailed");
     assert.strictEqual(after!.portalToken, null, "external recipient should not get a portal token");
   });
 

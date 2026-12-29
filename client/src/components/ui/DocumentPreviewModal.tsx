@@ -20,6 +20,8 @@ interface DocumentPreviewModalProps {
    *  Without it the preview is generated once on open and a sidebar toggle
    *  appears to do nothing until the modal is closed and reopened. */
   documentKey?: string;
+  /** Who gets the document, for the heading. */
+  audience?: string;
 }
 
 export function DocumentPreviewModal({
@@ -30,6 +32,7 @@ export function DocumentPreviewModal({
   onSend,
   sidebar,
   documentKey,
+  audience = "client",
 }: DocumentPreviewModalProps) {
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
@@ -99,7 +102,7 @@ export function DocumentPreviewModal({
         {/* Header */}
         <div className="flex items-center justify-between gap-4 px-5 py-3 border-b shrink-0">
           <p className="text-sm text-muted-foreground truncate">
-            This is what your client will receive
+            This is what your {audience} will receive
           </p>
           <div className="flex items-center gap-2 shrink-0">
             <Button
