@@ -869,6 +869,30 @@ export const docVersions = pgTable("doc_versions", {
 }));
 export type DocVersion = typeof docVersions.$inferSelect;
 
+// Knowledge Base (migration 0187): a tree of pages in the Company area. Not
+// the Library: no folders, no sign-off. Access: server/services/knowledgeBase.ts.
+export const knowledgePages = pgTable("knowledge_pages", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  parentId: varchar("parent_id").references((): AnyPgColumn => knowledgePages.id, { onDelete: "cascade" }),
+  title: text("title").notNull().default("Untitled"),
+  contentHtml: text("content_html").notNull().default(""),
+  contentText: text("content_text").notNull().default(""),
+  sortOrder: integer("sort_order").notNull().default(0),
+  // NULL = same as the page above; [] = admins only. Only ever narrows.
+  viewRoleIds: text("view_role_ids").array(),
+  version: integer("version").notNull().default(1),
+  createdById: varchar("created_by_id").references(() => users.id, { onDelete: "set null" }),
+  updatedByName: text("updated_by_name"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  deletedAt: timestamp("deleted_at"),
+}, (t) => ({
+  companyIdx: index("knowledge_pages_company_idx").on(t.companyId),
+  parentIdx: index("knowledge_pages_parent_idx").on(t.parentId),
+}));
+export type KnowledgePage = typeof knowledgePages.$inferSelect;
+
 // Operations starter pack (0123): one row per pack item a company has been
 // given. The unique key is what makes "Add starter pack" safe to press twice,
 // and a row stays after the company deletes the copy, so a deleted SOP never

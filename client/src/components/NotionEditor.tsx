@@ -11,6 +11,7 @@ import type { Editor } from '@tiptap/core';
 import { htmlToPlainText, plainTextToHtml, toEditorHtml } from '@shared/notePreview';
 import { cn } from '@/lib/utils';
 import { useUpload } from '@/hooks/use-upload';
+import { useToast } from '@/hooks/use-toast';
 import {
   Bold,
   Italic,
@@ -47,6 +48,11 @@ interface NotionEditorProps {
   onCreateTask?: (text: string) => void;
   /** The block picker that appears on empty lines. Off for a quieter page. */
   showBlockMenu?: boolean;
+  /** An always-visible row of formatting buttons above the page (with Photo),
+   *  for people who won't discover '/' and on phones. */
+  showToolbar?: boolean;
+  /** True while a photo is uploading: closing the editor then would lose it. */
+  onUploadingChange?: (uploading: boolean) => void;
 }
 
 /**
@@ -94,6 +100,8 @@ export default function NotionEditor({
   editable = true,
   onCreateTask,
   showBlockMenu = true,
+  showToolbar = false,
+  onUploadingChange,
 }: NotionEditorProps) {
   // Whatever the record stored (HTML, text, a JSON doc) → HTML it can open.
   const content = useMemo(() => toEditorHtml(rawContent), [rawContent]);
@@ -130,6 +138,11 @@ export default function NotionEditor({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { uploadFile } = useUpload();
+  const { toast } = useToast();
+  const uploadsRef = useRef(0);
+  const touchedRef = useRef(false);
+  const onUploadingChangeRef = useRef(onUploadingChange);
+  onUploadingChangeRef.current = onUploadingChange;
   // Held in a ref so the paste/drop handlers (bound once at editor init) can call
   // the latest insert function that closes over the current editor instance.
   const insertImageRef = useRef<(file: File) => void>(() => {});
@@ -256,6 +269,7 @@ export default function NotionEditor({
       }
     },
     onFocus: () => {
+      touchedRef.current = true;
       setIsFocused(true);
     },
     onBlur: () => {
@@ -313,12 +327,25 @@ export default function NotionEditor({
   const insertImage = useCallback(
     async (file: File) => {
       if (!editor || !file.type.startsWith('image/')) return;
-      const result = await uploadFile(file);
-      if (result?.objectPath) {
-        editor.chain().focus().setImage({ src: result.objectPath }).run();
+      uploadsRef.current += 1;
+      onUploadingChangeRef.current?.(true);
+      try {
+        const result = await uploadFile(file);
+        if (!result?.objectPath) {
+          toast({ title: "Couldn't add the photo", description: 'Check your connection and try again.', variant: 'destructive' });
+        } else if (!editor.isDestroyed) {
+          // After whatever is selected, never over it: a photo just added stays
+          // selected, so a plain setImage would replace it with the next one.
+          // If nobody has clicked into the page yet, it goes at the end.
+          const at = touchedRef.current ? editor.state.selection.to : editor.state.doc.content.size;
+          editor.chain().focus().insertContentAt(at, { type: 'image', attrs: { src: result.objectPath } }).run();
+        }
+      } finally {
+        uploadsRef.current -= 1;
+        onUploadingChangeRef.current?.(uploadsRef.current > 0);
       }
     },
-    [editor, uploadFile]
+    [editor, uploadFile, toast]
   );
 
   useEffect(() => {
@@ -418,6 +445,41 @@ export default function NotionEditor({
         className="hidden"
         onChange={handleFilePicked}
       />
+
+      {showToolbar && editable && (
+        <div
+          className="sticky top-0 z-20 mb-4 flex flex-wrap items-center gap-0.5 rounded-md border border-[hsl(var(--sheet-border))] bg-[hsl(var(--sheet))] p-1"
+          role="toolbar"
+          aria-label="Formatting"
+          data-testid="editor-toolbar"
+        >
+          {[
+            { label: 'Heading', icon: Heading2, on: editor.isActive('heading', { level: 2 }), run: () => editor.chain().focus().toggleHeading({ level: 2 }).run() },
+            { label: 'Bold', icon: Bold, on: editor.isActive('bold'), run: () => editor.chain().focus().toggleBold().run() },
+            { label: 'Bullets', icon: List, on: editor.isActive('bulletList'), run: () => editor.chain().focus().toggleBulletList().run() },
+            { label: 'Numbers', icon: ListOrdered, on: editor.isActive('orderedList'), run: () => editor.chain().focus().toggleOrderedList().run() },
+            { label: 'Checklist', icon: CheckSquare, on: editor.isActive('taskList'), run: () => editor.chain().focus().toggleTaskList().run() },
+            { label: 'Toggle', icon: ChevronRight, on: editor.isActive('details'), run: () => editor.chain().focus().setDetails().run() },
+            { label: 'Photo', icon: ImageIcon, on: false, run: openImagePicker },
+          ].map((b) => (
+            <button
+              key={b.label}
+              type="button"
+              aria-pressed={b.on}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={b.run}
+              className={cn(
+                'flex h-8 items-center gap-1.5 rounded px-2 text-xs transition-colors',
+                b.on ? 'bg-[hsl(var(--primary-light))] text-primary' : 'text-muted-foreground hover:bg-[hsl(var(--mdt-hover))] hover:text-foreground',
+              )}
+              data-testid={`editor-toolbar-${b.label.toLowerCase()}`}
+            >
+              <b.icon className="h-3.5 w-3.5" />
+              {b.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Selection toolbar (Figma "Editor · Floating selection toolbar"):
           a 32px white pill — Text ⌄ | B I U S | Link | → Task. */}

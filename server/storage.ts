@@ -1849,6 +1849,8 @@ function getDefaultActionsForRole(
     for (const key of keys) grantAll(key);
     // Deleting a defect takes its history with it — admin-like roles only.
     grant('projects.defects', ['view', 'add', 'edit', 'close']);
+    // Everyone reads the Knowledge Base; admins tick who else may write in it.
+    grant('business.knowledge', ['view']);
     return result;
   }
 
@@ -1879,6 +1881,7 @@ function getDefaultActionsForRole(
     // and anyone handed a task should be able to open its SOP.
     grant('operations.tasks', ['view']);
     grant('operations.library', ['view']);
+    grant('business.knowledge', ['view']);
     return result;
   }
 
@@ -1897,6 +1900,7 @@ function getDefaultActionsForRole(
     grant('projects.deliveries', ['view']);
     grant('operations.tasks', ['view']);
     grant('operations.library', ['view']);
+    grant('business.knowledge', ['view']);
     return result;
   }
 
@@ -1927,6 +1931,7 @@ function getDefaultActionsForRole(
     grant('tasks.project', ['view']);
     grant('operations.tasks', ['view']);
     grant('operations.library', ['view']);
+    grant('business.knowledge', ['view']);
     return result;
   }
 
@@ -2122,6 +2127,7 @@ export class MemStorage implements IStorage {
       { key: "business.leave", name: "Leave Management", description: "Manage employee leave requests", category: "business", actions: ["view", "add", "edit", "delete", "approve"], isBuiltIn: true },
       { key: "business.team", name: "Team Directory", description: "View team member directory", category: "business", actions: ["view"], isBuiltIn: true },
       { key: "business.contacts", name: "Business Contacts", description: "Manage company-wide contact directory", category: "business", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
+      { key: "business.knowledge", name: "Knowledge Base", description: "Company pages: vehicles, site standards, how things work. Each page can also be limited to certain roles", category: "business", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "business.purchase_orders", name: "Business Purchase Orders", description: "View company-wide purchase order summary", category: "business", actions: ["view", "summary_only"], isBuiltIn: true },
       { key: "business.reports", name: "Business Reports", description: "Access company-level reports and analytics", category: "business", actions: ["view", "summary_only"], isBuiltIn: true },
 
@@ -7423,6 +7429,7 @@ export class DbStorage implements IStorage {
       { key: "business.leave", name: "Leave Management", description: "Manage employee leave requests", category: "business", actions: ["view", "add", "edit", "delete", "approve"], isBuiltIn: true },
       { key: "business.team", name: "Team Directory", description: "View team member directory", category: "business", actions: ["view"], isBuiltIn: true },
       { key: "business.contacts", name: "Business Contacts", description: "Manage company-wide contact directory", category: "business", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
+      { key: "business.knowledge", name: "Knowledge Base", description: "Company pages: vehicles, site standards, how things work. Each page can also be limited to certain roles", category: "business", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "business.purchase_orders", name: "Business Purchase Orders", description: "View company-wide purchase order summary", category: "business", actions: ["view", "summary_only"], isBuiltIn: true },
       { key: "business.reports", name: "Business Reports", description: "Access company-level reports and analytics", category: "business", actions: ["view", "summary_only"], isBuiltIn: true },
 
@@ -7501,6 +7508,30 @@ export class DbStorage implements IStorage {
     await this.backfillDefectGrants(createdKeys);
     await this.backfillDeliveryGrants(createdKeys);
     await this.backfillOfficeNotesGrants(createdKeys);
+    await this.backfillKnowledgeGrants(createdKeys);
+  }
+
+  /**
+   * The Knowledge Base is for the whole team, so on the boot that creates its
+   * key every existing team role gets "view". Adding and editing is left for
+   * admins to tick. Runs only on that boot, so a later untick stays unticked.
+   */
+  private async backfillKnowledgeGrants(createdKeys: Set<string>): Promise<void> {
+    if (!createdKeys.has("business.knowledge")) return;
+    try {
+      const [perm] = await db.select().from(schema.permissions).where(eq(schema.permissions.key, "business.knowledge"));
+      if (!perm) return;
+      const teamRoles = (await db.select().from(schema.userRoles)).filter((r) => (r.userCategory || "team") === "team");
+      const held = new Set((await db.select({ roleId: schema.rolePermissions.roleId }).from(schema.rolePermissions)
+        .where(eq(schema.rolePermissions.permissionId, perm.id))).map((r) => r.roleId));
+      const rows = teamRoles.filter((r) => !held.has(r.id))
+        .map((r) => ({ roleId: r.id, permissionId: perm.id, allowedActions: ["view"] as any }));
+      if (rows.length === 0) return;
+      await db.insert(schema.rolePermissions).values(rows);
+      console.log(`[permissions] business.knowledge view granted to ${rows.length} team role(s)`);
+    } catch (error) {
+      console.error("Database error in backfillKnowledgeGrants:", error);
+    }
   }
 
   /**
