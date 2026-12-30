@@ -1,4 +1,4 @@
-import { Home, FolderOpen, CheckSquare, Calendar as CalendarIcon, Timer, MessageSquare, ClipboardList, Users, FileText, HardDrive, GanttChart, BarChart3, Wallet, Truck, Landmark } from "lucide-react";
+import { Home, FolderOpen, CheckSquare, Calendar as CalendarIcon, Timer, MessageSquare, ClipboardList, Users, FileText, HardDrive, GanttChart, BarChart3, Wallet, Truck, Landmark, BookOpen } from "lucide-react";
 
 export const BUSINESS_TABS = [
   { id: "overview", label: "Overview", icon: Home, path: "/business" },
@@ -7,6 +7,7 @@ export const BUSINESS_TABS = [
   { id: "calendar", label: "Calendar", icon: CalendarIcon, path: "/business/calendar" },
   { id: "schedule", label: "Schedule", icon: GanttChart, path: "/business/schedule" },
   { id: "files", label: "Files", icon: HardDrive, path: "/business/files" },
+  { id: "knowledge", label: "Knowledge Base", icon: BookOpen, path: "/business/knowledge" },
   { id: "overheads", label: "Overheads", icon: BarChart3, path: "/business/overheads" },
   { id: "cashflow", label: "Cashflow", icon: Wallet, path: "/business/cashflow" },
   { id: "accounting", label: "Accounting", icon: Landmark, path: "/business/accounting" },

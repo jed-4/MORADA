@@ -4348,6 +4348,187 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // ── Knowledge Base (Company area) ─────────────────────────────────────────
+  // A tree of pages the whole team can read (migration 0187). Rules live in
+  // services/knowledgeBase.ts. A page you can't see answers 404, always.
+  const knowledgeTitle = z.string().trim().max(300).transform((t) => t || "Untitled");
+  const knowledgeActor = (user: any) => [user.firstName, user.lastName].filter(Boolean).join(" ") || "Someone";
+
+  app.get("/api/knowledge/pages", requireAuth, requireTeamMember, requirePermission("business.knowledge", "view"), async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const { knowledgeContext } = await import("./services/knowledgeBase");
+      const kb = await knowledgeContext(req.user);
+      res.json(kb.pages.filter((p) => kb.see(p.id)).map(kb.present));
+    } catch (error) {
+      console.error("[Knowledge] list error:", error);
+      res.status(500).json({ error: "Failed to load the Knowledge Base" });
+    }
+  });
+
+  app.get("/api/knowledge/search", requireAuth, requireTeamMember, requirePermission("business.knowledge", "view"), async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const q = String(req.query.q ?? "").trim().slice(0, 200);
+      if (!q) return res.json([]);
+      const { knowledgeContext, searchPageIds } = await import("./services/knowledgeBase");
+      const [kb, ids] = await Promise.all([knowledgeContext(req.user), searchPageIds(companyId, q)]);
+      res.json(ids.filter(kb.see));
+    } catch (error) {
+      console.error("[Knowledge] search error:", error);
+      res.status(500).json({ error: "Search failed" });
+    }
+  });
+
+  app.get("/api/knowledge/pages/:id", requireAuth, requireTeamMember, requirePermission("business.knowledge", "view"), async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const { knowledgeContext, getPage } = await import("./services/knowledgeBase");
+      const [kb, page] = await Promise.all([knowledgeContext(req.user), getPage(companyId, req.params.id)]);
+      if (!page || !kb.see(page.id)) return res.status(404).json({ error: "Page not found" });
+      res.json(kb.present(page));
+    } catch (error) {
+      console.error("[Knowledge] get error:", error);
+      res.status(500).json({ error: "Failed to load the page" });
+    }
+  });
+
+  app.post("/api/knowledge/pages", requireAuth, requireTeamMember, requirePermission("business.knowledge", "add"), async (req, res) => {
+    try {
+      const user = req.user as any;
+      if (!user?.companyId) return res.status(401).json({ error: "Unauthorized" });
+      const parsed = z.object({ title: knowledgeTitle.optional(), parentId: z.string().nullable().optional() }).safeParse(req.body ?? {});
+      if (!parsed.success) return res.status(400).json({ error: fromZodError(parsed.error).toString() });
+      const parentId = parsed.data.parentId || null;
+      const { knowledgeContext, createPage } = await import("./services/knowledgeBase");
+      const kb = await knowledgeContext(user);
+      if (parentId && !kb.see(parentId)) return res.status(404).json({ error: "Page not found" });
+      const siblings = kb.pages.filter((p) => p.parentId === parentId);
+      const page = await createPage(user.companyId, {
+        title: parsed.data.title ?? "Untitled",
+        parentId,
+        sortOrder: Math.max(0, ...siblings.map((p) => p.sortOrder)) + 1,
+        createdById: user.id,
+        updatedByName: knowledgeActor(user),
+      });
+      res.status(201).json({ id: page.id });
+    } catch (error) {
+      console.error("[Knowledge] create error:", error);
+      res.status(500).json({ error: "Failed to add the page" });
+    }
+  });
+
+  app.patch("/api/knowledge/pages/:id", requireAuth, requireTeamMember, requirePermission("business.knowledge", "edit"), async (req, res) => {
+    try {
+      const user = req.user as any;
+      if (!user?.companyId) return res.status(401).json({ error: "Unauthorized" });
+      const parsed = z.object({
+        version: z.number().int(),
+        title: knowledgeTitle.optional(),
+        contentHtml: z.string().max(2_000_000).optional(),
+        contentText: z.string().max(2_000_000).optional(),
+      }).safeParse(req.body ?? {});
+      if (!parsed.success) return res.status(400).json({ error: fromZodError(parsed.error).toString() });
+      const { knowledgeContext, savePage } = await import("./services/knowledgeBase");
+      const kb = await knowledgeContext(user);
+      if (!kb.see(req.params.id)) return res.status(404).json({ error: "Page not found" });
+      const { version, ...changes } = parsed.data;
+      const page = await savePage(user.companyId, req.params.id, version, { ...changes, updatedByName: knowledgeActor(user) });
+      if (!page) return res.status(409).json({ error: "Someone else changed this page while you were editing" });
+      res.json(kb.present(page));
+    } catch (error) {
+      console.error("[Knowledge] save error:", error);
+      res.status(500).json({ error: "Failed to save the page" });
+    }
+  });
+
+  app.put("/api/knowledge/pages/:id/access", requireAuth, requireTeamMember, requirePermission("business.knowledge", "edit"), async (req, res) => {
+    try {
+      const user = req.user as any;
+      if (!user?.companyId) return res.status(401).json({ error: "Unauthorized" });
+      const parsed = z.object({ viewRoleIds: z.array(z.string()).max(200).nullable() }).safeParse(req.body ?? {});
+      if (!parsed.success) return res.status(400).json({ error: fromZodError(parsed.error).toString() });
+      const { knowledgeContext, setPageAudience } = await import("./services/knowledgeBase");
+      const kb = await knowledgeContext(user);
+      if (!kb.see(req.params.id)) return res.status(404).json({ error: "Page not found" });
+      if (!kb.viewer.isAdmin) return res.status(403).json({ error: "Only an admin can change who can see a page" });
+      await setPageAudience(user.companyId, req.params.id, parsed.data.viewRoleIds);
+      res.status(204).end();
+    } catch (error) {
+      console.error("[Knowledge] access error:", error);
+      res.status(500).json({ error: "Failed to save who can see the page" });
+    }
+  });
+
+  app.post("/api/knowledge/pages/:id/move", requireAuth, requireTeamMember, requirePermission("business.knowledge", "edit"), async (req, res) => {
+    try {
+      const user = req.user as any;
+      if (!user?.companyId) return res.status(401).json({ error: "Unauthorized" });
+      // index = position among the new siblings the caller can see; none = last.
+      const parsed = z.object({ parentId: z.string().nullable(), index: z.number().int().min(0).optional() }).safeParse(req.body ?? {});
+      if (!parsed.success) return res.status(400).json({ error: fromZodError(parsed.error).toString() });
+      const { id } = req.params;
+      const { parentId, index } = parsed.data;
+      const { knowledgeContext, placePage, subtreeIds, audiences, widens } = await import("./services/knowledgeBase");
+      const kb = await knowledgeContext(user);
+      if (!kb.see(id) || (parentId && !kb.see(parentId))) return res.status(404).json({ error: "Page not found" });
+      if (parentId && subtreeIds(kb.pages, id).includes(parentId)) return res.status(400).json({ error: "A page can't go inside itself" });
+      const after = audiences(kb.pages.map((p) => (p.id === id ? { ...p, parentId } : p)));
+      if (!kb.viewer.isAdmin && widens(kb.audience.get(id) ?? null, after.get(id) ?? null)) {
+        return res.status(403).json({ error: "Moving it there would let more people see it. Ask an admin to move it" });
+      }
+      const siblings = kb.pages.filter((p) => p.parentId === parentId && p.id !== id).map((p) => p.id);
+      const before = index === undefined ? undefined : siblings.filter(kb.see)[index];
+      siblings.splice(before ? siblings.indexOf(before) : siblings.length, 0, id);
+      await placePage(user.companyId, id, parentId, siblings);
+      res.status(204).end();
+    } catch (error) {
+      console.error("[Knowledge] move error:", error);
+      res.status(500).json({ error: "Failed to move the page" });
+    }
+  });
+
+  app.delete("/api/knowledge/pages/:id", requireAuth, requireTeamMember, requirePermission("business.knowledge", "delete"), async (req, res) => {
+    try {
+      const user = req.user as any;
+      if (!user?.companyId) return res.status(401).json({ error: "Unauthorized" });
+      const { knowledgeContext, deletePages, subtreeIds } = await import("./services/knowledgeBase");
+      const kb = await knowledgeContext(user);
+      if (!kb.see(req.params.id)) return res.status(404).json({ error: "Page not found" });
+      const ids = subtreeIds(kb.pages, req.params.id);
+      if (!ids.every(kb.see)) return res.status(403).json({ error: "This page has private pages inside it. Ask an admin to delete it" });
+      await deletePages(user.companyId, ids);
+      res.status(204).end();
+    } catch (error) {
+      console.error("[Knowledge] delete error:", error);
+      res.status(500).json({ error: "Failed to delete the page" });
+    }
+  });
+
+  app.post("/api/knowledge/pages/:id/restore", requireAuth, requireTeamMember, requirePermission("business.knowledge", "delete"), async (req, res) => {
+    try {
+      const user = req.user as any;
+      if (!user?.companyId) return res.status(401).json({ error: "Unauthorized" });
+      const { knowledgeContext, getDeletedSet, undeletePages, audiences, canSee } = await import("./services/knowledgeBase");
+      const [kb, gone] = await Promise.all([knowledgeContext(user), getDeletedSet(user.companyId, req.params.id)]);
+      if (!gone) return res.status(404).json({ error: "Page not found" });
+      // Judged as if it were back, so a private page stays unknown to others.
+      const after = audiences([...kb.pages, ...gone.pages]);
+      if (!gone.pages.every((p) => canSee(after.get(p.id), kb.viewer))) return res.status(404).json({ error: "Page not found" });
+      if (gone.root.parentId && !kb.audience.has(gone.root.parentId)) {
+        return res.status(409).json({ error: "The page it was in has been deleted too. Restore that one first" });
+      }
+      await undeletePages(user.companyId, gone.pages.map((p) => p.id));
+      res.status(204).end();
+    } catch (error) {
+      console.error("[Knowledge] restore error:", error);
+      res.status(500).json({ error: "Failed to restore the page" });
+    }
+  });
+
   // User Personal Notes - scoped to specific user's private notes
   app.get("/api/users/:userId/notes", async (req, res) => {
     try {

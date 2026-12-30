@@ -227,6 +227,8 @@ function Router() {
       <Route path="/business/calendar" component={Business} />
       <Route path="/business/schedule" component={Business} />
       <Route path="/business/files" component={Business} />
+      <Route path="/business/knowledge" component={Business} />
+      <Route path="/business/knowledge/:id" component={Business} />
       <Route path="/business/overheads" component={Business} />
       <Route path="/business/cashflow" component={Business} />
       <Route path="/business/accounting" component={Business} />

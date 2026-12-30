@@ -27,6 +27,7 @@ const BusinessOverheads = lazy(() => import("./BusinessOverheads"));
 const BusinessCashflow = lazy(() => import("./BusinessCashflow"));
 const BusinessAccounting = lazy(() => import("./BusinessAccounting"));
 const BusinessAssets = lazy(() => import("./BusinessAssets"));
+const KnowledgeBase = lazy(() => import("@/components/knowledge/KnowledgeBase"));
 
 export default function Business() {
   const [location, navigate] = useLocation();
@@ -35,6 +36,7 @@ export default function Business() {
   const canViewOverheads = usePermission("business.overheads", "view");
   const canViewCashflow = usePermission("business.cashflow", "view");
   const canViewAssets = usePermission("business.assets", "view");
+  const canViewKnowledge = usePermission("business.knowledge", "view");
 
   const visibleTabs = useMemo(
     () =>
@@ -42,9 +44,10 @@ export default function Business() {
         (t) =>
           (t.id !== "overheads" || canViewOverheads) &&
           ((t.id !== "cashflow" && t.id !== "accounting") || canViewCashflow) &&
-          (t.id !== "assets" || canViewAssets),
+          (t.id !== "assets" || canViewAssets) &&
+          (t.id !== "knowledge" || canViewKnowledge),
       ),
-    [canViewOverheads, canViewCashflow, canViewAssets],
+    [canViewOverheads, canViewCashflow, canViewAssets, canViewKnowledge],
   );
 
   const { toolbarVisible } = useToolbarVisible();
@@ -135,6 +138,21 @@ export default function Business() {
             </p>
           </div>
         );
+      case "knowledge":
+        return canViewKnowledge ? (
+          <KnowledgeBase />
+        ) : (
+          <div
+            className="flex flex-col h-full items-center justify-center gap-2 text-center p-8"
+            data-testid="page-knowledge-no-access"
+          >
+            <AlertCircle className="h-10 w-10 text-muted-foreground" />
+            <h3 className="text-sm font-semibold">No Knowledge Base access</h3>
+            <p className="text-xs text-muted-foreground max-w-xs">
+              You don't have permission to view the Knowledge Base. Contact your administrator to request access.
+            </p>
+          </div>
+        );
       case "timesheets":
         return <Timesheets />;
       case "messages":
@@ -206,7 +224,7 @@ export default function Business() {
       )}
 
       {/* Content Area */}
-      <div className={`flex-1 min-h-0 ${activeTab === 'schedule' ? 'overflow-hidden' : 'overflow-auto'}`}>
+      <div className={`flex-1 min-h-0 ${activeTab === 'schedule' || activeTab === 'knowledge' ? 'overflow-hidden' : 'overflow-auto'}`}>
         <Suspense fallback={<div className="flex items-center justify-center h-full text-muted-foreground text-sm">Loading...</div>}>
           {renderContent()}
         </Suspense>
