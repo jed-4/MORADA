@@ -9,6 +9,7 @@ import { format, formatDistanceToNow } from "date-fns";
 import { computePOTotalsCents, hasPricedLine } from "@shared/poTotals";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { apiRequest } from "@/lib/queryClient";
+import { documentFileName } from "@shared/documentFileName";
 import { useToast } from "@/hooks/use-toast";
 import { useUpload } from "@/hooks/use-upload";
 import {
@@ -1750,7 +1751,7 @@ export default function PurchaseOrderDetail() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `PO-${(purchaseOrder as any).poNumber || "export"}.pdf`;
+      a.download = documentFileName({ project: project?.name, number: (purchaseOrder as any).poNumber, type: "PO" });
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -2752,7 +2753,7 @@ export default function PurchaseOrderDetail() {
               logoUrl={poLogoUrl}
             />
           }
-          filename={`PO-${(purchaseOrder as any).poNumber || "export"}.pdf`}
+          filename={documentFileName({ project: project?.name, number: (purchaseOrder as any).poNumber, type: "PO" })}
           onSend={() => { setPoPreviewOpen(false); setIsSendDialogOpen(true); }}
         />
       )}

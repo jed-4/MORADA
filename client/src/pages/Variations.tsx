@@ -60,6 +60,7 @@ import { ProjectIcon } from "@/components/ProjectIcon";
 import { EmptyState } from "@/components/EmptyState";
 import { PageCrumbActions } from "@/components/layout/PageFrame";
 import { PageTabs } from "@/components/layout/PageToolbar";
+import { StatusPills } from "@/components/layout/StatusPills";
 import {
   useVariationCrumbs, variationDate, variationDateTime, variationMoney, VariationStatusDot, VARIATION_STATUS_LABEL as STATUS_LABEL,
 } from "@/components/variations/variationUi";
@@ -86,33 +87,6 @@ const rowDate = (v: Variation) => v.portalSentAt ?? v.createdAt;
 function ListCrumbs({ projectId }: { projectId?: string }) {
   useVariationCrumbs(projectId);
   return null;
-}
-
-/** Status filter on a phone: pills that scroll sideways, with room past the last one. */
-function StatusPills({ tabs, active, onChange }: { tabs: { id: string; label: string; count: number }[]; active: string; onChange: (id: string) => void }) {
-  return (
-    <div role="tablist" className="flex min-w-0 items-center gap-1.5 overflow-x-auto overscroll-x-contain px-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" data-testid="variation-status-pills">
-      {tabs.map((t) => (
-        <button
-          key={t.id}
-          type="button"
-          role="tab"
-          aria-selected={t.id === active}
-          onClick={(e) => { e.currentTarget.scrollIntoView({ block: "nearest", inline: "center" }); onChange(t.id); }}
-          className={cn(
-            "flex-shrink-0 whitespace-nowrap rounded-[5px] border px-2.5 py-[3px] text-xs",
-            t.id === active
-              ? "border-primary bg-primary/10 font-semibold text-primary dark:text-foreground"
-              : "border-[hsl(var(--sheet-border))] bg-[hsl(var(--sheet-tint))] text-muted-foreground",
-          )}
-          data-testid={`tab-${t.id}`}
-        >
-          {t.label} <span className="tabular-nums">{t.count}</span>
-        </button>
-      ))}
-      <span aria-hidden className="w-3 flex-shrink-0" />
-    </div>
-  );
 }
 
 // ─── Kanban DnD helper components ─────────────────────────────────────────────
@@ -467,7 +441,7 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
           </span>
         ),
         size: 90,
-        meta: { defaultWidth: 150, align: "right", headerLabel: "Total (inc GST)" },
+        meta: { defaultWidth: 150, minWidth: 132, align: "right", headerLabel: "Total (inc GST)" },
       },
       {
         id: "paid",
@@ -767,7 +741,7 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
         searchPlaceholder="Search variations…"
         testIdPrefix="variations"
         left={isMobile
-          ? <StatusPills tabs={viewTabs} active={selectedStatus} onChange={setSelectedStatus} />
+          ? <StatusPills tabs={viewTabs} active={selectedStatus} onChange={setSelectedStatus} testId="variation-status-pills" />
           : <PageTabs tabs={viewTabs} active={selectedStatus} onChange={setSelectedStatus} />}
         filters={
           <ToolbarButton

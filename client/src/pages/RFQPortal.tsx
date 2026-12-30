@@ -14,7 +14,7 @@ import { money, RfqDateField } from "@/components/rfq/rfqUi";
 import { plainText } from "@/components/rfq/useRfqPdf";
 import { cn } from "@/lib/utils";
 import { dollarsToCents, exGstFromInc, incGstFromEx } from "@shared/money";
-import { formatRfqDate } from "@shared/rfqSummary";
+import { formatRfqDate, rfqNumberText } from "@shared/rfqSummary";
 import { isPastDue } from "@shared/rfqStatus";
 
 interface PortalRfq {
@@ -100,7 +100,7 @@ export default function RFQPortal() {
   const late = !!rfq.dueDate && isPastDue(rfq.dueDate);
 
   if (submitted) return (
-    <PortalLayout title="Request for quote" subtitle={rfq.rfqNumber} maxWidth="max-w-3xl">
+    <PortalLayout title="Request for quote" subtitle={rfqNumberText(rfq.rfqNumber)} maxWidth="max-w-3xl">
       <div className="flex items-start gap-3 py-10" data-testid="portal-submitted">
         <CheckCircle2 className="mt-0.5 h-5 w-5 flex-shrink-0 text-status-success" />
         <div>
@@ -124,7 +124,7 @@ export default function RFQPortal() {
   const terms = plainText(rfq.customTerms);
 
   return (
-    <PortalLayout title="Request for quote" subtitle={rfq.rfqNumber} maxWidth="max-w-3xl">
+    <PortalLayout title="Request for quote" subtitle={rfqNumberText(rfq.rfqNumber)} maxWidth="max-w-3xl">
       <div className="space-y-8 text-sm">
         <div>
           <h1 className="break-words text-2xl font-bold">{rfq.title}</h1>

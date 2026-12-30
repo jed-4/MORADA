@@ -40,7 +40,7 @@ export function RfqPhoneList({ rows, group, childrenOf, onOpen, action, empty }:
           {c.row.name}
           {nested && c.row === c.parent.figures.lowest && c.parent.figures.quoted > 1 && <span className="ml-2 text-xs text-[hsl(var(--mdt-on))]">Lowest</span>}
         </span>
-        {!nested && <span className="block text-xs text-muted-foreground">{c.parent.rfq.rfqNumber} · {c.parent.rfq.title}</span>}
+        {!nested && <span className="block text-xs text-muted-foreground"><span className="whitespace-nowrap tabular-nums">{c.parent.rfq.rfqNumber}</span> · {c.parent.rfq.title}</span>}
         <span className="mt-0.5 block text-xs text-muted-foreground">{c.row.quote ? `Received ${receivedOn(c.row.quote)}` : chasing(c.row)}</span>
       </button>
       <span className="flex flex-shrink-0 flex-col items-end gap-1">
@@ -82,7 +82,7 @@ export function RfqPhoneList({ rows, group, childrenOf, onOpen, action, empty }:
                     </span>
                     <span className="mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
                       <span>
-                        {r.rfq.rfqNumber} · {r.figures.total ? `${r.figures.quoted}/${r.figures.total} quoted` : "No suppliers"} · <DueText rfq={r.rfq} prefix="Due " />
+                        <span className="whitespace-nowrap tabular-nums">{r.rfq.rfqNumber}</span> · {r.figures.total ? `${r.figures.quoted}/${r.figures.total} quoted` : "No suppliers"} · <DueText rfq={r.rfq} prefix="Due " />
                       </span>
                       <RfqStatusDot status={r.rfq.status} />
                     </span>

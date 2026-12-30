@@ -36,6 +36,8 @@ type AnyDef<T> = ColumnDef<T, unknown> & {
 export interface DataTableColumnMeta {
   /** Default width in px when no persisted width exists. */
   defaultWidth?: number;
+  /** Never narrower than this, even at a width someone saved earlier. */
+  minWidth?: number;
   /**
    * Nominates this column to soak up leftover horizontal space, so the columns
    * reach the right edge instead of trailing off into the blank filler gap.
@@ -86,7 +88,7 @@ export function fromColumnDefs<T>(
       id,
       label,
       width: meta.flex ? "flex" : meta.defaultWidth ?? 150,
-      minWidth: meta.flex ? meta.defaultWidth : undefined,
+      minWidth: meta.flex ? meta.defaultWidth : meta.minWidth,
       align: meta.align,
       hiddenByDefault: meta.defaultHidden,
       pinRight,

@@ -81,6 +81,7 @@ import { useToast } from "@/hooks/use-toast";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useAuth } from "@/hooks/use-auth";
 import { queryClient, apiRequest } from "@/lib/queryClient";
+import { documentFileName } from "@shared/documentFileName";
 import { cn } from "@/lib/utils";
 import { logActivity } from "@/lib/activityLogger";
 import type { Variation, VariationItem, Project } from "@shared/schema";
@@ -1700,6 +1701,11 @@ export default function VariationDetail() {
     queryClient.invalidateQueries({ queryKey: [`/api/variations/${effectiveVariationId}`] });
   };
 
+  // Called from handlers and the preview below, once the projects have loaded.
+  function pdfFileName() {
+    return documentFileName({ project: projects.find((p) => p.id === (projectIdFromParams || variation?.projectId))?.name, number: variation?.variationNumber, type: "VAR" });
+  }
+
   // T003: Download PDF
   const handleDownloadPdf = async () => {
     setPdfGenerating(true);
@@ -1729,7 +1735,7 @@ export default function VariationDetail() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `variation-${variation?.variationNumber || "export"}.pdf`;
+      a.download = pdfFileName();
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {
@@ -2515,7 +2521,7 @@ export default function VariationDetail() {
               costCodeLabels={costCodeLabels}
             />
           }
-          filename={`VAR-${(variation as any).variationNumber || "export"}.pdf`}
+          filename={pdfFileName()}
           chip={[variation.variationNumber, variation.name].filter(Boolean).join(" · ")}
           /* handleOpenSendModal, not setSendModalOpen — it is what mints the
              portal token and composes the subject and message. Opening the

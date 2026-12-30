@@ -1,7 +1,7 @@
 /** What the register's rows are made of, and the words they show. */
 import { centsToDollars, type Cents } from "@shared/money";
 import {
-  formatRfqDate, formatRfqMoment, rfqEstimateCents, rfqFigures, supplierRfqs, SUPPLIER_STATUS_LABEL,
+  formatRfqDate, formatRfqMoment, rfqEstimateCents, rfqFigures, rfqNumberText, supplierRfqs, SUPPLIER_STATUS_LABEL,
   type RfqFigures, type SupplierRfq,
 } from "@shared/rfqSummary";
 import { RFQ_STATUS_LABEL } from "@shared/rfqStatus";
@@ -23,7 +23,8 @@ export function registerRows(data: Register, projects: Project[]): ParentRow[] {
   };
   const recipients = by(data.recipients), quotes = by(data.quotes);
   const names = new Map(projects.map((p) => [p.id, p.name]));
-  return data.rfqs.map((rfq) => {
+  return data.rfqs.map((raw) => {
+    const rfq = { ...raw, rfqNumber: rfqNumberText(raw.rfqNumber) };
     const suppliers = supplierRfqs(recipients.get(rfq.id) ?? [], quotes.get(rfq.id) ?? []);
     return {
       kind: "rfq", key: rfq.id, rfq, suppliers,

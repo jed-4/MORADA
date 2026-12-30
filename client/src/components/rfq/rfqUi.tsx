@@ -12,7 +12,7 @@ import { useDefectTradeOptions } from "@/hooks/useDefectTradeOptions";
 import { cn } from "@/lib/utils";
 import { formatCents, type Cents } from "@shared/money";
 import {
-  formatRfqDate, rfqEstimateCents, rfqFigures, sumRfqItemsCents, supplierRfqs, SUPPLIER_STATUS_LABEL,
+  formatRfqDate, rfqEstimateCents, rfqFigures, rfqNumberText, sumRfqItemsCents, supplierRfqs, SUPPLIER_STATUS_LABEL,
   type RfqFigures, type SupplierRfq, type SupplierRfqStatus,
 } from "@shared/rfqSummary";
 import { isPastDue, RFQ_STATUS_LABEL } from "@shared/rfqStatus";
@@ -37,7 +37,8 @@ export function useRfqBundle(id: string | undefined) {
   });
   const view = useMemo(() => {
     if (!query.data) return null;
-    const { rfq, items, recipients, quotes } = query.data;
+    const { items, recipients, quotes } = query.data;
+    const rfq = { ...query.data.rfq, rfqNumber: rfqNumberText(query.data.rfq.rfqNumber) };
     const rows = supplierRfqs(recipients, quotes);
     const itemsTotal = sumRfqItemsCents(items);
     return { rfq, items, rows, itemsTotal, figures: rfqFigures(rows, rfqEstimateCents(rfq, itemsTotal)) };
@@ -79,6 +80,9 @@ export function DueText({ rfq, prefix = "" }: { rfq: Pick<Rfq, "dueDate" | "stat
   if (!rfq.dueDate) return <span className="text-[hsl(var(--mdt-faint))]">{prefix ? "No due date" : "—"}</span>;
   return <span className={cn("whitespace-nowrap tabular-nums", dueState(rfq) === "overdue" && "text-[hsl(var(--mdt-danger))]")}>{prefix}{formatRfqDate(rfq.dueDate)}</span>;
 }
+
+/** The purple Accept button. Darker than --primary, whose white text falls just short of AA (4.2:1); this is 4.8:1. */
+export const ACCEPT_FILL = "border-[#7E6A92] bg-[#7E6A92] text-white hover:bg-[#725F86] hover:text-white";
 
 // ── status ────────────────────────────────────────────────────────────────
 

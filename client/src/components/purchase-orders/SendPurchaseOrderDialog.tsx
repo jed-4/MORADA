@@ -15,6 +15,7 @@ import { Label } from "@/components/ui/label";
 import { Send, Loader2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { documentFileName } from "@shared/documentFileName";
 import { PurchaseOrderDocument } from "./pdf/PurchaseOrderDocument";
 import type { PurchaseOrder, PurchaseOrderItem } from "@shared/schema";
 import { BouncedAddressWarning } from "@/components/email-log/BouncedAddressWarning";
@@ -115,7 +116,7 @@ export function SendPurchaseOrderDialog({
         subject,
         body,
         pdfBase64,
-        pdfFilename: `PO-${po.poNumber}.pdf`,
+        pdfFilename: documentFileName({ project: project?.name, number: po.poNumber, type: "PO" }),
       });
       await queryClient.invalidateQueries({ queryKey: ["/api/purchase-orders", purchaseOrder.id] });
       await queryClient.invalidateQueries({ queryKey: ["/api/purchase-orders"] });

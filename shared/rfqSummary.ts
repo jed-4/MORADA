@@ -8,6 +8,9 @@
 import { gstSplit, toNumber, type Cents } from "./money";
 import type { Rfq, RfqItem, RfqQuote, RfqRecipient } from "./schema";
 
+/** An RFQ number as one unbroken string. Older ones were saved with a space ("30 G-RFQ-007"). */
+export const rfqNumberText = (n: string | null | undefined): string => (n ?? "").replace(/\s+/g, "");
+
 /** One line's estimate, cents ex GST. Null when it has no price. */
 export function rfqItemTotalCents(
   item: Pick<RfqItem, "quantity" | "unitPrice"> & Partial<Pick<RfqItem, "lineTotal">>,

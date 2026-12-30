@@ -123,6 +123,7 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
 import { queryClient, apiRequest } from "@/lib/queryClient";
+import { documentFileName } from "@shared/documentFileName";
 import { cn } from "@/lib/utils";
 import { logActivity } from "@/lib/activityLogger";
 import {
@@ -2347,7 +2348,7 @@ function ClientInvoiceDetailInner() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `invoice-${form.watch("invoiceNumber") || "export"}.pdf`;
+      a.download = documentFileName({ project: currentProject?.name, number: form.watch("invoiceNumber"), type: "INV" });
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -5887,7 +5888,7 @@ function ClientInvoiceDetailInner() {
               status={invoice?.status}
             />
           }
-          filename={`INV-${form.watch("invoiceNumber") || invoice.invoiceNumber || "export"}.pdf`}
+          filename={documentFileName({ project: currentProject?.name, number: form.watch("invoiceNumber") || invoice.invoiceNumber, type: "INV" })}
           onSend={() => { setInvoicePreviewOpen(false); handleOpenInvoiceSendModal(); }}
         />
       )}

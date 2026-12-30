@@ -1,6 +1,8 @@
 import { useCallback, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
+import { rfqNumberText } from "@shared/rfqSummary";
+import { documentFileName } from "@shared/documentFileName";
 import { RFQDocument } from "@/components/rfq/pdf/RFQDocument";
 import type { AssignablePerson } from "@shared/assignable";
 import type { Project, Rfq, RfqItem, RfqRecipient } from "@shared/schema";
@@ -74,8 +76,8 @@ export const DEFAULT_SEND_MESSAGE =
 export interface SendResult { sent: string[]; skipped: { supplierName: string; reason: string }[]; failed: { supplierName: string; error?: string }[] }
 
 /** Email the RFQ to these suppliers, each with their own link and their own PDF. */
-export async function sendRfq({ rfq, items, recipients, render, subject = DEFAULT_SEND_SUBJECT, message = DEFAULT_SEND_MESSAGE, attachPdf = true }: {
-  rfq: Rfq; items: RfqItem[]; recipients: RfqRecipient[]; render: Render; subject?: string; message?: string; attachPdf?: boolean;
+export async function sendRfq({ rfq, items, recipients, render, projectName, subject = DEFAULT_SEND_SUBJECT, message = DEFAULT_SEND_MESSAGE, attachPdf = true }: {
+  rfq: Rfq; items: RfqItem[]; recipients: RfqRecipient[]; render: Render; projectName?: string | null; subject?: string; message?: string; attachPdf?: boolean;
 }): Promise<SendResult> {
   // Ticking a supplier who was only being tracked is choosing to send to them.
   await Promise.all(recipients.filter((r) => r.isExternal).map((r) => apiRequest(`/api/rfq-recipients/${r.id}`, "PATCH", { isExternal: false })));
@@ -84,11 +86,11 @@ export async function sendRfq({ rfq, items, recipients, render, subject = DEFAUL
     const { pdf } = await import("@react-pdf/renderer");
     for (const r of recipients) {
       const { url } = await apiRequest(`/api/rfq-recipients/${r.id}/portal-link`, "POST", { prepare: true });
-      pdfs[r.id] = await toBase64(await pdf(render(rfq, items, r, url)).toBlob());
+      pdfs[r.id] = await toBase64(await pdf(render({ ...rfq, rfqNumber: rfqNumberText(rfq.rfqNumber) }, items, r, url)).toBlob());
     }
   }
   return apiRequest(`/api/rfqs/${rfq.id}/send`, "POST", {
-    recipientIds: recipients.map((r) => r.id), subject, message, pdfs, pdfFilename: `${rfq.rfqNumber}.pdf`,
+    recipientIds: recipients.map((r) => r.id), subject, message, pdfs, pdfFilename: documentFileName({ project: projectName, number: rfq.rfqNumber, type: "RFQ" }),
   });
 }
 

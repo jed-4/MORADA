@@ -32,7 +32,7 @@ export function SendRFQDialog({ open, onOpenChange, view, only }: {
   only?: string;
 }) {
   const { toast } = useToast();
-  const { render, ready } = useRfqDocument(view.rfq.projectId);
+  const { render, project, ready } = useRfqDocument(view.rfq.projectId);
   const rows = view.rows.filter((r) => r.recipient && (!only || r.key === only));
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [subject, setSubject] = useState(DEFAULT_SEND_SUBJECT);
@@ -56,7 +56,7 @@ export function SendRFQDialog({ open, onOpenChange, view, only }: {
   const send = async () => {
     setSending(true);
     try {
-      const result = await sendRfq({ rfq: view.rfq, items: view.items, recipients: chosen.map((r) => r.recipient!), render, subject, message, attachPdf });
+      const result = await sendRfq({ rfq: view.rfq, items: view.items, recipients: chosen.map((r) => r.recipient!), render, projectName: project?.name, subject, message, attachPdf });
       toast(sendResultToast(result));
       onOpenChange(false);
     } catch (e: any) {

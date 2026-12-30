@@ -82,7 +82,7 @@ function Editor({ view, inProject }: { view: RfqView | null; inProject?: string 
   const { data: projects = [] } = useQuery<Project[]>({ queryKey: ["/api/projects"] });
   const { data: next } = useQuery<{ number: string }>({ queryKey: ["/api/rfqs", "next-number"], enabled: !editing, staleTime: 0 });
   const { data: templates = [] } = useQuery<RfqTemplate[]>({ queryKey: ["/api/rfq-templates"] });
-  const { render, settings, ready } = useRfqDocument(form.projectId);
+  const { render, settings, project: rfqProject, ready } = useRfqDocument(form.projectId);
 
   const total = sections.reduce((n, s) => n + sumLines(s.lines), 0);
   const estimate = form.estimate ?? (total > 0 ? total : null);
@@ -137,7 +137,7 @@ function Editor({ view, inProject }: { view: RfqView | null; inProject?: string 
         try {
           const saved: RfqBundle = await apiRequest(`/api/rfqs/${rfq.id}/bundle`, "GET");
           toast(sendResultToast(await sendRfq({
-            rfq: saved.rfq, items: saved.items, render, recipients: saved.recipients.filter((r) => !r.isExternal && r.supplierEmail),
+            rfq: saved.rfq, items: saved.items, render, projectName: rfqProject?.name, recipients: saved.recipients.filter((r) => !r.isExternal && r.supplierEmail),
           })));
         } catch (e: any) {
           toast({ title: "Saved, but not sent", description: `${e?.message ?? "The email didn't go."} Try Send again from here.`, variant: "destructive" });
