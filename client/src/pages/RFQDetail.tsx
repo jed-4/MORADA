@@ -18,6 +18,7 @@ import { DocumentPreviewModal } from "@/components/ui/DocumentPreviewModal";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
+import { documentFileName } from "@shared/documentFileName";
 import { cn } from "@/lib/utils";
 import { centsToDollars, dollarsToCents, formatCents } from "@shared/money";
 import { reminderDueAt } from "@shared/rfqReminders";
@@ -35,7 +36,7 @@ import { SendRFQDialog } from "@/components/rfq/SendRFQDialog";
 import { SupplierPicker, type PickedSupplier } from "@/components/rfq/SupplierPicker";
 import { barButton, Fact, QuoteFacts, RfqBar, RfqMissing, Section, textButton, useRfqCrumbs } from "@/components/rfq/RfqPageParts";
 import {
-  canAccept, canChase, dueState, money, QUIET_FIELD, refreshRfqs, RfqDateField, rfqListPath, RfqNameField, rfqPath, RfqStatusDot,
+  ACCEPT_FILL, canAccept, canChase, dueState, money, QUIET_FIELD, refreshRfqs, RfqDateField, rfqListPath, RfqNameField, rfqPath, RfqStatusDot,
   supplierRfqPath, SupplierStatusDot, useRfqBundle, useStageNames, useTradeNames, VsEstimate, vsText, vsTone, type RfqView,
 } from "@/components/rfq/rfqUi";
 import { plainText, rfqTerms, useRfqDocument } from "@/components/rfq/useRfqPdf";
@@ -81,7 +82,7 @@ function QuoteRow({ row, view, open, onToggle, onOpen, onAccept, onLog }: {
   const action = canAccept(row, f) ? (
     <button
       type="button" onClick={onAccept} data-testid={`button-accept-${row.key}`}
-      className={cn("rounded-md px-3 py-1.5 text-[13px] font-medium", isLowest ? "bg-primary text-primary-foreground hover:bg-primary/90" : quiet)}
+      className={cn("rounded-md px-3 py-1.5 text-[13px] font-medium", isLowest ? ACCEPT_FILL : quiet)}
     >
       Accept
     </button>
@@ -266,6 +267,7 @@ function RfqPage({ view, inProject }: { view: RfqView; inProject?: string }) {
   const copy = copies.find((r) => r.key === previewFor) ?? copies[0];
   const token = copy?.recipient && !copy.recipient.portalTokenRevoked ? copy.recipient.portalToken : null;
   const document_ = () => render(rfq, items, copy?.recipient, token ? `${window.location.origin}/portal/rfq/${token}` : null);
+  const pdfName = documentFileName({ project: project?.name, number: rfq.rfqNumber, type: "RFQ" });
   const downloadPdf = async () => {
     setBuilding(true);
     try {
@@ -273,7 +275,7 @@ function RfqPage({ view, inProject }: { view: RfqView; inProject?: string }) {
       const url = URL.createObjectURL(await pdf(document_()).toBlob());
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${rfq.rfqNumber}.pdf`;
+      a.download = pdfName;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
     } catch (e) {
@@ -414,7 +416,7 @@ function RfqPage({ view, inProject }: { view: RfqView; inProject?: string }) {
 
       <div className="flex flex-shrink-0 items-center justify-between gap-3 border-t border-[hsl(var(--sheet-border))] bg-[hsl(var(--sheet))] px-4 py-2.5 sm:hidden" data-testid="rfq-phone-bar">
         <button type="button" className="px-2 py-2 text-[13px]" onClick={() => setDialog("send")} data-testid="button-send-phone">Send</button>
-        {lowest && <Button className="h-9 text-[13px]" onClick={() => accept(lowest)} data-testid="button-accept-lowest">Accept lowest · {formatCents(lowest.exGst!)} ex GST</Button>}
+        {lowest && <Button className={cn("h-9 text-[13px]", ACCEPT_FILL)} onClick={() => accept(lowest)} data-testid="button-accept-lowest">Accept lowest · {formatCents(lowest.exGst!)} ex GST</Button>}
       </div>
 
       <AcceptQuoteDialog target={accepting} onClose={() => setAccepting(null)} />
@@ -424,7 +426,7 @@ function RfqPage({ view, inProject }: { view: RfqView; inProject?: string }) {
       <RfqRemindersDialog {...showing("reminders")} rfq={rfq} />
       {dialog === "preview" && (
         <DocumentPreviewModal
-          {...showing("preview")} audience="supplier" document={document_()} documentKey={copy?.key ?? "none"} filename={`${rfq.rfqNumber}.pdf`}
+          {...showing("preview")} audience="supplier" document={document_()} documentKey={copy?.key ?? "none"} filename={pdfName}
           sidebar={copies.length > 1 ? (
             <div className="space-y-1 p-3 text-[13px]">
               <p className="px-2 pb-1 text-xs text-muted-foreground">Copy for</p>

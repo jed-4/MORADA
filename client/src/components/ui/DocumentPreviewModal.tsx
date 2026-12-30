@@ -3,7 +3,7 @@ import { usePdfPageCount } from "@/lib/usePdfPageCount";
 import { pdf } from "@react-pdf/renderer";
 import { Page as PdfPage } from "react-pdf";
 import { PdfDocument } from "@/components/PdfDocument";
-import { Dialog, DialogClose, DialogContent } from "@/components/ui/dialog";
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { ChevronLeft, ChevronRight, Download, Send, Loader2, X } from "lucide-react";
 
@@ -100,14 +100,15 @@ export function DocumentPreviewModal({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         hideCloseButton
+        aria-describedby={undefined}
         className={`${sidebar ? "max-w-6xl" : "max-w-4xl"} w-full h-[90vh] flex flex-col p-0 gap-0 overflow-hidden`}
       >
         {/* Header */}
         <div className="flex items-center justify-between gap-4 px-5 py-3 border-b shrink-0">
           <div className="flex min-w-0 items-center gap-2">
-            <p className={chip ? "truncate text-sm font-semibold" : "truncate text-sm text-muted-foreground"}>
+            <DialogTitle className={chip ? "truncate text-sm font-semibold leading-5 tracking-normal" : "truncate text-sm font-normal leading-5 tracking-normal text-muted-foreground"}>
               This is what your {audience} will receive
-            </p>
+            </DialogTitle>
             {chip && <span className="hidden max-w-[280px] truncate rounded-[5px] border bg-muted/40 px-2 py-0.5 text-[11px] font-medium text-muted-foreground sm:inline">{chip}</span>}
           </div>
           <div className="flex items-center gap-2 shrink-0">

@@ -6,7 +6,7 @@
  * the supplier receives. A separate preview implementation would drift.
  */
 import type { Rfq, RfqRecipient } from "./schema";
-import { formatRfqDate } from "./rfqSummary";
+import { formatRfqDate, rfqNumberText } from "./rfqSummary";
 
 export interface ReminderContext {
   rfq: Pick<Rfq, "rfqNumber" | "title" | "dueDate">;
@@ -44,7 +44,7 @@ export function buildReminderValues(ctx: ReminderContext): Record<string, string
 
   return {
     "{{supplier_name}}": ctx.recipient.supplierName || "there",
-    "{{rfq_number}}": ctx.rfq.rfqNumber || "",
+    "{{rfq_number}}": rfqNumberText(ctx.rfq.rfqNumber),
     "{{rfq_title}}": ctx.rfq.title || "",
     "{{due_date}}": formatDueDate(ctx.rfq.dueDate),
     "{{days_remaining}}": daysRemaining(ctx.rfq.dueDate, now),

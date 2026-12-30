@@ -10,7 +10,7 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
 import type { Rfq } from "@shared/schema";
 import type { SupplierRfq } from "@shared/rfqSummary";
-import { money, refreshRfqs, VsEstimate } from "./rfqUi";
+import { ACCEPT_FILL, money, refreshRfqs, VsEstimate } from "./rfqUi";
 
 interface Plan {
   supplierName: string; exGst: number; incGst: number;
@@ -144,7 +144,7 @@ export function AcceptQuoteDialog({ target, onClose }: { target: AcceptTarget | 
         <p className="text-xs text-muted-foreground">Nothing is saved or sent until you confirm. {rfq.rfqNumber} then moves to Awarded.</p>
         <DialogFooter className="flex-row justify-end gap-2 sm:space-x-0">
           <Button variant="ghost" onClick={onClose} disabled={accept.isPending} data-testid="button-cancel-accept">Cancel</Button>
-          <Button onClick={() => { setError(null); accept.mutate(); }} disabled={!plan || accept.isPending || (notify && !!plan.notify.length && !message.trim())} data-testid="button-confirm-accept">
+          <Button className={ACCEPT_FILL} onClick={() => { setError(null); accept.mutate(); }} disabled={!plan || accept.isPending || (notify && !!plan.notify.length && !message.trim())} data-testid="button-confirm-accept">
             {accept.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Accept quote
           </Button>
         </DialogFooter>

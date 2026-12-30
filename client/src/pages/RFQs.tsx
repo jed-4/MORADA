@@ -12,6 +12,7 @@ import {
   InitialsAvatar, MoradaDataTable, useMoradaTableState,
   type MoradaBulkAction, type MoradaColumn, type MoradaGroupOption, type MoradaSortOption,
 } from "@/components/morada-data-table";
+import { StatusPills } from "@/components/layout/StatusPills";
 import { PageTabs, PageToolbar, ToolbarPrimaryButton, ToolbarSearchInput } from "@/components/layout/PageToolbar";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -36,7 +37,7 @@ import {
   type ChildRow, type ParentRow, type Register, type RegisterRow,
 } from "@/components/rfq/rfqRegister";
 import {
-  canAccept, DueText, FileChip, money, quoteFiles, refreshRfqs, rfqListPath, rfqPath, RfqStatusDot, supplierRfqPath, SupplierStatusDot,
+  ACCEPT_FILL, canAccept, DueText, FileChip, money, quoteFiles, refreshRfqs, rfqListPath, rfqPath, RfqStatusDot, supplierRfqPath, SupplierStatusDot,
   useStageNames, VsEstimate,
 } from "@/components/rfq/rfqUi";
 
@@ -114,7 +115,8 @@ export default function RFQs() {
     const q = search.trim().toLowerCase();
     const base = tab === "archived" ? archived : tab === "all" ? live : live.filter((p) => tabOf(p.rfq) === tab);
     const hit = (...text: (string | null | undefined)[]) => !q || text.some((t) => t?.toLowerCase().includes(q));
-    const own = (p: ParentRow) => hit(p.rfq.rfqNumber, p.rfq.title, p.rfq.trade, p.rfq.stage, p.project);
+    // "30 G-RFQ-007" still finds 30G-RFQ-007.
+    const own = (p: ParentRow) => p.rfq.rfqNumber.toLowerCase().includes(q.replace(/\s+/g, "")) || hit( p.rfq.title, p.rfq.trade, p.rfq.stage, p.project);
     if (view === "rfq") return base.filter((p) => own(p) || p.suppliers.some((s) => hit(s.name)));
     return base.flatMap((p) => childrenOf.get(p.key)!.filter((c) => own(p) || hit(c.row.name)));
   }, [tab, live, archived, view, search, childrenOf]);
@@ -174,7 +176,7 @@ export default function RFQs() {
     if (canAccept(c.row, c.parent.figures)) return (
       <button
         type="button" data-testid={`accept-${c.row.key}`}
-        className={cn(style, c.row === c.parent.figures.lowest ? "border-primary bg-primary text-primary-foreground hover:bg-primary/90" : quiet)}
+        className={cn(style, c.row === c.parent.figures.lowest ? ACCEPT_FILL : quiet)}
         onClick={(e) => { e.stopPropagation(); accept(c); }}
       >
         Accept
@@ -187,6 +189,9 @@ export default function RFQs() {
     );
     return null;
   }, [accept, log]);
+
+  // Room for the longest number, so none is cut off or wraps, even in a column someone has narrowed.
+  const numberWidth = useMemo(() => Math.max(80, ...all.map((p) => Math.ceil(p.rfq.rfqNumber.length * 8.2))), [all]);
 
   // ── table ───────────────────────────────────────────────────────────────
   const columns = useMemo<MoradaColumn<RegisterRow>[]>(() => {
@@ -220,7 +225,7 @@ export default function RFQs() {
 
     if (view === "supplier") return [
       { id: "supplier", label: "Supplier", width: "flex", minWidth: 160, primary: true, sortValue: (r) => (r.kind === "supplier" ? r.row.name : null), cell: cell(null, name) },
-      { id: "number", label: "RFQ #", width: 96, sortValue: (r) => parentOf(r).rfq.rfqNumber, cell: (r) => <span className="tabular-nums">{parentOf(r).rfq.rfqNumber}</span> },
+      { id: "number", label: "RFQ #", width: numberWidth + 16, minWidth: numberWidth + 16, sortValue: (r) => parentOf(r).rfq.rfqNumber, cell: (r) => <span className="whitespace-nowrap tabular-nums">{parentOf(r).rfq.rfqNumber}</span> },
       { id: "title", label: "Package", width: 160, sortValue: (r) => parentOf(r).rfq.title, cell: (r) => parentOf(r).rfq.title },
       ...project,
       { id: "answer", label: "Quote / chasing", width: 126, cell: cell(null, answer) },
@@ -233,7 +238,7 @@ export default function RFQs() {
 
     return [
       // First, so the chevron sits ahead of the number.
-      { id: "number", label: "RFQ #", width: 124, primary: true, sortValue: (r) => parentOf(r).rfq.rfqNumber, cell: cell((p) => <span className="whitespace-nowrap tabular-nums text-muted-foreground">{p.rfq.rfqNumber}</span>, null) },
+      { id: "number", label: "RFQ #", width: numberWidth + 44, minWidth: numberWidth + 44, primary: true, sortValue: (r) => parentOf(r).rfq.rfqNumber, cell: cell((p) => <span className="whitespace-nowrap tabular-nums text-muted-foreground">{p.rfq.rfqNumber}</span>, null) },
       { id: "title", label: "Package / Title", width: "flex", minWidth: 160, sortValue: (r) => parentOf(r).rfq.title, cell: cell((p) => <span className="font-medium">{p.rfq.title}</span>, name) },
       ...project,
       { id: "trade", label: "Trade", width: 96, groupedBy: "trade", sortValue: (r) => parentOf(r).rfq.trade, cell: cell((p) => p.rfq.trade || none, null) },
@@ -260,7 +265,7 @@ export default function RFQs() {
       },
       { id: "sent", label: "Sent", width: 106, sortValue: (r) => time(parentOf(r).rfq.sentAt), cell: cell((p) => <span className="whitespace-nowrap tabular-nums text-muted-foreground">{sentText(p)}</span>, rowAction) },
     ];
-  }, [view, projectId, rowAction]);
+  }, [view, projectId, rowAction, numberWidth]);
 
   const groups = useMemo<MoradaGroupOption<RegisterRow>[]>(() => {
     const by = (id: string, label: string, pick: (p: ParentRow) => string | null | undefined, first: string[] = []): MoradaGroupOption<RegisterRow> => {
@@ -341,7 +346,9 @@ export default function RFQs() {
     <div className="mdt-scope flex h-full min-h-0 flex-col bg-card" data-testid="page-rfqs">
       <PageToolbar
         search={<ToolbarSearchInput value={search} onChange={setSearch} placeholder="Search RFQs…" testId="rfqs-search" />}
-        tabs={<PageTabs tabs={tabs} active={tab} onChange={setTab} />}
+        tabs={isMobile
+          ? <StatusPills tabs={tabs} active={tab} onChange={setTab} testId="rfq-status-pills" />
+          : <PageTabs tabs={tabs} active={tab} onChange={setTab} />}
         right={isMobile ? (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>

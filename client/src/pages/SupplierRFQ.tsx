@@ -11,13 +11,14 @@ import { DocumentPreviewModal } from "@/components/ui/DocumentPreviewModal";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
+import { documentFileName } from "@shared/documentFileName";
 import { formatRfqMoment, quoteBelongsTo } from "@shared/rfqSummary";
 import { AcceptQuoteDialog, type AcceptTarget } from "@/components/rfq/AcceptQuoteDialog";
 import { LogQuoteDialog, type LogQuoteTarget } from "@/components/rfq/LogQuoteDialog";
 import { SendRFQDialog } from "@/components/rfq/SendRFQDialog";
 import { receivedOn } from "@/components/rfq/rfqRegister";
 import { barButton, Fact, QuoteFacts, RfqBar, RfqMissing, Section, textButton, useRfqCrumbs } from "@/components/rfq/RfqPageParts";
-import { canAccept, money, refreshRfqs, rfqPath, SupplierStatusDot, useRfqBundle, VsEstimate } from "@/components/rfq/rfqUi";
+import { ACCEPT_FILL, canAccept, money, refreshRfqs, rfqPath, SupplierStatusDot, useRfqBundle, VsEstimate } from "@/components/rfq/rfqUi";
 import { useRfqDocument } from "@/components/rfq/useRfqPdf";
 
 export default function SupplierRFQ() {
@@ -112,7 +113,7 @@ export default function SupplierRFQ() {
                     <p className="text-xl font-semibold tabular-nums">{money(row.exGst!)} <span className="text-xs font-normal text-muted-foreground">ex GST</span></p>
                     <p className="text-xs text-muted-foreground">{money(row.incGst!)} inc GST{diff !== null && <> · <VsEstimate diff={diff} />{diff !== 0 && " estimate"}</>}</p>
                   </div>
-                  {canAccept(row, figures) && <Button size="sm" onClick={() => setAccepting({ rfq, row, estimate: figures.estimate, projectName: project?.name })} data-testid="button-accept">Accept</Button>}
+                  {canAccept(row, figures) && <Button size="sm" className={ACCEPT_FILL} onClick={() => setAccepting({ rfq, row, estimate: figures.estimate, projectName: project?.name })} data-testid="button-accept">Accept</Button>}
                 </div>
                 <QuoteFacts row={row} />
                 {quote.convertedToPurchaseOrderId && <button type="button" className="mt-2 text-xs font-medium hover:underline" onClick={() => navigate(`/purchase-orders/${quote.convertedToPurchaseOrderId}`)}>Open purchase order ↗</button>}
@@ -162,7 +163,7 @@ export default function SupplierRFQ() {
       {dialog === "preview" && (
         <DocumentPreviewModal
           audience="supplier"
-          open onOpenChange={(o) => { if (!o) setDialog(null); }} filename={`${rfq.rfqNumber}.pdf`}
+          open onOpenChange={(o) => { if (!o) setDialog(null); }} filename={documentFileName({ project: project?.name, number: rfq.rfqNumber, type: "RFQ" })}
           document={render(rfq, view.items, { supplierName: row.name, supplierEmail: recipient?.supplierEmail ?? null }, portal)}
         />
       )}

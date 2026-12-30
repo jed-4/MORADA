@@ -14,6 +14,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Mail, Loader2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { documentFileName } from "@shared/documentFileName";
 import { InvoiceDocument } from "./pdf/InvoiceDocument";
 import type { ClientInvoice } from "@shared/schema";
 import { BouncedAddressWarning } from "@/components/email-log/BouncedAddressWarning";
@@ -138,7 +139,7 @@ export function SendInvoiceDialog({
         subject,
         body,
         pdfBase64,
-        pdfFilename: `invoice-${invoice.invoiceNumber || "export"}.pdf`,
+        pdfFilename: documentFileName({ project: projectName, number: invoice.invoiceNumber, type: "INV" }),
       });
       await queryClient.invalidateQueries({ queryKey: [`/api/client-invoices/${invoice.id}`] });
       await queryClient.invalidateQueries({ queryKey: ["/api/client-invoices"] });

@@ -32,6 +32,7 @@ import {
   reopenIfFinalised,
 } from "./services/allowanceUsage";
 import { describeAllowanceUse, isFinalisedAllowance } from "@shared/allowanceUsage";
+import { documentFileName } from "@shared/documentFileName";
 import { isBlankZeroLine, resolveSalesLineTaxType } from "@shared/xeroSalesTax";
 import { resolveClockTime, StaleClientTimeError } from "./clockTime";
 import { requestRecordId, isIdClash } from "./requestIds";
@@ -24835,7 +24836,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
               context: { type: "rfq", id: rfq.id, companyId: (req.user as any)?.companyId ?? null },
               attachments: pdf
                 ? [{
-                    filename: parsed.data.pdfFilename || `${rfq.rfqNumber}.pdf`,
+                    filename: parsed.data.pdfFilename || documentFileName({ number: rfq.rfqNumber, type: "RFQ" }),
                     content: pdf,
                     mimeType: "application/pdf",
                   }]
@@ -30644,7 +30645,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const attachments = pdfBase64 ? [{
-        filename: pdfFilename || `variation-${(variation as any).variationNumber || variation.id}.pdf`,
+        filename: pdfFilename || documentFileName({ number: (variation as any).variationNumber, type: "VAR" }),
         content: pdfBase64,
         mimeType: "application/pdf",
       }] : undefined;
@@ -31493,7 +31494,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           userId: req.user.id,
           context: { type: "purchase_order", id: po.id, companyId: req.user.companyId ?? null },
           attachments: pdfBase64 ? [{
-            filename: pdfFilename || `PO-${(po as any).poNumber}.pdf`,
+            filename: pdfFilename || documentFileName({ number: (po as any).poNumber, type: "PO" }),
             content: pdfBase64,
             mimeType: "application/pdf",
           }] : undefined,
@@ -34320,7 +34321,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!to || !subject || !body) return res.status(400).json({ error: "to, subject, and body are required" });
 
       const attachments = pdfBase64 ? [{
-        filename: pdfFilename || `invoice-${(invoice as any).invoiceNumber || invoice.id}.pdf`,
+        filename: pdfFilename || documentFileName({ number: (invoice as any).invoiceNumber, type: "INV" }),
         content: pdfBase64,
         mimeType: "application/pdf",
       }] : undefined;

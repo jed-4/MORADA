@@ -16,6 +16,7 @@ import { Mail, Loader2, Send } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { documentFileName } from "@shared/documentFileName";
 import { VariationDocument } from "./pdf/VariationDocument";
 import { type VariationDocumentColumns } from "@shared/variationDocumentColumns";
 import type { Variation, VariationItem } from "@shared/schema";
@@ -153,7 +154,7 @@ export function SendVariationDialog({
       await apiRequest(`/api/variations/${variationId}/send`, "POST", {
         ...(portalOnly ? { portalOnly: true } : { to, subject, body }),
         pdfBase64,
-        pdfFilename: `variation-${(variation as any).variationNumber || "export"}.pdf`,
+        pdfFilename: documentFileName({ project: project?.name, number: (variation as any).variationNumber, type: "VAR" }),
       });
       // Keys differ in shape (single string and ["/api/variations", id, "sends"]),
       // and the list shows the status too.
