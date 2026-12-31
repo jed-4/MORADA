@@ -126,7 +126,7 @@ export function CategoryRailRow({
       <div
         className={cn(
           "relative flex items-center rounded-md transition-colors",
-          checkbox.checked ? "bg-[#F2EEF7] dark:bg-[#87749A]/15" : "hover:bg-[#F2EFEA] dark:hover:bg-[#2A2724]",
+          checkbox.checked ? "bg-[#F2EDF7] dark:bg-[#76628A]/15" : "hover:bg-[#F2EFEA] dark:hover:bg-[#2A2724]",
           className,
         )}
         style={{ height: RAIL_ROW_HEIGHT }}
@@ -137,7 +137,7 @@ export function CategoryRailRow({
           <Checkbox
             checked={checkbox.checked}
             onCheckedChange={() => checkbox.onToggle()}
-            className="h-3.5 w-3.5 flex-shrink-0 rounded-[3px] border-[#C9C4BD] data-[state=checked]:border-[#87749A] data-[state=checked]:bg-[#87749A] dark:border-[#5A5651] [&_svg]:h-3 [&_svg]:w-3"
+            className="h-3.5 w-3.5 flex-shrink-0 rounded-[3px] border-[#C9C4BD] data-[state=checked]:border-[#76628A] data-[state=checked]:bg-[#76628A] dark:border-[#5A5651] [&_svg]:h-3 [&_svg]:w-3"
             aria-label={`Select ${name}`}
             data-testid={testId ? `${testId}-select` : undefined}
           />
@@ -265,7 +265,7 @@ export function CategoryRail({
   } | null;
 }) {
   const count = (n: number) => (loading ? null : <> · {n}</>);
-  const link = "rounded px-1 text-[11px] font-medium text-[#87749A] hover:bg-[#F2EEF7] dark:text-[#C4B5D3] dark:hover:bg-[#87749A]/15";
+  const link = "rounded px-1 text-[11px] font-medium text-primary hover:bg-[#F2EDF7] dark:text-[#C4B5D3] dark:hover:bg-[#76628A]/15";
   return (
     <nav
       className={cn("flex flex-shrink-0 flex-col border-r border-[#EFECE7] bg-[#FBF9F6] dark:border-[#36332F] dark:bg-[#1F1D1B]", className)}

@@ -58,7 +58,7 @@ export function ItemTick({ status, onToggle, label, size = "md", phone, testId }
       aria-label={label}
       onClick={(e) => { e.stopPropagation(); onToggle(); }}
       // The touch area is about 40px, bigger than the circle.
-      className={cn(look, "after:absolute after:content-['']", phone ? "after:-inset-[9px]" : "after:-inset-1", !done && !na && "hover:border-[#87749A] dark:hover:border-[#87749A]")}
+      className={cn(look, "after:absolute after:content-['']", phone ? "after:-inset-[9px]" : "after:-inset-1", !done && !na && "hover:border-[#76628A] dark:hover:border-[#76628A]")}
       data-testid={testId}
     >
       {mark}
@@ -70,7 +70,7 @@ export function SlimBar({ done, total, className }: { done: number; total: numbe
   const pct = total > 0 ? Math.round((done / total) * 100) : 0;
   return (
     <span className={cn("block h-[5px] shrink-0 overflow-hidden rounded-full bg-[#EAE6DF] dark:bg-white/15", className)} aria-hidden>
-      <span className={cn("block h-full rounded-full transition-[width] duration-300", total > 0 && done >= total ? "bg-[#3B8160]" : "bg-[#87749A]")} style={{ width: `${pct}%` }} />
+      <span className={cn("block h-full rounded-full transition-[width] duration-300", total > 0 && done >= total ? "bg-[#3B8160]" : "bg-[#76628A]")} style={{ width: `${pct}%` }} />
     </span>
   );
 }

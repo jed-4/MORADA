@@ -92,8 +92,8 @@ export function TreeDropOverlay({ store }: { store: TreeOverlayStore }) {
         style={{ top: s.top - 1, left: s.left, width: s.width, height: 2 }}
         data-testid="tree-drop-line"
       >
-        <div className="absolute inset-0 rounded-full bg-[#87749A] dark:bg-[#A08DB3]" />
-        <div className="absolute -left-[3px] -top-[2px] h-1.5 w-1.5 rounded-full bg-[#87749A] dark:bg-[#A08DB3]" data-testid="tree-drop-line-dot" />
+        <div className="absolute inset-0 rounded-full bg-[#76628A] dark:bg-[#A08DB3]" />
+        <div className="absolute -left-[3px] -top-[2px] h-1.5 w-1.5 rounded-full bg-[#76628A] dark:bg-[#A08DB3]" data-testid="tree-drop-line-dot" />
       </div>
     );
   }
@@ -102,7 +102,7 @@ export function TreeDropOverlay({ store }: { store: TreeOverlayStore }) {
   return (
     <div
       aria-hidden
-      className="pointer-events-none fixed z-[60] rounded-[8px] bg-[rgba(135,95,165,0.1)] shadow-[inset_0_0_0_1px_#87749A] dark:bg-[rgba(160,141,179,0.12)] dark:shadow-[inset_0_0_0_1px_#A08DB3]"
+      className="pointer-events-none fixed z-[60] rounded-[8px] bg-[rgba(135,95,165,0.1)] shadow-[inset_0_0_0_1px_#76628A] dark:bg-[rgba(160,141,179,0.12)] dark:shadow-[inset_0_0_0_1px_#A08DB3]"
       style={{ top: s.top, left: s.left, width: s.width, height: s.height }}
       data-testid="tree-drop-inside"
     >

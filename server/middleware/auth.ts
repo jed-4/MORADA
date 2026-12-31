@@ -172,7 +172,7 @@ export { isAdminRole };
 /**
  * Role-based permission checker
  */
-export function requirePermission(permissionKey: string, action: 'view' | 'add' | 'edit' | 'delete' | 'approve' | 'send' | 'convert' | 'summary_only' | 'close') {
+export function requirePermission(permissionKey: string, action: 'view' | 'add' | 'edit' | 'delete' | 'approve' | 'send' | 'convert' | 'summary_only' | 'close' | 'manage_templates' | 'manage_visibility') {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     // Development bypass
     if (process.env.NODE_ENV === 'development') {
@@ -233,7 +233,7 @@ export function requirePermission(permissionKey: string, action: 'view' | 'add' 
 export async function userHasPermission(
   user: { roleId?: string | null; companyId?: string | null } | null | undefined,
   permissionKey: string,
-  action: 'view' | 'add' | 'edit' | 'delete' | 'approve' | 'send' | 'close',
+  action: 'view' | 'add' | 'edit' | 'delete' | 'approve' | 'send' | 'close' | 'manage_templates' | 'manage_visibility',
 ): Promise<boolean> {
   if (process.env.NODE_ENV === 'development') return true;
   if (!user?.roleId || !user.companyId) return false;

@@ -121,7 +121,7 @@ export function MinuteActionItems({ minuteId, projectId, legacy, canEdit }: {
       <div className="flex items-center gap-2 h-7">
         <h3 className="text-[13px] font-semibold">Action items</h3>
         {(openCount + doneCount) > 0 && (
-          <span className="inline-flex items-center h-[18px] px-1.5 rounded text-[11px] font-medium bg-[hsl(var(--primary)/0.12)] text-[hsl(var(--primary))] dark:text-[hsl(270_30%_78%)]" data-testid="text-action-counts">
+          <span className="inline-flex items-center h-[18px] px-1.5 rounded text-[11px] font-medium bg-[hsl(var(--primary)/0.12)] text-primary dark:text-[hsl(270_30%_78%)]" data-testid="text-action-counts">
             {openCount} open · {doneCount} done
           </span>
         )}

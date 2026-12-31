@@ -666,7 +666,7 @@ export default function ProjectScope() {
       </SortableContext>
       <DragOverlay dropAnimation={null}>
         {drag && (
-          <div className="flex h-9 w-[360px] max-w-[80vw] items-center rounded-md border border-[#87749A] bg-[hsl(var(--sheet))] px-3 text-[12.5px] font-medium shadow-lg">
+          <div className="flex h-9 w-[360px] max-w-[80vw] items-center rounded-md border border-[#76628A] bg-[hsl(var(--sheet))] px-3 text-[12.5px] font-medium shadow-lg">
             <span className="truncate">{drag.kind === "stage" ? stageById.get(drag.id)?.name : dragItem?.title}</span>
           </div>
         )}

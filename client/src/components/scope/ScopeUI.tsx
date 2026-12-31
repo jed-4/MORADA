@@ -32,7 +32,7 @@ export const TICK = "shrink-0 rounded border-[1.5px] border-[#CFCAC2] dark:borde
 
 const DONE_FILL = "border-[#3B8160] bg-[#3B8160] text-white dark:border-[#3B8160]";
 /** Circle: marking something complete. Green with a white tick once done. */
-export const DONE_TICK = "shrink-0 rounded-full border-[1.5px] border-[#D5D0C8] hover:border-[#87749A] dark:border-[#5A554F] dark:hover:border-[#87749A] transition-colors [&_svg]:h-3 [&_svg]:w-3 [&_svg]:stroke-[3]";
+export const DONE_TICK = "shrink-0 rounded-full border-[1.5px] border-[#D5D0C8] hover:border-[#76628A] dark:border-[#5A554F] dark:hover:border-[#76628A] transition-colors [&_svg]:h-3 [&_svg]:w-3 [&_svg]:stroke-[3]";
 
 /** Fades a finished row but leaves its tick at full strength. */
 export const DONE_ROW = "[&>*:not([data-tick]):not(.scope-reveal)]:opacity-60";
@@ -282,7 +282,7 @@ export function StageRail({ views, emptyHidden, activeId, onJump, hideEmpty, onH
               title={v.stage.name}
               className={cn(
                 "flex w-full items-start gap-1.5 rounded-[5px] border-l-2 py-1.5 pr-2 text-left text-[11.5px] leading-[15px] transition-colors",
-                on ? "border-[#87749A] bg-[#EFECE7] font-semibold text-foreground dark:bg-[#35312D]" : "border-transparent font-medium text-muted-foreground hover:bg-[#F1EDE6] dark:hover:bg-white/5",
+                on ? "border-[#76628A] bg-[#EFECE7] font-semibold text-foreground dark:bg-[#35312D]" : "border-transparent font-medium text-muted-foreground hover:bg-[#F1EDE6] dark:hover:bg-white/5",
                 v.empty && !on && "opacity-60",
               )}
               style={{ paddingLeft: 8 + Math.min(v.depth, 4) * 10 }}

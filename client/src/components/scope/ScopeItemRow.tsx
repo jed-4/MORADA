@@ -298,7 +298,7 @@ function ScopeItemRowInner({ item, mode, depth, open, typeLabel, active, checked
           type="button"
           onClick={() => actions.open(item.id)}
           className={cn(
-            "w-[34%] min-w-[180px] max-w-[440px] shrink-0 break-words text-left text-[12.5px] font-medium leading-5 text-foreground hover:underline decoration-[#87749A]/50 underline-offset-2",
+            "w-[34%] min-w-[180px] max-w-[440px] shrink-0 break-words text-left text-[12.5px] font-medium leading-5 text-foreground hover:underline decoration-[#76628A]/50 underline-offset-2",
             done && "text-muted-foreground line-through",
           )}
           data-testid={`text-scope-title-${item.id}`}

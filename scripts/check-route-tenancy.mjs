@@ -30,7 +30,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const BASELINE = join(ROOT, "scripts", "route-tenancy-baseline.json");
 const UPDATE = process.argv.includes("--update");
 
-const ROUTE_FILES = ["server/routes.ts", "server/auth.ts", "server/index.ts", "server/replitAuth.ts"];
+const ROUTE_FILES = ["server/routes.ts", "server/knowledgeRoutes.ts", "server/auth.ts", "server/index.ts", "server/replitAuth.ts"];
 
 /**
  * Tokens that indicate the handler considered tenancy at all. Deliberately

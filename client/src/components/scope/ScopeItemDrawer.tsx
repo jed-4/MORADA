@@ -161,7 +161,7 @@ function DrawerBody({ item, type, typeLabel, typeOptions, meta, status, onSave, 
         onBlur={saveTitle}
         onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }}
         aria-label="Title"
-        className="block w-full resize-none overflow-hidden rounded bg-transparent text-xl font-semibold leading-7 text-foreground outline-none focus:ring-1 focus:ring-[#87749A]/40"
+        className="block w-full resize-none overflow-hidden rounded bg-transparent text-xl font-semibold leading-7 text-foreground outline-none focus:ring-1 focus:ring-[#76628A]/40"
         data-testid="input-detail-title"
       />
       <div className="mt-2.5 flex flex-wrap items-center gap-1.5">

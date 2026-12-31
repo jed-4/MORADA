@@ -541,7 +541,7 @@ export type UserWithRole = User & {
   isAdminLike?: boolean;
 };
 
-export type PermissionAction = "view" | "add" | "edit" | "delete" | "approve" | "send" | "convert" | "summary_only" | "close";
+export type PermissionAction = "view" | "add" | "edit" | "delete" | "approve" | "send" | "convert" | "summary_only" | "close" | "manage_templates" | "manage_visibility";
 export type UserCategory = "team" | "supplier" | "client";
 
 // Note Groups for organizing notes
@@ -869,17 +869,26 @@ export const docVersions = pgTable("doc_versions", {
 }));
 export type DocVersion = typeof docVersions.$inferSelect;
 
-// Knowledge Base (migration 0187): a tree of pages in the Company area. Not
-// the Library: no folders, no sign-off. Access: server/services/knowledgeBase.ts.
+// Knowledge Base (migrations 0187 + 0189): a tree of pages in the Company
+// area; a page with no parent is a section. Not the Library: no folders, no
+// sign-off. Access: server/services/knowledgeBase.ts.
 export const knowledgePages = pgTable("knowledge_pages", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
   parentId: varchar("parent_id").references((): AnyPgColumn => knowledgePages.id, { onDelete: "cascade" }),
   title: text("title").notNull().default("Untitled"),
+  icon: text("icon"),
+  coverUrl: text("cover_url"),
   contentHtml: text("content_html").notNull().default(""),
+  // Both worked out from contentHtml on save, for search.
   contentText: text("content_text").notNull().default(""),
-  sortOrder: integer("sort_order").notNull().default(0),
-  // NULL = same as the page above; [] = admins only. Only ever narrows.
+  fileNames: text("file_names").notNull().default(""),
+  // A decimal, so a page drops between two others without renumbering.
+  sortOrder: doublePrecision("sort_order").notNull().default(0),
+  // Who can see it: null = same as the page above (a section: all staff), or
+  // "site_office" | "office" | "custom". Only ever narrows. viewRoleIds is the
+  // custom list; rows from 0187 have a list and no audience, also custom.
+  audience: text("audience"),
   viewRoleIds: text("view_role_ids").array(),
   version: integer("version").notNull().default(1),
   createdById: varchar("created_by_id").references(() => users.id, { onDelete: "set null" }),
@@ -892,6 +901,64 @@ export const knowledgePages = pgTable("knowledge_pages", {
   parentIdx: index("knowledge_pages_parent_idx").on(t.parentId),
 }));
 export type KnowledgePage = typeof knowledgePages.$inferSelect;
+
+// Earlier copies of a page. One row per person per spell of editing.
+export const knowledgeVersions = pgTable("knowledge_versions", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  pageId: varchar("page_id").notNull().references(() => knowledgePages.id, { onDelete: "cascade" }),
+  title: text("title").notNull(),
+  icon: text("icon"),
+  coverUrl: text("cover_url"),
+  contentHtml: text("content_html").notNull().default(""),
+  createdById: varchar("created_by_id").references(() => users.id, { onDelete: "set null" }),
+  createdByName: text("created_by_name"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (t) => ({
+  pageIdx: index("knowledge_versions_page_idx").on(t.pageId, t.createdAt),
+}));
+export type KnowledgeVersion = typeof knowledgeVersions.$inferSelect;
+
+// A company's own page templates. The built-in ones are code: shared/knowledgeTemplates.ts.
+export const knowledgeTemplates = pgTable("knowledge_templates", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  description: text("description").notNull().default(""),
+  icon: text("icon"),
+  contentHtml: text("content_html").notNull().default(""),
+  createdById: varchar("created_by_id").references(() => users.id, { onDelete: "set null" }),
+  createdByName: text("created_by_name"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (t) => ({
+  companyIdx: index("knowledge_templates_company_idx").on(t.companyId),
+}));
+export type KnowledgeTemplate = typeof knowledgeTemplates.$inferSelect;
+
+// Which roles count as Office / Site leads. No row = guessed from role names.
+export const knowledgeSettings = pgTable("knowledge_settings", {
+  companyId: varchar("company_id").primaryKey().references(() => companies.id, { onDelete: "cascade" }),
+  officeRoleIds: text("office_role_ids").array().notNull().default(sql`'{}'`),
+  siteLeadRoleIds: text("site_lead_role_ids").array().notNull().default(sql`'{}'`),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+// Uploads. Served by /api/knowledge/files/:id only to people who can see a
+// page the file is on, never through the general /objects route.
+export const knowledgeFiles = pgTable("knowledge_files", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  contentType: text("content_type").notNull(),
+  size: integer("size").notNull().default(0),
+  objectPath: text("object_path").notNull(),
+  uploadedById: varchar("uploaded_by_id").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (t) => ({
+  companyIdx: index("knowledge_files_company_idx").on(t.companyId),
+}));
 
 // Operations starter pack (0123): one row per pack item a company has been
 // given. The unique key is what makes "Add starter pack" safe to press twice,

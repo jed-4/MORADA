@@ -202,7 +202,7 @@ export function EstimateDetailsPanel(p: EstimateDetailsTabProps) {
             <Lock className="h-3.5 w-3.5" />
             <span>{note}</span>
             {canUnlock && (
-              <button type="button" onClick={p.onUnlock} className="ml-1 text-[#87749A] dark:text-[#A08DB3] hover:underline" data-testid="details-unlock">
+              <button type="button" onClick={p.onUnlock} className="ml-1 text-primary dark:text-[#A08DB3] hover:underline" data-testid="details-unlock">
                 Unlock
               </button>
             )}

@@ -47,6 +47,7 @@ import type { Company } from "@shared/schema";
 export default function Header() {
   const [location, navigate] = useLocation();
   const canViewInvoices = usePermission("projects.invoices", "view");
+  const canAddKnowledge = usePermission("business.knowledge", "add");
   const [isCreateProjectOpen, setIsCreateProjectOpen] = useState(false);
   const [isCalendarOpen, setIsCalendarOpen] = useState(false);
   const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
@@ -355,6 +356,12 @@ export default function Header() {
               <Palette className="h-4 w-4 mr-2" />
               Selection
             </DropdownMenuItem>
+            {canAddKnowledge && (
+              <DropdownMenuItem onClick={() => navigate("/business/knowledge?new=1")} data-testid="menu-new-knowledge">
+                <BookOpen className="h-4 w-4 mr-2" />
+                Knowledge Base page
+              </DropdownMenuItem>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
         )}

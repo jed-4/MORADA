@@ -60,14 +60,15 @@ Two types with different behaviour:
 ## Design system (Morada)
 
 All CSS custom properties defined in `client/src/index.css`. **Values below are
-what the stylesheet actually ships** — verified against `:root` on 2026-08-26.
+what the stylesheet actually ships** — verified against `:root` on 2026-08-26 (purples 2026-12-31).
 Tokens are stored as HSL; the hex is derived, so a ±1 difference from a design
 file is rounding, not drift.
 
 | Token | HSL | Hex | Use |
 |---|---|---|---|
-| `--primary` | 270 16% 53% | `#87749A` | Deep plum — primary accent, buttons |
-| `--primary-light` | 270 36% 95% | `#F2EEF7` | Plum wash — badges, pills |
+| `--primary` | 270 16.9% 46.3% | `#76628A` | Plum: filled buttons and ticks, with white text, both themes |
+| `--primary-text` | 269 28.6% 35.7% | `#5A4175` | Purple words and icons (`text-primary`). Dark: `#D7C4EA` |
+| `--primary-light` | 270 38% 95% | `#F2EDF7` | Soft purple pills, with `--primary-text`. Dark: `#3A3144` |
 | `--background` | 38 40% 96% | `#F9F6F1` | Page background |
 | `--card` | 0 0% 100% | `#FFFFFF` | Card background |
 | `--sidebar` | 40 33% 98% | `#FCFAF8` | Sidebar background |
@@ -86,13 +87,13 @@ file is rounding, not drift.
 **⚠️ The stylesheet and the Figma file disagree. The stylesheet is what runs.**
 This table used to document the Figma values, which meant it was wrong about
 the brand colour — it said `--primary` was `#A890D4` lavender when the app has
-shipped `#87749A` deep plum since the April 2026 "warmer, more cohesive
-interface" pass. The four accent hues (amber, teal, sage, coral) do match Figma
+shipped a deep plum since the April 2026 "warmer, more cohesive interface"
+pass (`#87749A`, then `#76628A` from 2026-12-31 so white text passes AA). The four accent hues (amber, teal, sage, coral) do match Figma
 within rounding. What diverged in that pass and was never reflected back:
 
 | Token | Figma | Ships | ΔE |
 |---|---|---|---|
-| `--primary` | `#A890D4` | `#87749A` | 20.1 |
+| `--primary` | `#A890D4` | `#76628A` | - |
 | `--amber-light` | `#F7EDDA` | `#F8F3E8` | 4.9 |
 | `--sage-light` | `#E0F5E9` | `#EAF6EF` | 4.3 |
 | `--coral-light` | `#F7E5E2` | `#F9EFEC` | 4.1 |

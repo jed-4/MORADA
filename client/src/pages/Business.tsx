@@ -172,7 +172,10 @@ export default function Business() {
     }
   };
 
-  usePageCrumbs([
+  // The Knowledge Base has its own breadcrumb (down to the page) and toolbar,
+  // so it takes the whole sheet, with no Business tabs above it.
+  const ownFrame = activeTab === "knowledge" && canViewKnowledge;
+  usePageCrumbs(ownFrame ? null : [
     { label: businessLabel, href: "/business" },
     { label: BUSINESS_TABS.find((t) => t.id === activeTab)?.label ?? "Overview" },
   ]);
@@ -182,7 +185,7 @@ export default function Business() {
       {/* One 34px row: the Business tabs, then the dashboard toolbar
           (portaled in by BusinessOverview). The company name is in the
           breadcrumb above the sheet. */}
-      {toolbarVisible ? (
+      {ownFrame ? null : toolbarVisible ? (
       <div className="h-[34px] flex-shrink-0 flex items-stretch gap-3 px-2 border-b border-[hsl(var(--sheet-border))]">
         <div className="flex-1 min-w-0 flex items-stretch gap-0.5 overflow-x-auto" role="tablist">
           {visibleTabs.map((tab) => {

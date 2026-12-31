@@ -174,6 +174,8 @@ import {
   isPortalPermissionKey,
   translateLegacyClientGrants,
 } from "@shared/clientPortalPermissions";
+import { KNOWLEDGE_ACTIONS, KNOWLEDGE_KEY, defaultKnowledgeActions, isAiRole } from "@shared/knowledgeBase";
+import { isAdminRole } from "./middleware/adminRole";
 import type { CircuitContext } from "@shared/schema";
 import type { AiConversation, InsertAiConversation, AiMessage, InsertAiMessage, AiBlockedItem, InsertAiBlockedItem } from "@shared/schema";
 
@@ -1850,8 +1852,7 @@ function getDefaultActionsForRole(
     for (const key of keys) grantAll(key);
     // Deleting a defect takes its history with it — admin-like roles only.
     grant('projects.defects', ['view', 'add', 'edit', 'close']);
-    // Everyone reads the Knowledge Base; admins tick who else may write in it.
-    grant('business.knowledge', ['view']);
+    grant('business.knowledge', defaultKnowledgeActions(roleName));
     return result;
   }
 
@@ -1882,7 +1883,7 @@ function getDefaultActionsForRole(
     // and anyone handed a task should be able to open its SOP.
     grant('operations.tasks', ['view']);
     grant('operations.library', ['view']);
-    grant('business.knowledge', ['view']);
+    grant('business.knowledge', defaultKnowledgeActions(roleName));
     return result;
   }
 
@@ -1901,7 +1902,7 @@ function getDefaultActionsForRole(
     grant('projects.deliveries', ['view']);
     grant('operations.tasks', ['view']);
     grant('operations.library', ['view']);
-    grant('business.knowledge', ['view']);
+    grant('business.knowledge', defaultKnowledgeActions(roleName));
     return result;
   }
 
@@ -1932,7 +1933,7 @@ function getDefaultActionsForRole(
     grant('tasks.project', ['view']);
     grant('operations.tasks', ['view']);
     grant('operations.library', ['view']);
-    grant('business.knowledge', ['view']);
+    grant('business.knowledge', defaultKnowledgeActions(roleName));
     return result;
   }
 
@@ -2045,7 +2046,7 @@ export class MemStorage implements IStorage {
       { key: SCHEDULE_INVOICES_KEY, name: "View Schedule Invoices", description: "See progress claims on a job's schedule: their rows, milestones, invoice numbers and amounts", category: "projects", actions: ["view"], isBuiltIn: true },
       { key: "projects.variations", name: "Variations", description: "Manage project variations", category: "projects", actions: ["view", "add", "edit", "delete", "approve"], isBuiltIn: true },
       { key: "projects.todos", name: "To Dos", description: "Manage project to-dos", category: "projects", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
-      { key: "projects.invoices", name: "Progress Claims", description: "Manage client invoices and progress claims", category: "projects", actions: ["view", "add", "edit", "delete", "approve", "send"], isBuiltIn: true },
+      { key: "projects.invoices", name: "Client Invoices", description: "Manage client invoices and progress claims", category: "projects", actions: ["view", "add", "edit", "delete", "approve", "send"], isBuiltIn: true },
       { key: "projects.site_diary", name: "Site Diary", description: "Manage site diary", category: "projects", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "projects.selections", name: "Selections and Allowances", description: "Manage selections", category: "projects", actions: ["view", "add", "edit", "delete", "approve"], isBuiltIn: true },
       // Two view-only keys that narrow what `projects.selections:view` returns.
@@ -2128,7 +2129,7 @@ export class MemStorage implements IStorage {
       { key: "business.leave", name: "Leave Management", description: "Manage employee leave requests", category: "business", actions: ["view", "add", "edit", "delete", "approve"], isBuiltIn: true },
       { key: "business.team", name: "Team Directory", description: "View team member directory", category: "business", actions: ["view"], isBuiltIn: true },
       { key: "business.contacts", name: "Business Contacts", description: "Manage company-wide contact directory", category: "business", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
-      { key: "business.knowledge", name: "Knowledge Base", description: "Company pages: vehicles, site standards, how things work. Each page can also be limited to certain roles", category: "business", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
+      { key: "business.knowledge", name: "Knowledge Base", description: "CRUD + templates + who-can-see controls (separate from audience)", category: "business", actions: ["view", "add", "edit", "delete", "manage_templates", "manage_visibility"], isBuiltIn: true },
       { key: "business.purchase_orders", name: "Business Purchase Orders", description: "View company-wide purchase order summary", category: "business", actions: ["view", "summary_only"], isBuiltIn: true },
       { key: "business.reports", name: "Business Reports", description: "Access company-level reports and analytics", category: "business", actions: ["view", "summary_only"], isBuiltIn: true },
 
@@ -7342,7 +7343,7 @@ export class DbStorage implements IStorage {
       { key: SCHEDULE_INVOICES_KEY, name: "View Schedule Invoices", description: "See progress claims on a job's schedule: their rows, milestones, invoice numbers and amounts", category: "projects", actions: ["view"], isBuiltIn: true },
       { key: "projects.variations", name: "Variations", description: "Manage project variations", category: "projects", actions: ["view", "add", "edit", "delete", "approve"], isBuiltIn: true },
       { key: "projects.todos", name: "To Dos", description: "Manage project to-dos", category: "projects", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
-      { key: "projects.invoices", name: "Progress Claims", description: "Manage client invoices and progress claims", category: "projects", actions: ["view", "add", "edit", "delete", "approve", "send"], isBuiltIn: true },
+      { key: "projects.invoices", name: "Client Invoices", description: "Manage client invoices and progress claims", category: "projects", actions: ["view", "add", "edit", "delete", "approve", "send"], isBuiltIn: true },
       { key: "projects.site_diary", name: "Site Diary", description: "Manage site diary", category: "projects", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "projects.selections", name: "Selections and Allowances", description: "Manage selections", category: "projects", actions: ["view", "add", "edit", "delete", "approve"], isBuiltIn: true },
       // Two view-only keys that narrow what `projects.selections:view` returns.
@@ -7425,7 +7426,7 @@ export class DbStorage implements IStorage {
       { key: "business.leave", name: "Leave Management", description: "Manage employee leave requests", category: "business", actions: ["view", "add", "edit", "delete", "approve"], isBuiltIn: true },
       { key: "business.team", name: "Team Directory", description: "View team member directory", category: "business", actions: ["view"], isBuiltIn: true },
       { key: "business.contacts", name: "Business Contacts", description: "Manage company-wide contact directory", category: "business", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
-      { key: "business.knowledge", name: "Knowledge Base", description: "Company pages: vehicles, site standards, how things work. Each page can also be limited to certain roles", category: "business", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
+      { key: "business.knowledge", name: "Knowledge Base", description: "CRUD + templates + who-can-see controls (separate from audience)", category: "business", actions: ["view", "add", "edit", "delete", "manage_templates", "manage_visibility"], isBuiltIn: true },
       { key: "business.purchase_orders", name: "Business Purchase Orders", description: "View company-wide purchase order summary", category: "business", actions: ["view", "summary_only"], isBuiltIn: true },
       { key: "business.reports", name: "Business Reports", description: "Access company-level reports and analytics", category: "business", actions: ["view", "summary_only"], isBuiltIn: true },
 
@@ -7435,6 +7436,8 @@ export class DbStorage implements IStorage {
     ];
 
     const createdKeys = new Set<string>();
+    const gainedActions = new Map<string, string[]>();
+    let invoicesRenamed = false;
 
     for (const permData of builtInPermissions) {
       // Check if permission exists by key
@@ -7478,6 +7481,8 @@ export class DbStorage implements IStorage {
         row.category !== permData.category;
 
       if (actionsDiffer || metaDiffers) {
+        gainedActions.set(permData.key, wantedActions.filter((a) => !storedActions.includes(a as PermissionAction)));
+        if (permData.key === "projects.invoices" && row.name !== permData.name) invoicesRenamed = true;
         await db.update(schema.permissions)
           .set({
             name: permData.name,
@@ -7504,29 +7509,76 @@ export class DbStorage implements IStorage {
     await this.backfillDefectGrants(createdKeys);
     await this.backfillDeliveryGrants(createdKeys);
     await this.backfillOfficeNotesGrants(createdKeys);
-    await this.backfillKnowledgeGrants(createdKeys);
+    await this.backfillKnowledgeGrants(createdKeys, gainedActions);
+    await this.backfillClientInvoiceGrants(invoicesRenamed);
   }
 
   /**
-   * The Knowledge Base is for the whole team, so on the boot that creates its
-   * key every existing team role gets "view". Adding and editing is left for
-   * admins to tick. Runs only on that boot, so a later untick stays unticked.
+   * Starting ticks for the Knowledge Base (shared/knowledgeBase.ts): office
+   * roles write and manage templates, site leads write, everyone else reads.
+   *
+   * Runs once: on the boot that creates the key, or the boot that adds Manage
+   * templates / Manage visibility to it. Only adds to a role that already
+   * reads the Knowledge Base, so one an admin switched off stays off, and an
+   * AI role's existing ticks are left exactly as they are.
    */
-  private async backfillKnowledgeGrants(createdKeys: Set<string>): Promise<void> {
-    if (!createdKeys.has("business.knowledge")) return;
+  private async backfillKnowledgeGrants(createdKeys: Set<string>, gained: Map<string, string[]>): Promise<void> {
+    const created = createdKeys.has(KNOWLEDGE_KEY);
+    if (!created && !gained.get(KNOWLEDGE_KEY)?.includes("manage_templates")) return;
     try {
-      const [perm] = await db.select().from(schema.permissions).where(eq(schema.permissions.key, "business.knowledge"));
+      const [perm] = await db.select().from(schema.permissions).where(eq(schema.permissions.key, KNOWLEDGE_KEY));
       if (!perm) return;
       const teamRoles = (await db.select().from(schema.userRoles)).filter((r) => (r.userCategory || "team") === "team");
-      const held = new Set((await db.select({ roleId: schema.rolePermissions.roleId }).from(schema.rolePermissions)
-        .where(eq(schema.rolePermissions.permissionId, perm.id))).map((r) => r.roleId));
-      const rows = teamRoles.filter((r) => !held.has(r.id))
-        .map((r) => ({ roleId: r.id, permissionId: perm.id, allowedActions: ["view"] as any }));
-      if (rows.length === 0) return;
-      await db.insert(schema.rolePermissions).values(rows);
-      console.log(`[permissions] business.knowledge view granted to ${rows.length} team role(s)`);
+      const rows = await db.select().from(schema.rolePermissions).where(eq(schema.rolePermissions.permissionId, perm.id));
+      const held = new Map(rows.map((r) => [r.roleId, r]));
+      let changed = 0;
+      for (const role of teamRoles) {
+        const wanted = isAdminRole(role) ? [...KNOWLEDGE_ACTIONS] : defaultKnowledgeActions(role.name);
+        const row = held.get(role.id);
+        if (!row) {
+          if (!created) continue;
+          await db.insert(schema.rolePermissions).values({ roleId: role.id, permissionId: perm.id, allowedActions: wanted as any });
+          changed++;
+          continue;
+        }
+        const has = Array.isArray(row.allowedActions) ? (row.allowedActions as string[]) : [];
+        if (!has.includes("view") || isAiRole(role.name) || wanted.every((a) => has.includes(a))) continue;
+        await db.update(schema.rolePermissions).set({ allowedActions: Array.from(new Set([...has, ...wanted])) as any })
+          .where(eq(schema.rolePermissions.id, row.id));
+        changed++;
+      }
+      if (changed) console.log(`[permissions] ${KNOWLEDGE_KEY} defaults given to ${changed} role(s)`);
     } catch (error) {
       console.error("Database error in backfillKnowledgeGrants:", error);
+    }
+  }
+
+  /**
+   * `projects.invoices` was listed as "Progress Claims", so nobody looking for
+   * Client Invoices found it. On the boot that renames it, an AI role gets
+   * View / Add / Edit with Delete off, and admin roles hold every tick. No
+   * other role's access changes, and it never runs again.
+   */
+  private async backfillClientInvoiceGrants(renamed: boolean): Promise<void> {
+    if (!renamed) return;
+    try {
+      const [perm] = await db.select().from(schema.permissions).where(eq(schema.permissions.key, "projects.invoices"));
+      if (!perm) return;
+      const roles = (await db.select().from(schema.userRoles)).filter((r) => (r.userCategory || "team") === "team");
+      const rows = await db.select().from(schema.rolePermissions).where(eq(schema.rolePermissions.permissionId, perm.id));
+      const held = new Map(rows.map((r) => [r.roleId, r]));
+      for (const role of roles) {
+        const admin = isAdminRole(role);
+        if (!admin && !isAiRole(role.name)) continue;
+        const row = held.get(role.id);
+        const has = Array.isArray(row?.allowedActions) ? (row!.allowedActions as string[]) : [];
+        const next = Array.from(new Set([...has, "view", "add", "edit", ...(admin ? ["delete"] : [])]))
+          .filter((a) => admin || a !== "delete");
+        if (row) await db.update(schema.rolePermissions).set({ allowedActions: next as any }).where(eq(schema.rolePermissions.id, row.id));
+        else await db.insert(schema.rolePermissions).values({ roleId: role.id, permissionId: perm.id, allowedActions: next as any });
+      }
+    } catch (error) {
+      console.error("Database error in backfillClientInvoiceGrants:", error);
     }
   }
 

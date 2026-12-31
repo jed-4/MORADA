@@ -71,7 +71,7 @@ check("crumbs inside a project start at the project", () => {
 check("no bright green left in the proposal's buttons", () => {
   const builder = read("client/src/components/proposals/ProposalBuilder.tsx");
   assert.doesNotMatch(builder, /bg-\[#3B8160\] text-white/);
-  assert.match(builder, /bg-\[#87749A\][^']*hover:bg-\[#756288\]/);
+  assert.match(builder, /bg-\[#76628A\][^']*hover:bg-\[#655377\]/);
 });
 
 // ── the order of a stored PDF ──

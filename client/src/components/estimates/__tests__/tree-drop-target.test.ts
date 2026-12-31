@@ -136,8 +136,8 @@ test("§29 row line: centred on the hairline (the row's own 1px bottom border)",
 test("§29 drawing: 2px plum line + 6px dot, #A08DB3 dark; into = tint + 1px outline, fixed (no layout shift)", () => {
   const src = readFileSync(join(process.cwd(), "client/src/components/estimates/useEstimateTreeDnd.tsx"), "utf8");
   assert.match(src, /height: 2 \}\}/);
-  assert.match(src, /h-1\.5 w-1\.5 rounded-full bg-\[#87749A\] dark:bg-\[#A08DB3\]/);
-  assert.match(src, /bg-\[rgba\(135,95,165,0\.1\)\] shadow-\[inset_0_0_0_1px_#87749A\]/);
+  assert.match(src, /h-1\.5 w-1\.5 rounded-full bg-\[#76628A\] dark:bg-\[#A08DB3\]/);
+  assert.match(src, /bg-\[rgba\(135,95,165,0\.1\)\] shadow-\[inset_0_0_0_1px_#76628A\]/);
   assert.match(src, /pointer-events-none fixed z-\[60\]/);
   assert.match(src, /cardGapLineY\(card, others, drop\.edge\)/);
 });
