@@ -2,6 +2,7 @@
  * The RFQ register: one row per package, opening to the suppliers asked to
  * price it. Inside a project it lists that job; at /rfqs, the whole company.
  */
+import { supplierRfqNumber } from "@shared/documentNumbers";
 import { useCallback, useMemo, useState } from "react";
 import { useLocation, useParams } from "wouter";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -225,7 +226,7 @@ export default function RFQs() {
 
     if (view === "supplier") return [
       { id: "supplier", label: "Supplier", width: "flex", minWidth: 160, primary: true, sortValue: (r) => (r.kind === "supplier" ? r.row.name : null), cell: cell(null, name) },
-      { id: "number", label: "RFQ #", width: numberWidth + 16, minWidth: numberWidth + 16, sortValue: (r) => parentOf(r).rfq.rfqNumber, cell: (r) => <span className="whitespace-nowrap tabular-nums">{parentOf(r).rfq.rfqNumber}</span> },
+      { id: "number", label: "RFQ #", width: numberWidth + 32, minWidth: numberWidth + 32, sortValue: (r) => supplierRfqNumber(parentOf(r).rfq.rfqNumber, r.kind === "supplier" ? r.row.recipient?.letter : null), cell: (r) => <span className="whitespace-nowrap tabular-nums">{supplierRfqNumber(parentOf(r).rfq.rfqNumber, r.kind === "supplier" ? r.row.recipient?.letter : null)}</span> },
       { id: "title", label: "Package", width: 160, sortValue: (r) => parentOf(r).rfq.title, cell: (r) => parentOf(r).rfq.title },
       ...project,
       { id: "answer", label: "Quote / chasing", width: 126, cell: cell(null, answer) },
@@ -238,7 +239,7 @@ export default function RFQs() {
 
     return [
       // First, so the chevron sits ahead of the number.
-      { id: "number", label: "RFQ #", width: numberWidth + 44, minWidth: numberWidth + 44, primary: true, sortValue: (r) => parentOf(r).rfq.rfqNumber, cell: cell((p) => <span className="whitespace-nowrap tabular-nums text-muted-foreground">{p.rfq.rfqNumber}</span>, null) },
+      { id: "number", label: "RFQ #", width: numberWidth + 84, minWidth: numberWidth + 84, primary: true, sortValue: (r) => parentOf(r).rfq.rfqNumber, cell: cell((p) => <span className="whitespace-nowrap tabular-nums text-muted-foreground">{p.rfq.rfqNumber}</span>, (c) => c.row.recipient?.letter ? <span className="whitespace-nowrap tabular-nums text-xs text-muted-foreground">{supplierRfqNumber(c.parent.rfq.rfqNumber, c.row.recipient.letter)}</span> : null) },
       { id: "title", label: "Package / Title", width: "flex", minWidth: 160, sortValue: (r) => parentOf(r).rfq.title, cell: cell((p) => <span className="font-medium">{p.rfq.title}</span>, name) },
       ...project,
       { id: "trade", label: "Trade", width: 96, groupedBy: "trade", sortValue: (r) => parentOf(r).rfq.trade, cell: cell((p) => p.rfq.trade || none, null) },

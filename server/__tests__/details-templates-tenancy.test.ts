@@ -100,7 +100,7 @@ async function main() {
   const A = await createTenant("A");
   const B = await createTenant("B");
   try {
-    const projectA = await storage.createProject({ name: "Tpl A Project", companyId: A.companyId, ownerId: A.userId, projectSubStatus: "lead_new" } as any);
+    const projectA = await storage.createProject({ jobNumber: "T101", name: "Tpl A Project", companyId: A.companyId, ownerId: A.userId, projectSubStatus: "lead_new" } as any);
     const estimateA = await storage.createEstimate({ name: "Estimate A", projectId: projectA.id } as any);
     await storage.seedEstimateChecklist(estimateA.id, A.companyId);
     await storage.setupProjectLabour(projectA.id, A.companyId);
@@ -141,7 +141,7 @@ async function main() {
       ["apply a labour template to A's labour", "POST", `/api/labour-estimates/${labourA.id}/apply-template/${labourSetB.id}`],
       ["read A's project labour", "GET", `/api/projects/${projectA.id}/labour-estimate?include=categories,selectedTasks`],
     ];
-    const projectB = await storage.createProject({ name: "Tpl B Project", companyId: B.companyId, ownerId: B.userId, projectSubStatus: "lead_new" } as any);
+    const projectB = await storage.createProject({ jobNumber: "T102", name: "Tpl B Project", companyId: B.companyId, ownerId: B.userId, projectSubStatus: "lead_new" } as any);
     const estimateB = await storage.createEstimate({ name: "Estimate B", projectId: projectB.id } as any);
     for (const [name, method, path, body] of cases) {
       await test(`B cannot ${name}`, async () => {

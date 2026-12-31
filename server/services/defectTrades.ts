@@ -39,7 +39,7 @@ import {
   DEFECT_STAGE_LABELS,
   checkDefectTransition,
   defectNotifyRecipients,
-  formatDefectRef,
+  defectRef,
   isDefectOverdue,
   isDefectStage,
   transitionSideEffects,
@@ -203,9 +203,9 @@ async function loadBrand(companyId: string) {
 const fmtDate = (d: Date | string | null | undefined, timeZone = "Australia/Sydney") =>
   d ? new Intl.DateTimeFormat("en-AU", { day: "numeric", month: "short", year: "numeric", timeZone }).format(new Date(d)) : null;
 
-function defectLine(d: Pick<Defect, "number" | "title" | "location" | "dueDate">, timeZone: string) {
+function defectLine(d: Pick<Defect, "number" | "defectNumber" | "title" | "location" | "dueDate">, timeZone: string) {
   const due = fmtDate(d.dueDate, timeZone);
-  return `• ${formatDefectRef(d.number)} ${d.title}${d.location ? ` — ${d.location}` : ""}${due ? ` (due ${due})` : ""}`;
+  return `• ${defectRef(d)} ${d.title}${d.location ? ` — ${d.location}` : ""}${due ? ` (due ${due})` : ""}`;
 }
 
 async function emailTrade(params: {
@@ -278,7 +278,7 @@ async function sendBatch(params: {
 
   for (const d of rows) {
     if (!(SENDABLE_STAGES as readonly string[]).includes(d.stage)) {
-      throw new DefectError(400, `${formatDefectRef(d.number)} is ${DEFECT_STAGE_LABELS[d.stage as DefectStage] ?? d.stage} — it can't be sent to a trade`);
+      throw new DefectError(400, `${defectRef(d)} is ${DEFECT_STAGE_LABELS[d.stage as DefectStage] ?? d.stage} — it can't be sent to a trade`);
     }
     if (d.stage === "open") {
       const check = checkDefectTransition("open", "sent", { canEdit: actions.edit, canClose: actions.close });
@@ -305,7 +305,7 @@ async function sendBatch(params: {
       })
       .where(and(eq(defects.id, d.id), eq(defects.stage, d.stage)))
       .returning({ id: defects.id });
-    if (!updated.length) throw new DefectError(409, `Someone else just changed ${formatDefectRef(d.number)} — reload and try again`);
+    if (!updated.length) throw new DefectError(409, `Someone else just changed ${defectRef(d)} — reload and try again`);
     if (fromOpen) {
       moved++;
       await logEvent(companyId, d.id, "transition", actor, { from: "open", to: "sent", note: null });
@@ -321,7 +321,7 @@ async function sendBatch(params: {
     if (recipients.length) {
       void notifyDefectUsers({
         userIds: recipients, companyId, projectId, defectId: d.id, actorUserId: actor.id,
-        title: `${formatDefectRef(d.number)} sent to ${name}`,
+        title: `${defectRef(d)} sent to ${name}`,
         message: `${actor.name} sent "${d.title}" to ${name}`,
       });
     }
@@ -582,7 +582,7 @@ export async function loadTradePortal(token: string): Promise<TradePortalView> {
       const photos = (Array.isArray(d.attachments) ? d.attachments : []) as Photo[];
       return {
         id: d.id,
-        ref: formatDefectRef(d.number),
+        ref: defectRef(d),
         title: d.title,
         description: d.description,
         location: d.location,
@@ -665,7 +665,7 @@ export async function tradeAct(params: {
   if (body.photo) {
     const { buffer, mime } = decodePhotoDataUrl(body.photo);
     const url = await params.uploadPhoto(buffer, mime, link.companyId);
-    photo = { url, name: body.photoName || `fixed-${formatDefectRef(d.number)}.jpg`, type: mime, kind: "trade" };
+    photo = { url, name: body.photoName || `fixed-${defectRef(d)}.jpg`, type: mime, kind: "trade" };
   }
 
   const now = new Date();
@@ -694,8 +694,8 @@ export async function tradeAct(params: {
     void notifyDefectUsers({
       userIds: recipients, companyId: link.companyId, projectId: d.projectId, defectId: d.id, actorUserId: null,
       title: target.to === "fixed"
-        ? `${formatDefectRef(d.number)} fixed by ${name} — check it`
-        : `${formatDefectRef(d.number)} accepted by ${name}`,
+        ? `${defectRef(d)} fixed by ${name} — check it`
+        : `${defectRef(d)} accepted by ${name}`,
       message: `${name} ${target.to === "fixed" ? "marked" : "accepted"} "${d.title}"${target.to === "fixed" ? " as fixed" : ""}${note ? `: ${note}` : ""}`,
     });
   }
@@ -766,7 +766,7 @@ export async function sweepDefectDigests(now = new Date()): Promise<{ links: num
 
   // Owners: one reminder a day per overdue defect, from 7am their company time.
   const overdue = await db.select({
-    id: defects.id, companyId: defects.companyId, projectId: defects.projectId, number: defects.number, title: defects.title,
+    id: defects.id, companyId: defects.companyId, projectId: defects.projectId, number: defects.number, defectNumber: defects.defectNumber, title: defects.title,
     stage: defects.stage, dueDate: defects.dueDate, ownerUserId: defects.ownerUserId, remindedAt: defects.ownerOverdueRemindedAt,
     trade: defects.assignedContactName,
   }).from(defects)
@@ -788,7 +788,7 @@ export async function sweepDefectDigests(now = new Date()): Promise<{ links: num
       if (!claimed.length) continue;
       await notifyDefectUsers({
         userIds: [d.ownerUserId!], companyId: d.companyId!, projectId: d.projectId, defectId: d.id, actorUserId: null,
-        title: `${formatDefectRef(d.number)} is overdue`,
+        title: `${defectRef(d)} is overdue`,
         message: `"${d.title}" was due ${fmtDate(d.dueDate, tz)}${d.trade ? ` — with ${d.trade}` : ""}`,
       });
       reminded++;

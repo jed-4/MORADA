@@ -62,7 +62,7 @@ export function DocProposalInnerHeader({
           }}
         >
           <Text style={{ fontSize: 8, color: PDF_COLORS.inkFaint, letterSpacing: 0.4 }}>
-            {proposalNumber ? `Proposal #${proposalNumber}` : companyName || ""}
+            {proposalNumber ? `Proposal ${proposalNumber}` : companyName || ""}
           </Text>
           {proposalName ? (
             <Text style={{ fontSize: 8, color: PDF_COLORS.inkFaint, maxWidth: 320, textAlign: "right" }}>
@@ -135,7 +135,7 @@ export function DocProposalInnerHeader({
               marginTop: 1,
             }}
           >
-            Proposal #{proposalNumber}
+            Proposal {proposalNumber}
           </Text>
         ) : null}
         {companyPhone ? (

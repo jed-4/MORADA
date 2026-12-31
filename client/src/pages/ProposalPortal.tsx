@@ -1,3 +1,4 @@
+import { numberWithRevision } from "@shared/documentNumbers";
 import { useState, useEffect } from "react";
 import { useParams } from "wouter";
 import { Button } from "@/components/ui/button";
@@ -383,7 +384,7 @@ export default function ProposalPortal() {
   return (
     <PortalLayout
       title="Proposal"
-      subtitle={`#${proposal.proposalNumber}`}
+      subtitle={numberWithRevision(proposal.proposalNumber, proposal.version)}
       maxWidth="max-w-3xl"
     >
       <div className="space-y-4">
@@ -396,7 +397,7 @@ export default function ProposalPortal() {
                   {proposal.name}
                 </CardTitle>
                 <CardDescription className="mt-1 flex items-center gap-3 flex-wrap">
-                  <span>#{proposal.proposalNumber}</span>
+                  <span className="whitespace-nowrap tabular-nums">{numberWithRevision(proposal.proposalNumber, proposal.version)}</span>
                   {(proposal.version ?? 1) > 1 && (
                     <Badge variant="outline" className="text-xs">
                       v{proposal.version}

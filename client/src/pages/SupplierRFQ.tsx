@@ -1,4 +1,6 @@
 /** One supplier's side of an RFQ: how it reached them, and what they came back with. */
+import { NumberText } from "@/components/documents/DocumentNumber";
+import { supplierRfqNumber } from "@shared/documentNumbers";
 import { useState } from "react";
 import { useLocation, useParams } from "wouter";
 import { useMutation } from "@tanstack/react-query";
@@ -27,7 +29,8 @@ export default function SupplierRFQ() {
   const { toast } = useToast();
   const { view, isLoading, data } = useRfqBundle(id);
   const row = view?.rows.find((r) => r.key === supplierKey);
-  useRfqCrumbs(projectId, view?.rfq, row?.name);
+  const number = supplierRfqNumber(view?.rfq.rfqNumber, row?.recipient?.letter);
+  useRfqCrumbs(projectId, view?.rfq, row?.recipient?.letter ? number : row?.name);
   const { render, project, ready } = useRfqDocument(view?.rfq.projectId);
 
   const [accepting, setAccepting] = useState<AcceptTarget | null>(null);
@@ -76,7 +79,7 @@ export default function SupplierRFQ() {
 
   return (
     <div className="mdt-scope flex h-full min-h-0 flex-col" data-testid="page-supplier-rfq">
-      <RfqBar back={rfqPath(rfq.id, projectId)} label={`${rfq.rfqNumber} · ${rfq.title}`}>
+      <RfqBar back={rfqPath(rfq.id, projectId)} label={<><NumberText>{number}</NumberText><span className="truncate">· {rfq.title}</span></>}>
         <button type="button" className={barButton} disabled={!ready} onClick={() => setDialog("preview")} data-testid="button-preview-pdf">Preview</button>
         {recipient && !figures.awarded && <button type="button" className={barButton} onClick={() => setDialog("send")} data-testid="button-send-supplier">Send</button>}
         {recipient && (
@@ -163,7 +166,7 @@ export default function SupplierRFQ() {
       {dialog === "preview" && (
         <DocumentPreviewModal
           audience="supplier"
-          open onOpenChange={(o) => { if (!o) setDialog(null); }} filename={documentFileName({ project: project?.name, number: rfq.rfqNumber, type: "RFQ" })}
+          open onOpenChange={(o) => { if (!o) setDialog(null); }} filename={documentFileName({ project: project?.name, number, type: "RFQ" })}
           document={render(rfq, view.items, { supplierName: row.name, supplierEmail: recipient?.supplierEmail ?? null }, portal)}
         />
       )}

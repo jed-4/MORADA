@@ -1,3 +1,6 @@
+import { Label } from "@/components/ui/label";
+import { NameFirstDialog } from "@/components/documents/NameFirstDialog";
+import { NewDocumentNumber } from "@/components/documents/DocumentNumber";
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import { useLocation } from "wouter";
 import { Button } from "@/components/ui/button";
@@ -389,17 +392,20 @@ export default function Selections() {
   );
 
   // Mutations
+  const [adding, setAdding] = useState(false);
+  const [numberOverride, setNumberOverride] = useState<string | null>(null);
   const createSelectionMutation = useMutation({
-    mutationFn: async (selection: InsertSelection) => {
+    mutationFn: async (selection: InsertSelection & { numberOverride?: string }) => {
       return await apiRequest("/api/selections", "POST", selection);
     },
     onSuccess: (newSelection: Selection) => {
       queryClient.invalidateQueries({ queryKey: ["/api/selections/with-options", projectId] });
-      toast({ title: "Selection created" });
+      setAdding(false);
+      toast({ title: newSelection.selectionNumber ? `${newSelection.selectionNumber} created` : "Selection created" });
       setLocation(`/selections/${newSelection.id}`);
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to create selection.", variant: "destructive" });
+    onError: (e: Error) => {
+      toast({ title: "Selection not created", description: e.message, variant: "destructive" });
     },
   });
 
@@ -583,11 +589,13 @@ export default function Selections() {
   }, [selectionsWithOptions]);
 
   // Handlers
-  const handleAddSelection = () => {
+  const handleAddSelection = () => { setNumberOverride(null); setAdding(true); };
+  const createSelection = (name: string) => {
     if (!projectId) return;
     createSelectionMutation.mutate({
       projectId,
-      name: "New Selection",
+      name,
+      numberOverride: numberOverride?.trim() || undefined,
       description: "",
       category: "",
       room: "",
@@ -1695,6 +1703,15 @@ export default function Selections() {
         selectPending={selectOptionMutation.isPending}
         projectId={projectId ?? ""}
       />
+      <NameFirstDialog
+        open={adding} onOpenChange={setAdding} title="New selection" placeholder="e.g. Kitchen tapware"
+        pending={createSelectionMutation.isPending} onCreate={createSelection} testId="new-selection"
+      >
+        <div className="space-y-1.5">
+          <Label>Number</Label>
+          <div><NewDocumentNumber type="selection" projectId={projectId} override={numberOverride} onOverride={setNumberOverride} /></div>
+        </div>
+      </NameFirstDialog>
     </div>
   );
 }

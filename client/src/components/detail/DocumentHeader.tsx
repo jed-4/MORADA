@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { useLocation } from "wouter";
 import { ArrowLeft } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { displayNumber } from "@shared/documentNumbers";
 import { MoneyStrip, type MoneyStripItem } from "./MoneySummary";
 
 /**
@@ -25,8 +26,14 @@ export interface DocumentHeaderProps {
   /** Overrides `backTo` — for a page that has unsaved-changes handling. */
   onBack?: () => void;
 
-  /** The document's number or name — VAR-001, RFQ-014. */
+  /** The document's number or name — 6702-VO-001, a template's name. */
   title: string;
+  /** The number, when `title` is a name. Goes first, and names the breadcrumb and browser tab. */
+  number?: string | null;
+  /** Right after the number: the pencil on a draft. */
+  numberAction?: ReactNode;
+  /** The job, for the browser tab. */
+  projectName?: string | null;
   /** Status pill. Pass a `<StatusBadge />`. */
   status?: ReactNode;
   /** Quiet context to the right of the status — the project, the estimate. */
@@ -53,6 +60,9 @@ export function DocumentHeader({
   projectId,
   onBack,
   title,
+  number,
+  numberAction,
+  projectName,
   status,
   context,
   contextAfter,
@@ -73,7 +83,7 @@ export function DocumentHeader({
     // complaint about the RFQ pages.
     setLocation(projectId ? `/projects/${projectId}${backTo}` : backTo);
   };
-  usePageTitle(title);
+  usePageTitle(displayNumber(number) || title, projectName);
 
   return (
     <div
@@ -100,9 +110,19 @@ export function DocumentHeader({
 
         {/* The number never gives way to the context beside it — "RF…" told
             you nothing; the context truncates instead. */}
-        <span className="doc-title whitespace-nowrap flex-shrink-0" data-testid="text-detail-title">
+        {number && (
+          <span className="flex-shrink-0 whitespace-nowrap text-xs font-medium tabular-nums text-muted-foreground" data-testid="text-detail-number">
+            {displayNumber(number)}
+          </span>
+        )}
+        {number && numberAction}
+        <span
+          className={cn("doc-title whitespace-nowrap tabular-nums", number ? "min-w-0 truncate" : "flex-shrink-0")}
+          data-testid="text-detail-title"
+        >
           {title}
         </span>
+        {!number && numberAction}
 
         {status}
 

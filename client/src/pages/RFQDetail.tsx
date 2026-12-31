@@ -1,7 +1,9 @@
+import { supplierRfqNumber } from "@shared/documentNumbers";
 /**
  * One RFQ: the package, and the suppliers pricing it. Quotes come first,
  * because comparing them is what the page is for.
  */
+import { NumberOverrideButton, NumberText } from "@/components/documents/DocumentNumber";
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useParams } from "wouter";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -102,6 +104,7 @@ function QuoteRow({ row, view, open, onToggle, onOpen, onAccept, onLog }: {
             <span className="min-w-0">
               <span className="flex flex-wrap items-baseline gap-x-2 text-sm font-medium">
                 <span className="min-w-0 break-words">{row.name}</span>
+                {row.recipient?.letter && <span className="whitespace-nowrap text-xs font-normal tabular-nums text-muted-foreground">{supplierRfqNumber(view.rfq.rfqNumber, row.recipient.letter)}</span>}
                 {isLowest && f.quoted > 1 && <span className="whitespace-nowrap text-xs font-normal text-[hsl(var(--mdt-on))]">Lowest</span>}
               </span>
               <SupplierStatusDot status={row.status} className="mt-0.5 text-xs text-muted-foreground sm:hidden" />
@@ -290,7 +293,10 @@ function RfqPage({ view, inProject }: { view: RfqView; inProject?: string }) {
 
   return (
     <div className="mdt-scope flex h-full min-h-0 flex-col" data-testid="page-rfq-detail">
-      <RfqBar back={rfqListPath(inProject)} label={rfq.rfqNumber}>
+      <RfqBar back={rfqListPath(inProject)} label={<>
+        <NumberText>{rfq.rfqNumber}</NumberText>
+        {rfq.status === "draft" && <NumberOverrideButton type="rfq" id={rfq.id} number={rfq.rfqNumber} invalidate={[["/api/rfqs"]]} />}
+      </>}>
         <button type="button" className={barButton} disabled={!ready} onClick={() => setDialog("preview")} data-testid="button-preview-pdf">Preview</button>
         <button type="button" className={barButton} disabled={!ready || building} onClick={downloadPdf} data-testid="button-download-pdf">
           {building ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-label="Making the PDF" /> : "PDF"}

@@ -1241,6 +1241,7 @@ export type TaskView = typeof taskViews.$inferSelect;
 // Estimates
 export const estimates = pgTable("estimates", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  estimateNumber: text("estimate_number"), // "6702-…-001" (0188), set by the server; blank on older rows
   name: text("name").notNull(),
   projectId: varchar("project_id").notNull().references(() => projects.id),
   version: integer("version").notNull().default(1),
@@ -1278,10 +1279,12 @@ export const estimates = pgTable("estimates", {
 }, (t) => ({
   projectIdx: index("estimates_project_id_idx").on(t.projectId),
   // 0175: the revisions of one estimate.
+  numberVersionUnique: uniqueIndex("estimates_project_number_version_unique").on(t.projectId, t.estimateNumber, t.version),
   parentIdx: index("estimates_parent_estimate_id_idx").on(t.parentEstimateId),
 }));
 
 export const insertEstimateSchema = createInsertSchema(estimates).omit({
+  estimateNumber: true,
   id: true,
   createdAt: true,
   updatedAt: true,
@@ -1839,10 +1842,27 @@ export const systemConfiguration = pgTable("system_configuration", {
   constructionStartNumber: integer("construction_start_number").notNull().default(1),
   
   createdAt: timestamp("created_at").notNull().defaultNow(),
+  // Prefix, scope and padding per document type (0188). Read through
+  // resolveNumberSettings() in shared/documentNumbers.ts; saved only by
+  // PUT /api/document-numbering. The prefix/start columns above are no longer used.
+  documentNumbering: jsonb("document_numbering"),
+
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 
+// The last number handed out for each run of document numbers, e.g. "6702-VO-"
+// or "BILL-" (0188). Written only by server/services/documentNumbers.ts.
+export const documentNumberCounters = pgTable("document_number_counters", {
+  companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  stem: text("stem").notNull(),
+  lastNumber: integer("last_number").notNull().default(0),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (t) => ({
+  pk: primaryKey({ columns: [t.companyId, t.stem] }),
+}));
+
 export const insertSystemConfigurationSchema = createInsertSchema(systemConfiguration).omit({
+  documentNumbering: true,
   id: true,
   companyId: true,
   createdAt: true,
@@ -2022,6 +2042,7 @@ export type FieldCategoryWithOptions = FieldCategory & {
 // Selections (categories like "Kitchen Splashback Tiles")
 export const selections = pgTable("selections", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  selectionNumber: text("selection_number"), // "6702-…-001" (0188), set by the server; blank on older rows
   projectId: varchar("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
   name: text("name").notNull(), // "Kitchen Splashback Tiles"
   category: text("category"), // "Tiles"
@@ -2076,10 +2097,13 @@ export const selections = pgTable("selections", {
   changeRequestReason: text("change_request_reason"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+}, (t) => ({
+  projectNumberUnique: uniqueIndex("selections_project_number_unique").on(t.projectId, t.selectionNumber),
+}));
 
 // Sign-offs are written by the sign-off service, never from a request body.
 export const insertSelectionSchema = createInsertSchema(selections).omit({
+  selectionNumber: true,
   id: true,
   procurementStatus: true,
   installedAt: true,
@@ -2948,6 +2972,8 @@ export type XeroPushJob = typeof xeroPushQueue.$inferSelect;
 export const variations = pgTable("variations", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   variationNumber: text("variation_number").notNull(), // Auto-generated format like "4501-VO-017"
+  /** How it was raised: "over_allowance" | "review" by the app itself, null by a person (0188). */
+  source: text("source"),
   projectId: varchar("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
   introductionText: text("introduction_text"),
@@ -3012,6 +3038,7 @@ export const variations = pgTable("variations", {
 });
 
 export const insertVariationSchema = createInsertSchema(variations).omit({
+  source: true,
   id: true,
   createdAt: true,
   updatedAt: true,
@@ -3734,8 +3761,8 @@ export const proposals = pgTable("proposals", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 }, (table) => ({
-  // Composite unique constraint: proposal numbers must be unique per company
-  uniqueProposalNumberPerCompany: uniqueIndex("proposals_company_proposal_number_unique").on(table.companyId, table.proposalNumber),
+  // Revisions share a number, so it is unique per company AND version (0188).
+  uniqueProposalNumberPerCompany: uniqueIndex("proposals_company_number_version_unique").on(table.companyId, table.proposalNumber, table.version),
 }));
 
 export const insertProposalSchema = createInsertSchema(proposals).omit({
@@ -5546,6 +5573,7 @@ export type UpdateScheduleTemplate = z.infer<typeof updateScheduleTemplateSchema
 // Defects (tracking construction defects and issues)
 export const defects = pgTable("defects", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  defectNumber: text("defect_number"), // "6702-…-001" (0188), set by the server; blank on older rows
   projectId: varchar("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
   
   // Core defect information
@@ -5631,6 +5659,7 @@ export const defects = pgTable("defects", {
 }, (table) => ({
   tradeContactIdx: index("defects_trade_contact_idx").on(table.projectId, table.assignedContactId, table.stage),
   companyProjectStageIdx: index("defects_company_project_stage_idx").on(table.companyId, table.projectId, table.stage),
+  projectDefectNumberUnique: uniqueIndex("defects_project_defect_number_unique").on(table.projectId, table.defectNumber),
   projectNumberUnique: uniqueIndex("defects_project_number_unique").on(table.projectId, table.number),
   projectClientRequestUnique: uniqueIndex("defects_project_client_request_unique").on(table.projectId, table.clientRequestId),
 }));
@@ -5719,6 +5748,7 @@ export const defectPhotoSchema = z.object({
 });
 
 export const insertDefectSchema = createInsertSchema(defects).omit({
+  defectNumber: true,
   id: true,
   createdAt: true,
   updatedAt: true,
@@ -5763,6 +5793,7 @@ export type Defect = typeof defects.$inferSelect;
 // Meeting Minutes
 export const minutes = pgTable("minutes", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  minuteNumber: text("minute_number"), // "6702-…-001" (0188), set by the server; blank on older rows
   title: text("title").notNull(),
   meetingDate: timestamp("meeting_date").notNull(),
   location: text("location"), // Meeting location (physical or virtual link)
@@ -5792,9 +5823,12 @@ export const minutes = pgTable("minutes", {
   ownerName: text("owner_name"), // Cached for performance
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+}, (t) => ({
+  projectNumberUnique: uniqueIndex("minutes_project_number_unique").on(t.projectId, t.minuteNumber),
+}));
 
 export const insertMinuteSchema = createInsertSchema(minutes).omit({
+  minuteNumber: true,
   id: true,
   createdAt: true,
   updatedAt: true,
@@ -6839,12 +6873,16 @@ export const rfqRecipients = pgTable("rfq_recipients", {
   remindersSent: integer("reminders_sent").notNull().default(0),
 
   notes: text("notes"),
+  letter: text("letter"), // -A, -B, -C on the RFQ number, in the order added (0188)
   displayOrder: integer("display_order").notNull().default(0),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+}, (t) => ({
+  rfqLetterUnique: uniqueIndex("rfq_recipients_rfq_letter_unique").on(t.rfqId, t.letter),
+}));
 
 export const insertRfqRecipientSchema = createInsertSchema(rfqRecipients).omit({
+  letter: true,
   id: true,
   createdAt: true,
   updatedAt: true,
@@ -7257,6 +7295,9 @@ export const purchaseOrders = pgTable("purchase_orders", {
   // PO identification
   poNumber: text("po_number").notNull(), // Auto-generated: PO-2025-001 or SPO-2025-001
   poType: purchaseOrderTypeEnum("po_type").notNull().default("main"),
+  // A main PO to one of our own subcontractor logins, or raised from their
+  // timesheets (migration 0188). Set once, on create: it decides the number.
+  isSubPo: boolean("is_sub_po").notNull().default(false),
   
   // Supplier — either a contact OR a team-member user flagged as subcontractor.
   // Exactly one of supplierId / supplierUserId should be set; supplierName is the cached display label.
@@ -7369,6 +7410,7 @@ export const insertPurchaseOrderSchema = createInsertSchema(purchaseOrders).omit
   cancelledById: true,
   cancelReason: true,
   scheduleItemId: true, // its own endpoint, which checks the item is on the PO's job
+  isSubPo: true, // worked out on create
 }).extend({
   poType: z.enum(["main", "site"]).default("main"),
   status: z.enum(["draft", "approved", "sent", "accepted", "invoiced", "partially_paid", "paid", "cancelled"]).default("draft"),

@@ -125,8 +125,8 @@ async function main() {
   const admin = await login(adminEmail);
 
   try {
-    const p1 = await storage.createProject({ name: `P1 ${unique}`, companyId, ownerId: adminId, projectStatus: "construction", projectSubStatus: "construction_active" } as any);
-    const p2 = await storage.createProject({ name: `P2 ${unique}`, companyId, ownerId: adminId, projectStatus: "construction", projectSubStatus: "construction_active" } as any);
+    const p1 = await storage.createProject({ jobNumber: "T101", name: `P1 ${unique}`, companyId, ownerId: adminId, projectStatus: "construction", projectSubStatus: "construction_active" } as any);
+    const p2 = await storage.createProject({ jobNumber: "T102", name: `P2 ${unique}`, companyId, ownerId: adminId, projectStatus: "construction", projectSubStatus: "construction_active" } as any);
 
     // A non-admin team member: may delete / archive, may not Replace.
     const role = await storage.createUserRole({ companyId, name: `Estimator ${unique}`, userCategory: "team", isBuiltIn: false } as any);

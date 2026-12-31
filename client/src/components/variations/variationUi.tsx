@@ -63,7 +63,7 @@ export const variationListPath = (projectId?: string | null) =>
   projectId ? `/projects/${projectId}/variations` : "/variations";
 
 /** `<Project> › Variations › VAR-014`. Pass `null` for last on the list itself. */
-export function useVariationCrumbs(inProject: string | undefined, last?: string | null) {
+export function useVariationCrumbs(inProject: string | undefined, last?: string | null, ofProject?: string | null) {
   const { data: projects } = useQuery<Project[]>({ queryKey: ["/api/projects"] });
   const crumbs = useMemo<PageCrumb[]>(() => [
     inProject
@@ -72,5 +72,5 @@ export function useVariationCrumbs(inProject: string | undefined, last?: string 
     last ? { label: "Variations", href: variationListPath(inProject) } : { label: "Variations" },
     ...(last ? [{ label: last }] : []),
   ], [inProject, projects, last]);
-  usePageCrumbs(crumbs);
+  usePageCrumbs(crumbs, projects?.find((p) => p.id === (ofProject || inProject))?.name);
 }

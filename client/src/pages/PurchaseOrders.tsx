@@ -1,7 +1,7 @@
 import { useState, useMemo, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
-import { useLocation, useParams } from "wouter";
+import { useLocation, useParams, useRoute } from "wouter";
 import { format } from "date-fns";
 import { useToast } from "@/hooks/use-toast";
 import {
@@ -31,7 +31,6 @@ import {
   MoradaDataTable,
   MoradaPageHeader,
   MoradaTableToolbar,
-  MoradaViewTabs,
   ToolbarButton,
   ToolbarPrimaryButton,
   Dash,
@@ -75,6 +74,10 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { PurchaseOrder, Project, Contact, CostCode } from "@shared/schema";
 import { cn } from "@/lib/utils";
 import { PO_STATUS_LABELS, PO_STATUSES, isDraftPOStatus } from "@shared/poStatus";
+import { PO_KIND_LABELS, poKind, type POKind } from "@shared/poNumber";
+import { PageTabs } from "@/components/layout/PageToolbar";
+import { NewDocumentNumber, NumberText } from "@/components/documents/DocumentNumber";
+import { NewPurchaseOrderDialog } from "@/components/purchase-orders/NewPurchaseOrderDialog";
 import { POStatusPill } from "@/components/purchase-orders/POStatusPill";
 import { usePermission } from "@/hooks/use-permission";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -95,7 +98,7 @@ const BULK_STATUSES: Array<{ key: string; label: string; icon?: typeof CheckChec
   { key: "cancelled", label: "Cancelled", icon: Ban, className: "text-destructive" },
 ];
 
-type POType = "all" | "main" | "site";
+type POTab = "all" | POKind;
 
 function formatCurrency(cents: number): string {
   return new Intl.NumberFormat("en-AU", {
@@ -114,7 +117,7 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
   const { toast } = useToast();
 
   const [searchTerm, setSearchTerm] = useState("");
-  const [selectedType, setSelectedType] = useState<POType>("all");
+  const [selectedType, setSelectedType] = useState<POTab>("all");
   const [selectedStatuses, setSelectedStatuses] = useState<string[]>(DEFAULT_STATUSES);
   const statusFilterIsDefault =
     selectedStatuses.length === DEFAULT_STATUSES.length && DEFAULT_STATUSES.every((k) => selectedStatuses.includes(k));
@@ -124,9 +127,11 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
   const [selectedSupplier, setSelectedSupplier] = useState<{ key: string; name: string; contactId?: string; userId?: string } | null>(null);
   const [supplierFilterSearch, setSupplierFilterSearch] = useState("");
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
-  const [isProjectDialogOpen, setIsProjectDialogOpen] = useState(false);
+  const [, newRoute] = useRoute("/purchase-orders/new");
+  const [, newProjectRoute] = useRoute("/projects/:projectId/purchase-orders/new");
+  const atNew = !!newRoute || !!newProjectRoute;
+  const [newPOOpen, setNewPOOpen] = useState(atNew);
   const [confirmAction, setConfirmAction] = useState<{ title: string; description?: string; confirmLabel?: string; destructive?: boolean; run: () => void } | null>(null);
-  const [newPOProjectId, setNewPOProjectId] = useState<string>("");
   const [isSitePODialogOpen, setIsSitePODialogOpen] = useState(false);
   const [confirmedSitePO, setConfirmedSitePO] = useState<{ poNumber: string; id: string } | null>(null);
   const [sitePOSupplierId, setSitePOSupplierId] = useState<string>("");
@@ -149,26 +154,6 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
       return res.json();
     },
     enabled: !!projectIdFromUrl,
-  });
-
-  const createPoMutation = useMutation({
-    mutationFn: async (data: { projectId: string; type: string; gstMode: string }) => {
-      return apiRequest("/api/purchase-orders", "POST", data);
-    },
-    onSuccess: (newPO: PurchaseOrder) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/purchase-orders"] });
-      setIsProjectDialogOpen(false);
-      setNewPOProjectId("");
-      const basePath = `/projects/${newPO.projectId}/purchase-orders/${newPO.id}`;
-      setLocation(basePath);
-    },
-    onError: (error: Error) => {
-      toast({
-        title: "Error creating purchase order",
-        description: error.message || "Failed to create purchase order",
-        variant: "destructive",
-      });
-    },
   });
 
   const queryParams: Record<string, string> = {};
@@ -311,7 +296,7 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
 
   const filteredByType = useMemo(() => {
     if (selectedType === "all") return baseFilteredPOs;
-    return baseFilteredPOs.filter(po => po.poType === selectedType);
+    return baseFilteredPOs.filter(po => poKind(po) === selectedType);
   }, [baseFilteredPOs, selectedType]);
 
   const filteredPOs = useMemo(() => {
@@ -333,8 +318,9 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
     );
     return {
       all: typeFiltered.length,
-      main: typeFiltered.filter(po => po.poType === "main").length,
-      site: typeFiltered.filter(po => po.poType === "site").length,
+      po: typeFiltered.filter(po => poKind(po) === "po").length,
+      site: typeFiltered.filter(po => poKind(po) === "site").length,
+      sub: typeFiltered.filter(po => poKind(po) === "sub").length,
     };
   }, [baseFilteredPOs, selectedStatuses]);
 
@@ -475,33 +461,11 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
     });
   }
 
-  const handleNewPO = () => {
-    if (isProjectContext && projectIdFromUrl) {
-      createPoMutation.mutate({
-        projectId: projectIdFromUrl,
-        type: "main",
-        gstMode: "exclusive",
-      });
-    } else {
-      setNewPOProjectId(projects.length > 0 ? projects[0].id : "");
-      setIsProjectDialogOpen(true);
-    }
-  };
-
-  const handleCreatePOWithProject = () => {
-    if (!newPOProjectId) {
-      toast({
-        title: "Project required",
-        description: "Please select a project for this purchase order",
-        variant: "destructive",
-      });
-      return;
-    }
-    createPoMutation.mutate({
-      projectId: newPOProjectId,
-      type: "main",
-      gstMode: "exclusive",
-    });
+  const handleNewPO = () => setNewPOOpen(true);
+  const closeNewPO = (open: boolean) => {
+    setNewPOOpen(open);
+    // Opened from a link to …/new: leave that address behind.
+    if (!open && atNew) setLocation(isProjectContext ? `/projects/${projectIdFromUrl}/purchase-orders` : "/purchase-orders", { replace: true });
   };
 
   const handleRowClick = (poId: string) => {
@@ -519,12 +483,12 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
         header: "PO Number",
         accessorFn: (po) => po.poNumber || "",
         cell: ({ row }) => (
-          <span className="font-medium text-primary truncate" data-testid={`cell-po-number-${row.original.id}`}>
+          <NumberText className="font-medium text-primary" data-testid={`cell-po-number-${row.original.id}`}>
             {row.original.poNumber}
-          </span>
+          </NumberText>
         ),
         size: 140,
-        meta: { defaultWidth: 120, headerLabel: "PO Number" },
+        meta: { defaultWidth: 132, minWidth: 132, headerLabel: "PO Number" },
       },
       {
         id: "name",
@@ -543,17 +507,19 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
       {
         id: "type",
         header: "Type",
-        accessorFn: (po) => po.poType || "",
+        accessorFn: (po) => PO_KIND_LABELS[poKind(po)],
         cell: ({ row }) => (
           <Badge
             variant="outline"
-            className={`text-data uppercase font-medium ${
+            className={`text-data whitespace-nowrap font-medium ${
               row.original.poType === "site"
                 ? "bg-amber-light border-amber/30 text-amber"
-                : "bg-status-info-bg border-status-info/30 text-status-info"
+                : row.original.isSubPo
+                  ? "bg-teal-light border-teal/40 text-foreground"
+                  : "bg-status-info-bg border-status-info/30 text-status-info"
             }`}
           >
-            {row.original.poType === "site" ? "Site" : "Std"}
+            {PO_KIND_LABELS[poKind(row.original)]}
           </Badge>
         ),
         size: 90,
@@ -702,8 +668,8 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
         groupLabel: (k) => PO_STATUS_LABELS[k] ?? k, allKeys: () => STATUS_OPTIONS.slice(1).map((o) => o.key),
       },
       {
-        id: "type", label: "Type", icon: ClipboardList, key: (po) => (po.poType === "site" ? "site" : "main"),
-        groupLabel: (k) => (k === "site" ? "Site purchase orders" : "Standard purchase orders"), allKeys: () => ["site", "main"],
+        id: "type", label: "Type", icon: ClipboardList, key: (po) => poKind(po),
+        groupLabel: (k) => (k === "site" ? "Site purchase orders" : k === "sub" ? "Sub purchase orders" : "Purchase orders"), allKeys: () => ["po", "site", "sub"],
       },
       { id: "supplier", label: "Supplier", icon: Truck, key: (po) => supplierNameForPO(po) || "", groupLabel: (k) => k || "No supplier" },
     ];
@@ -825,7 +791,21 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
         onSearch={setSearchTerm}
         searchPlaceholder="Search purchase orders"
         testIdPrefix="purchase-orders"
-        left={<div className="flex items-center gap-3">{statusFilter}{draftsLink}</div>}
+        left={
+          <div className="flex min-w-0 items-stretch gap-3 self-stretch">
+            <PageTabs<POTab>
+              tabs={[
+                { id: "all", label: "All", count: typeCounts.all },
+                { id: "po", label: PO_KIND_LABELS.po, count: typeCounts.po },
+                { id: "site", label: PO_KIND_LABELS.site, count: typeCounts.site },
+                { id: "sub", label: PO_KIND_LABELS.sub, count: typeCounts.sub },
+              ]}
+              active={selectedType}
+              onChange={setSelectedType}
+            />
+            <div className="flex flex-shrink-0 items-center gap-3">{statusFilter}{!isMobile && draftsLink}</div>
+          </div>
+        }
         filters={
           <Popover>
             <PopoverTrigger asChild>
@@ -903,12 +883,11 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
               />
             )}
             <ToolbarPrimaryButton
-              icon={createPoMutation.isPending ? Loader2 : Plus}
+              icon={Plus}
               onClick={handleNewPO}
-              disabled={createPoMutation.isPending}
               data-testid="button-new-po"
             >
-              {createPoMutation.isPending ? "Creating…" : "New PO"}
+              New PO
             </ToolbarPrimaryButton>
           </>
         }
@@ -968,7 +947,7 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
             icon: (po) => po.poType === "site"
               ? <ClipboardList className="h-4 w-4 text-amber" />
               : <ShoppingCart className="h-4 w-4 text-muted-foreground" />,
-            title: (po) => <span>{po.poNumber} · {po.title || po.description || "Untitled"}</span>,
+            title: (po) => <span><NumberText>{po.poNumber}</NumberText> · {po.title || po.description || "Untitled"}</span>,
             meta: (po) => (
               <span className="flex items-center gap-1.5 min-w-0">
                 <POStatusPill status={po.status} />
@@ -984,10 +963,9 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
               title="No Purchase Orders"
               description="Create your first purchase order to start tracking orders to suppliers."
               action={{
-                label: createPoMutation.isPending ? "Creating..." : "New Purchase Order",
+                label: "New Purchase Order",
                 onClick: handleNewPO,
                 icon: Plus,
-                loading: createPoMutation.isPending,
                 "data-testid": "button-empty-new-po",
               }}
               className="py-10"
@@ -1003,6 +981,10 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
             <DialogTitle>New Site Purchase Order</DialogTitle>
           </DialogHeader>
           <div className="space-y-4 py-2">
+            <div className="space-y-1.5">
+              <Label>Number</Label>
+              <div><NewDocumentNumber type="site_po" projectId={projectIdFromUrl} override={null} canOverride={false} /></div>
+            </div>
             <div className="space-y-1.5">
               <Label htmlFor="spo-supplier">Supplier</Label>
               <Select value={sitePOSupplierId} onValueChange={(v) => { setSitePOSupplierId(v === "__manual__" ? "" : v); if (v !== "__manual__") setSitePOSupplierName(""); }}>
@@ -1102,7 +1084,7 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
             </div>
             <div className="bg-muted rounded-md px-6 py-4 w-full text-center">
               <div className="text-xs text-muted-foreground uppercase tracking-wide mb-1">PO Number</div>
-              <div className="text-3xl font-bold font-mono tracking-widest text-primary">{confirmedSitePO?.poNumber}</div>
+              <div className="text-2xl font-bold tabular-nums whitespace-nowrap text-primary">{confirmedSitePO?.poNumber}</div>
             </div>
             <p className="text-sm text-muted-foreground text-center max-w-xs">
               Give this number to the supplier to include on their invoice.
@@ -1123,55 +1105,13 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
         </DialogContent>
       </Dialog>
 
-      {/* Project Selection Dialog */}
-      <Dialog open={isProjectDialogOpen} onOpenChange={setIsProjectDialogOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Create Purchase Order</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4 py-4">
-            <div className="space-y-2">
-              <Label htmlFor="project">Select Project</Label>
-              <Select value={newPOProjectId} onValueChange={setNewPOProjectId}>
-                <SelectTrigger id="project" data-testid="select-project">
-                  <SelectValue placeholder="Choose a project" />
-                </SelectTrigger>
-                <SelectContent>
-                  {projects.map((project) => (
-                    <SelectItem key={project.id} value={project.id}>
-                      {project.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => setIsProjectDialogOpen(false)}
-              disabled={createPoMutation.isPending}
-            >
-              Cancel
-            </Button>
-            <Button
-              onClick={handleCreatePOWithProject}
-              disabled={!newPOProjectId || createPoMutation.isPending}
-              className="bg-primary hover:bg-primary/90"
-              data-testid="button-create-po"
-            >
-              {createPoMutation.isPending ? (
-                <>
-                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                  Creating...
-                </>
-              ) : (
-                "Create Purchase Order"
-              )}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <NewPurchaseOrderDialog
+        open={newPOOpen}
+        onOpenChange={closeNewPO}
+        projectId={projectIdFromUrl}
+        suppliers={supplierFilterOptions}
+        onCreated={(po) => setLocation(`/projects/${po.projectId}/purchase-orders/${po.id}`)}
+      />
 
       <ConfirmDialog
         open={!!confirmAction}

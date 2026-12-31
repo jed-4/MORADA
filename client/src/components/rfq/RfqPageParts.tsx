@@ -12,8 +12,8 @@ import { FileChip, money, quoteFiles, rfqListPath, rfqPath } from "./rfqUi";
 import { chasing, receivedOn } from "./rfqRegister";
 
 /** `<Project> › RFQs › RFQ-014 › Howes Linings`, whichever list you came through. */
-export function useRfqCrumbs(inProject: string | undefined, rfq?: { id: string; rfqNumber: string } | null, last?: string | null) {
-  const { data: projects } = useQuery<Project[]>({ queryKey: ["/api/projects"], enabled: !!inProject });
+export function useRfqCrumbs(inProject: string | undefined, rfq?: { id: string; rfqNumber: string; projectId?: string | null } | null, last?: string | null) {
+  const { data: projects } = useQuery<Project[]>({ queryKey: ["/api/projects"] });
   const crumbs = useMemo<PageCrumb[]>(() => [
     ...(inProject ? [{ label: projects?.find((p) => p.id === inProject)?.name ?? "Project", href: `/projects/${inProject}` }] : []),
     { label: "RFQs", href: rfqListPath(inProject) },
@@ -21,7 +21,7 @@ export function useRfqCrumbs(inProject: string | undefined, rfq?: { id: string; 
     ...(last ? [{ label: last }] : []),
     ...(!rfq && !last ? [{ label: "", pending: true }] : []),
   ], [inProject, projects, rfq?.id, rfq?.rfqNumber, last]);
-  usePageCrumbs(crumbs);
+  usePageCrumbs(crumbs, projects?.find((p) => p.id === (rfq?.projectId || inProject))?.name);
 }
 
 export const barButton = "h-6 rounded-md px-2 text-[13px] text-foreground hover:bg-[hsl(var(--mdt-hover))] disabled:opacity-50 whitespace-nowrap";
@@ -31,7 +31,7 @@ export function RfqBar({ back, onBack, label, children }: { back: string; onBack
   return (
     <div className="flex h-10 flex-shrink-0 items-center gap-1 border-b border-[hsl(var(--sheet-border))] px-3 sm:px-5" data-testid="rfq-toolbar">
       <button type="button" onClick={() => (onBack ? onBack() : navigate(back))} aria-label="Back" className="-ml-1 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md hover:bg-[hsl(var(--mdt-hover))]" data-testid="button-back"><ArrowLeft className="h-4 w-4" /></button>
-      <span className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">{label}</span>
+      <span className="flex min-w-0 flex-1 items-center gap-1 truncate text-[13px] text-muted-foreground">{label}</span>
       <div className="flex flex-shrink-0 items-center gap-0.5 sm:gap-1.5">{children}</div>
     </div>
   );

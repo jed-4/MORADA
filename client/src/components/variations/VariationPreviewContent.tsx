@@ -388,7 +388,7 @@ export function VariationPreviewContent({
             <p className="text-white font-bold text-2xl">
               {formatCents(totalCents)}
             </p>
-            <p className="text-white/70 text-sm">{variation.variationNumber}</p>
+            <p className="text-white/70 text-sm whitespace-nowrap tabular-nums">{variation.variationNumber}</p>
           </div>
         </div>
       </div>

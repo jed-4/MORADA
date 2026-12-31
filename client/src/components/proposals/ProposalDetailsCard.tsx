@@ -123,7 +123,7 @@ export function ProposalDetailsCard({
           <Lock className="h-3 w-3 text-muted-foreground" />
           {revisionLabel(proposal.version)}
           {proposal.proposalNumber && (
-            <span className="ml-auto text-xs text-muted-foreground">{proposal.proposalNumber}</span>
+            <span className="ml-auto text-xs text-muted-foreground whitespace-nowrap tabular-nums">{proposal.proposalNumber}</span>
           )}
         </div>
       </div>

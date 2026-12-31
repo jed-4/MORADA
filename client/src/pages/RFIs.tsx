@@ -1,3 +1,4 @@
+import { NumberText } from "@/components/documents/DocumentNumber";
 import { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation, useParams } from "wouter";
@@ -143,11 +144,11 @@ export default function RFIs({ embedded }: { embedded?: boolean } = {}) {
         cell: ({ row }) => (
           <div className="flex items-center gap-2 font-medium min-w-0" data-testid={`cell-number-${row.original.id}`}>
             <HelpCircle className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-            <span className="truncate">{row.original.rfiNumber}</span>
+            <NumberText>{row.original.rfiNumber}</NumberText>
           </div>
         ),
         size: 140,
-        meta: { defaultWidth: 140, headerLabel: "RFI Number" },
+        meta: { defaultWidth: 150, minWidth: 150, headerLabel: "RFI Number" },
       },
       {
         id: "subject",
@@ -374,7 +375,7 @@ export default function RFIs({ embedded }: { embedded?: boolean } = {}) {
           addLabel="New RFI"
           mobileCard={{
             icon: () => <HelpCircle className="h-4 w-4 text-muted-foreground" />,
-            title: (r) => <span>{r.rfiNumber} · {r.subject}</span>,
+            title: (r) => <span><NumberText>{r.rfiNumber}</NumberText> · {r.subject}</span>,
             meta: (r) => (
               <span className="truncate">
                 {[getStatusInfo(r.status).name, r.directedToName, r.dueDate ? `Due ${format(new Date(r.dueDate), "d MMM")}` : null]

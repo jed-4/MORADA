@@ -141,13 +141,13 @@ async function main() {
   const A = await createTenant("A");
   const B = await createTenant("B");
 
-  const projectA = await storage.createProject({
+  const projectA = await storage.createProject({ jobNumber: "T101",
     name: "Highgate Road",
     companyId: A.companyId,
     ownerId: A.userId,
     projectSubStatus: "lead_new",
   } as any);
-  const projectB = await storage.createProject({
+  const projectB = await storage.createProject({ jobNumber: "T102",
     name: "Other Co Project",
     companyId: B.companyId,
     ownerId: B.userId,
@@ -621,7 +621,7 @@ async function main() {
   });
 
   await test("but it cannot then be re-parented to another project", async () => {
-    const other = await storage.createProject({
+    const other = await storage.createProject({ jobNumber: "T103",
       name: "Second A Project",
       companyId: A.companyId,
       ownerId: A.userId,

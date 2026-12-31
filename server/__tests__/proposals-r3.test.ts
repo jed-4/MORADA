@@ -52,9 +52,10 @@ const test = async (name: string, fn: () => void | Promise<void>) => {
       .sort((a, b) => (proposalNumberSortKey(a) < proposalNumberSortKey(b) ? -1 : 1));
     assert.deepEqual(sorted, ["PROP-2026-0003", "PROP-2026-0026", "PR26-027", "PR26-1000", "PR27-001"]);
   });
-  await test("a download named after its number keeps either form", () => {
-    assert.equal(proposalFileName({ proposalNumber: "PR26-027", version: 1 }), "PR26-027 - Rev A.pdf");
-    assert.equal(proposalFileName({ proposalNumber: "PROP-2026-0026", version: 2 }), "PROP-2026-0026 - Rev B.pdf");
+  await test("a download is the project and the number, with the revision after it", () => {
+    assert.equal(proposalFileName({ proposalNumber: "PR26-027", version: 1 }), "PR26-027.pdf");
+    assert.equal(proposalFileName({ proposalNumber: "PROP-2026-0026", version: 2 }), "PROP-2026-0026-Rev-B.pdf");
+    assert.equal(proposalFileName({ projectName: "30 Golfers Parade", proposalName: "Main build", proposalNumber: "6702-PROP-001", version: 1 }), "30-Golfers-6702-PROP-001.pdf");
   });
 
   // ── §3 quantity rule ────────────────────────────────────────────────────

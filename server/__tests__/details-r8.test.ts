@@ -148,7 +148,7 @@ async function main() {
 
   const A = await createTenant("A");
   try {
-    const project = await storage.createProject({ name: "R8 Project", companyId: A.companyId, ownerId: A.userId, projectSubStatus: "lead_new" } as any);
+    const project = await storage.createProject({ jobNumber: "T101", name: "R8 Project", companyId: A.companyId, ownerId: A.userId, projectSubStatus: "lead_new" } as any);
     const est = await storage.createEstimate({ name: "R8 Estimate", projectId: project.id } as any);
     await storage.seedEstimateChecklist(est.id, A.companyId);
     await storage.setupProjectLabour(project.id, A.companyId);
@@ -225,7 +225,7 @@ async function main() {
       assert.strictEqual(batch.status, 423);
     });
     await test("E1: no labour set up yet + all locked → the bundle still says readOnly (Set up labour off)", async () => {
-      const p2 = await storage.createProject({ name: "R8 Empty", companyId: A.companyId, ownerId: A.userId, projectSubStatus: "lead_new" } as any);
+      const p2 = await storage.createProject({ jobNumber: "T102", name: "R8 Empty", companyId: A.companyId, ownerId: A.userId, projectSubStatus: "lead_new" } as any);
       const e2 = await storage.createEstimate({ name: "Doorway-like", projectId: p2.id } as any);
       await pool.query(`UPDATE estimates SET is_locked = true WHERE id = $1`, [e2.id]);
       const b = await api("GET", `/api/projects/${p2.id}/labour-estimate?include=categories,layout`, A.cookie);

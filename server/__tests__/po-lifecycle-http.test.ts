@@ -121,7 +121,7 @@ async function main() {
   const admin = await login(adminEmail);
 
   try {
-    const project = await storage.createProject({ name: `PO P ${unique}`, companyId, ownerId: adminId, projectStatus: "construction", projectSubStatus: "construction_active" } as any);
+    const project = await storage.createProject({ jobNumber: "T101", name: `PO P ${unique}`, companyId, ownerId: adminId, projectStatus: "construction", projectSubStatus: "construction_active" } as any);
     const agentRole = await makeRole("AI Agent", { "financial.purchase_orders": ["view", "add", "edit"] });
     const agent = await teamMember("agent", agentRole, [project.id]);
 

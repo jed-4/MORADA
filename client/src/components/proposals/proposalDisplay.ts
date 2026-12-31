@@ -1,3 +1,5 @@
+import { documentFileName } from "@shared/documentFileName";
+import { numberWithRevision } from "@shared/documentNumbers";
 import { formatDistanceToNow } from "date-fns";
 
 /**
@@ -57,27 +59,10 @@ export function proposalFileName(input: {
   /** Last resort when there is no project and no name. */
   proposalNumber?: string | null;
 }): string {
-  const head = [input.projectName, input.proposalName]
-    .map((part) => safeFilePart(part))
-    .filter(Boolean)
-    .join(" ");
-  const stem = head || safeFilePart(input.proposalNumber) || "proposal";
-  return `${stem} - ${revisionLabel(input.version)}.pdf`;
-}
-
-/**
- * Trim a name down to something every operating system will accept.
- *
- * Windows refuses \ / : * ? " < > | outright, and a name ending in a dot or a
- * space is silently mangled. Nothing here should be able to produce a file the
- * person then cannot save.
- */
-function safeFilePart(value: string | null | undefined): string {
-  if (!value) return "";
-  return String(value)
-    .replace(/[\\/:*?"<>|]/g, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/[.\s]+$/, "")
-    .slice(0, 80);
+  // A revision keeps its number, so the revision has to be in the name too.
+  return documentFileName({
+    project: input.projectName,
+    number: numberWithRevision(input.proposalNumber, input.version).replace(/ /g, "-") || input.proposalName?.replace(/\s+/g, "-"),
+    type: "PROP",
+  });
 }

@@ -1,3 +1,4 @@
+import { supplierRfqNumber } from "@shared/documentNumbers";
 import { useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import type { MoradaGroupOption } from "@/components/morada-data-table";
@@ -40,7 +41,7 @@ export function RfqPhoneList({ rows, group, childrenOf, onOpen, action, empty }:
           {c.row.name}
           {nested && c.row === c.parent.figures.lowest && c.parent.figures.quoted > 1 && <span className="ml-2 text-xs text-[hsl(var(--mdt-on))]">Lowest</span>}
         </span>
-        {!nested && <span className="block text-xs text-muted-foreground"><span className="whitespace-nowrap tabular-nums">{c.parent.rfq.rfqNumber}</span> · {c.parent.rfq.title}</span>}
+        {!nested && <span className="block text-xs text-muted-foreground"><span className="whitespace-nowrap tabular-nums">{supplierRfqNumber(c.parent.rfq.rfqNumber, c.row.recipient?.letter)}</span> · {c.parent.rfq.title}</span>}
         <span className="mt-0.5 block text-xs text-muted-foreground">{c.row.quote ? `Received ${receivedOn(c.row.quote)}` : chasing(c.row)}</span>
       </button>
       <span className="flex flex-shrink-0 flex-col items-end gap-1">

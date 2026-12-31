@@ -9,7 +9,7 @@ import { extractPONumbers, poNumberKey } from "@shared/poNumber";
 export { extractPONumbers, poNumberKey };
 
 /** Same key worked out in SQL, so a PO can be found by the key of its number. */
-const poNumberKeySql = sql`regexp_replace(regexp_replace(upper(${schema.purchaseOrders.poNumber}), '[^A-Z0-9]', '', 'g'), '^(SPO|SP|PO|SO|LP)([0-9]{4})0*([0-9]+)$', '\\1\\2\\3')`;
+const poNumberKeySql = sql`regexp_replace(regexp_replace(regexp_replace(upper(${schema.purchaseOrders.poNumber}), '[^A-Z0-9]', '', 'g'), '^(SPO|SP|PO|SO|LP)([0-9]{4})0*([0-9]+)$', '\\1\\2\\3'), '^([A-Z]{0,4}[0-9]{2,8}[A-Z]{1,9})0*([0-9]+)$', '\\1\\2')`;
 
 export type SuggestSignals = {
   poNumberExact: boolean;     // PO# extracted from text/filename matches PO.poNumber exactly

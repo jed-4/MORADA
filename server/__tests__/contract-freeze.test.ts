@@ -131,7 +131,7 @@ async function createContext(): Promise<Ctx> {
   const cookie = extractCookie(login.raw);
   assert.ok(cookie, "no session cookie");
 
-  const project = await storage.createProject({
+  const project = await storage.createProject({ jobNumber: "T101",
     name: `Freeze Test Project ${unique}`,
     companyId: company.id,
     ownerId: userId,

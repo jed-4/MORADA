@@ -164,7 +164,7 @@ async function main() {
   const store = await objectImageStore();
 
   try {
-    const project = await storage.createProject({ name: `P ${unique}`, companyId, ownerId: userIds[0], projectStatus: "construction", projectSubStatus: "construction_active" } as any);
+    const project = await storage.createProject({ jobNumber: "T101", name: `P ${unique}`, companyId, ownerId: userIds[0], projectStatus: "construction", projectSubStatus: "construction_active" } as any);
     const [group] = await q(`INSERT INTO product_groups (company_id, name) VALUES ($1, 'Tiles') RETURNING id`, [companyId]);
 
     // An option with `n` images (distinct bytes), stored as real objects.

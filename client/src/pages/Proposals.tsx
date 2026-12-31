@@ -1,3 +1,4 @@
+import { NumberText } from "@/components/documents/DocumentNumber";
 import { useState, useMemo, useEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useLocation, useParams } from "wouter";
@@ -245,12 +246,12 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
         // PROP-2026-0026 and PR26-027 are one sequence, not two alphabets.
         accessorFn: (p) => proposalNumberSortKey(p.proposalNumber),
         cell: ({ row }) => (
-          <span className="text-xs font-mono text-muted-foreground" data-testid={`text-proposal-number-${row.original.id}`}>
+          <NumberText className="text-xs text-muted-foreground" data-testid={`text-proposal-number-${row.original.id}`}>
             {row.original.proposalNumber || "—"}
-          </span>
+          </NumberText>
         ),
         size: 140,
-        meta: { defaultWidth: 140, headerLabel: "Proposal #" } satisfies DataTableColumnMeta,
+        meta: { defaultWidth: 140, minWidth: 136, headerLabel: "Proposal #" } satisfies DataTableColumnMeta,
       },
       {
         id: "name",
@@ -707,7 +708,7 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
                 const project = projects.find((pr) => pr.id === p.projectId);
                 return project ? <ProjectIcon icon={project.icon} color={project.color} className="w-4 h-4" /> : <FileText className="w-4 h-4 text-muted-foreground" />;
               },
-              title: (p) => <span className="truncate">{p.name}</span>,
+              title: (p) => <span className="line-clamp-2 break-words">{p.proposalNumber && <><NumberText>{p.proposalNumber}</NumberText> · </>}{p.name}</span>,
               meta: (p) => (
                 <span className="truncate">
                   {[statusName(shownProposalStatus(p)), revisionLabel(p.version ?? 1), isProjectContext ? null : projects.find((pr) => pr.id === p.projectId)?.name].filter(Boolean).join(" · ")}
