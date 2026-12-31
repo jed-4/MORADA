@@ -207,7 +207,7 @@ export function MoradaScheduleList({
         ))}
         {orders.map((po) => (
           <Link key={po.id} href={`/projects/${invoices.projectId}/purchase-orders/${po.id}`} onClick={(e) => e.stopPropagation()} className={cn(chip, "border-[#E5E2DC] bg-[#FAF8F5] text-[#2C2825] dark:border-border dark:bg-muted/30 dark:text-foreground")} data-testid={`badge-schedule-po-${po.id}`}>
-            <FileText className="h-2.5 w-2.5 flex-shrink-0" /><span className="truncate">{po.poNumber}</span>
+            <FileText className="h-2.5 w-2.5 flex-shrink-0" /><span className="whitespace-nowrap tabular-nums">{po.poNumber}</span>
           </Link>
         ))}
       </span>

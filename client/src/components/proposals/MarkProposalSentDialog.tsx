@@ -1,3 +1,4 @@
+import { proposalFileName } from "@/components/proposals/proposalDisplay";
 import { useEffect, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import {
@@ -34,6 +35,8 @@ interface Props {
   getPdf: (expiryDate?: Date) => Promise<Blob>;
   /** Locked with its PDF stored: that file goes out, so no date can be added here. */
   locked: boolean;
+  /** Names the stored PDF. */
+  projectName?: string | null;
 }
 
 const todayInput = () => format(new Date(), "yyyy-MM-dd");
@@ -48,7 +51,7 @@ const todayInput = () => format(new Date(), "yyyy-MM-dd");
  * PDF is stored and the portal link stays live, so the client can still accept
  * or decline online and the status moves on by itself.
  */
-export function MarkProposalSentDialog({ open, onOpenChange, proposal, pdfReady, getPdf, locked }: Props) {
+export function MarkProposalSentDialog({ open, onOpenChange, proposal, projectName, pdfReady, getPdf, locked }: Props) {
   const { toast } = useToast();
   const [sentOn, setSentOn] = useState(todayInput());
   const [validDays, setValidDays] = useState("");
@@ -89,7 +92,7 @@ export function MarkProposalSentDialog({ open, onOpenChange, proposal, pdfReady,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           pdfBase64,
-          pdfFilename: `${proposal.proposalNumber}.pdf`,
+          pdfFilename: proposalFileName({ projectName, proposalName: proposal.name, version: proposal.version, proposalNumber: proposal.proposalNumber }),
           sentAt: sentAt.toISOString(),
           note: note.trim() || undefined,
           ...(expiresOn ? { expiryDate: expiresOn.toISOString() } : {}),

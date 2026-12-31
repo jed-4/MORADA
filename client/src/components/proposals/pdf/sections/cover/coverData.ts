@@ -1,3 +1,4 @@
+import { numberWithRevision } from "@shared/documentNumbers";
 import type { Proposal, ProposalSection, Project, Contact } from '@shared/schema';
 import { expiryDayLongText } from '@shared/proposalExpiry';
 import { brandRamp, type PdfBrandRamp } from '@/components/pdf/shared/pdfTokens';
@@ -81,7 +82,7 @@ export function coverFacts(args: {
     clientName: str('clientName') || client?.name || '',
     clientEmail: str('clientEmail') || client?.email || '',
     projectAddress: (project as { address?: string | null } | undefined)?.address || project?.location || '',
-    reference: proposal.proposalNumber || '',
+    reference: numberWithRevision(proposal.proposalNumber, proposal.version),
     dateText: formatCoverDate(proposal.createdAt),
     expiryText: expiryDayLongText(proposal.expiryDate),
     price: showPrice

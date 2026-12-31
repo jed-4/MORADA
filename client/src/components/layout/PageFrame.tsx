@@ -12,7 +12,7 @@
  * usePageFrameBare(). Pages draw NO outer border, radius, padding or title of
  * their own: the sheet is the card.
  */
-import { createContext, useContext, useLayoutEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation } from "wouter";
 import { ChevronRight, Menu } from "lucide-react";
@@ -48,6 +48,8 @@ interface FrameState {
   crumbs: PageCrumb[] | null;
   /** Replaces the last default crumb ("Details") with the record's name. */
   title?: string;
+  /** The document's project, for the browser tab when the URL doesn't name one. */
+  project?: string | null;
   bare: boolean;
 }
 
@@ -88,6 +90,15 @@ export function PageFrame({ children, useDefaultCrumbs }: {
   const crumbs = own?.crumbs
     ?? (own?.title && fallback.length ? [...fallback.slice(0, -1), { label: own.title }] : fallback);
   const bare = own?.bare ?? false;
+
+  // Browser tab: "6702-VO-001 · 30 Golfers".
+  const page = crumbs[crumbs.length - 1];
+  const project = location.startsWith("/projects/") ? crumbs[0]?.label : own?.project;
+  const tab = !page || page.pending || !page.label
+    ? "Morada"
+    : [page.label, project && project !== page.label ? project : null].filter(Boolean).join(" · ");
+  useEffect(() => { document.title = tab; }, [tab]);
+  useEffect(() => () => { document.title = "Morada"; }, []);
 
   return (
     <FrameContext.Provider value={ctx}>
@@ -191,15 +202,15 @@ function PageCrumbs({ crumbs, meta, isMobile, slotRef }: {
  * that changes only when its labels do), e.g. [{ label: "All projects",
  * href: "/projects" }, { label: "Proposals" }].
  */
-export function usePageCrumbs(crumbs: PageCrumb[] | null | undefined) {
+export function usePageCrumbs(crumbs: PageCrumb[] | null | undefined, project?: string | null) {
   const ctx = useContext(FrameContext);
   const [location] = useLocation();
   const key = crumbs ? JSON.stringify(crumbs) : "";
   useLayoutEffect(() => {
     if (!ctx || !crumbs) return;
-    ctx.set({ path: location, crumbs, bare: false });
+    ctx.set({ path: location, crumbs, project, bare: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ctx, key, location]);
+  }, [ctx, key, location, project]);
 }
 
 /** Phone only: this page's main action, at the right of the breadcrumb row. */
@@ -220,14 +231,18 @@ export function usePageCrumbMeta(meta: PageCrumbMeta | null | undefined) {
   }, [ctx, key, location]);
 }
 
-/** Names the last crumb of the default breadcrumb (a bill number, a template name). */
-export function usePageTitle(title: string | null | undefined) {
+/**
+ * Names the last crumb of the default breadcrumb (a bill number, a template
+ * name) and the browser tab. `project` adds the job to the tab on pages whose
+ * URL has no project in it.
+ */
+export function usePageTitle(title: string | null | undefined, project?: string | null) {
   const ctx = useContext(FrameContext);
   const [location] = useLocation();
   useLayoutEffect(() => {
     if (!ctx || !title) return;
-    ctx.set({ path: location, crumbs: null, title, bare: false });
-  }, [ctx, title, location]);
+    ctx.set({ path: location, crumbs: null, title, project, bare: false });
+  }, [ctx, title, project, location]);
 }
 
 /** A full-bleed page (PDF / plan viewer): no strip, no sheet. */

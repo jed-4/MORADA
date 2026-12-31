@@ -119,8 +119,8 @@ async function main() {
   const admin = await login(adminEmail);
 
   try {
-    const p1 = await storage.createProject({ name: `P1 ${unique}`, companyId, ownerId: adminId, projectStatus: "construction", projectSubStatus: "construction_active" } as any);
-    const p2 = await storage.createProject({ name: `P2 ${unique}`, companyId, ownerId: adminId, projectStatus: "construction", projectSubStatus: "construction_active" } as any);
+    const p1 = await storage.createProject({ jobNumber: "T101", name: `P1 ${unique}`, companyId, ownerId: adminId, projectStatus: "construction", projectSubStatus: "construction_active" } as any);
+    const p2 = await storage.createProject({ jobNumber: "T102", name: `P2 ${unique}`, companyId, ownerId: adminId, projectStatus: "construction", projectSubStatus: "construction_active" } as any);
 
     const carpenterRole = await makeRole("Carpenter", { "projects.notes": ["view", "add", "edit"], "projects.minutes": ["view"] });
     const pmRole = await makeRole("PM", {

@@ -158,7 +158,7 @@ async function main() {
   const B = await createTenant("B");
 
   // --- Company A's records (the "victim" data B will try to reach) ---
-  const projectA = await storage.createProject({
+  const projectA = await storage.createProject({ jobNumber: "T101",
     name: "Tenant A Project",
     companyId: A.companyId,
     ownerId: A.userId,

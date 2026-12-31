@@ -126,6 +126,7 @@ export function DefectFormDialog({ open, onOpenChange, projectId: projectIdProp 
         locationId: location.id,
         ...(dueDate ? { dueDate: new Date(`${dueDate}T00:00:00`).toISOString() } : {}),
         clientRequestId: crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`,
+        numberRequired: true,
         photos: photos.map((p) => ({ url: p.url, name: p.name, type: p.type, kind: "before" as const })),
       }),
     onSuccess: async (d: any) => {
@@ -146,7 +147,7 @@ export function DefectFormDialog({ open, onOpenChange, projectId: projectIdProp 
     onError: (error: any) => {
       toast({
         title: "Couldn't create the defect",
-        description: error?.payload?.details || error?.payload?.error || error?.message || "Please try again",
+        description: (typeof error?.payload?.details === "string" && error.payload.details) || error?.payload?.error || error?.message || "Please try again",
         variant: "destructive",
       });
     },

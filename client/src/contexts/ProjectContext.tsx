@@ -42,6 +42,7 @@ export function ProjectProvider({ children }: ProjectProviderProps) {
           updatedProject.currentSystemPhase !== currentProject.currentSystemPhase ||
           updatedProject.status !== currentProject.status ||
           updatedProject.name !== currentProject.name ||
+          updatedProject.jobNumber !== currentProject.jobNumber ||
           // Client portal switches: a client's tabs follow them.
           (updatedProject as any).clientDefectAccess !== (currentProject as any).clientDefectAccess ||
           (updatedProject as any).shareHandoverWithClient !== (currentProject as any).shareHandoverWithClient ||

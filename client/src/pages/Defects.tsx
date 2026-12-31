@@ -774,9 +774,9 @@ function StatCard({ label, value, variant, testId, onClick }: StatCardProps) {
   );
 }
 
-const GRID = "grid-cols-[64px_40px_minmax(220px,2fr)_110px_80px_150px_120px_110px_130px_80px_50px_28px]";
+const GRID = "grid-cols-[104px_40px_minmax(220px,2fr)_110px_80px_150px_120px_110px_130px_80px_50px_28px]";
 /** Same, with room for a select tick before the ref. */
-const GRID_SELECT = "grid-cols-[88px_40px_minmax(220px,2fr)_110px_80px_150px_120px_110px_130px_80px_50px_28px]";
+const GRID_SELECT = "grid-cols-[128px_40px_minmax(220px,2fr)_110px_80px_150px_120px_110px_130px_80px_50px_28px]";
 
 /** What can be shown as a picture. Older photos carry no type, so only a type
  *  that says otherwise rules one out. */
@@ -945,7 +945,7 @@ function DefectListTable({
                   />
                 </span>
               )}
-              {defect.ref}
+              <span className="whitespace-nowrap tabular-nums">{defect.ref}</span>
               {defect.clientVisible && (
                 <span
                   title={defect.raisedByClient ? "Reported by the client" : "Visible to the client"}

@@ -1,3 +1,4 @@
+import { NewDocumentNumber, NumberOverrideButton, NumberText } from "@/components/documents/DocumentNumber";
 import { allowanceRows, type ProjectAllowancesResponse } from "@shared/contractedEstimate";
 import { DocumentHeader } from "@/components/detail/DocumentHeader";
 import { ROLE_ACCENT, type SectionRole } from "@/components/detail/DocumentSection";
@@ -360,7 +361,8 @@ function ClientInvoiceDetailInner() {
   const [attachmentsCollapsed, setAttachmentsCollapsed] = useState(true);
   const [termsAndConditions, setTermsAndConditions] = useState<string>("");
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
-  const [invoiceNumberOverride, setInvoiceNumberOverride] = useState(false);
+  // Null = the next number, given when the invoice is saved.
+  const [numberOverride, setNumberOverride] = useState<string | null>(null);
   const [variationsModalOpen, setVariationsModalOpen] = useState(false);
   const [allowancesModalOpen, setAllowancesModalOpen] = useState(false);
   const [selectedAllowanceIds, setSelectedAllowanceIds] = useState<string[]>([]);
@@ -726,21 +728,6 @@ function ClientInvoiceDetailInner() {
     enabled: !!selectedEstimateId,
   });
 
-  // Fetch auto-generated invoice number
-  const { data: nextNumberData } = useQuery<{ invoiceNumber: string }>({
-    queryKey: [`/api/client-invoices/next-number`, selectedProjectId],
-    queryFn: async () => {
-      if (!selectedProjectId) return { invoiceNumber: "" };
-      const res = await fetch(
-        `/api/client-invoices/next-number?projectId=${selectedProjectId}`,
-        { credentials: "include" }
-      );
-      if (!res.ok) return { invoiceNumber: "" };
-      return res.json();
-    },
-    enabled: !!selectedProjectId && !isEditMode,
-  });
-
   // ── form ──────────────────────────────────────────────────────────────────────
   const form = useForm<InvoiceFormData>({
     resolver: zodResolver(invoiceFormSchema),
@@ -859,13 +846,6 @@ function ClientInvoiceDetailInner() {
       }
     }
   }, [projects, isEditMode, form, projectIdFromParams]);
-
-  // Auto-fill invoice number on new invoice
-  useEffect(() => {
-    if (!isEditMode && nextNumberData?.invoiceNumber && !invoiceNumberOverride) {
-      form.setValue("invoiceNumber", nextNumberData.invoiceNumber);
-    }
-  }, [nextNumberData, isEditMode, invoiceNumberOverride, form]);
 
   useEffect(() => {
     if (linkedEstimates.length > 0) {
@@ -1637,7 +1617,6 @@ function ClientInvoiceDetailInner() {
     return {
       allowanceMarginPercent: selectedAllowanceIds.length > 0 ? effectiveAllowanceMargin : allowanceMarginPercent,
       projectId: data.projectId,
-      invoiceNumber: data.invoiceNumber || undefined,
       name: data.name,
       invoiceDate: data.invoiceDate,
       dueDate: data.dueDate,
@@ -1755,6 +1734,7 @@ function ClientInvoiceDetailInner() {
       const invoiceData = {
         ...payload,
         paidAmount: 0,
+        numberOverride: numberOverride?.trim() || undefined,
         balanceAmount: payload.totalAmount,
         status: "draft",
       };
@@ -1770,9 +1750,6 @@ function ClientInvoiceDetailInner() {
     onSuccess: async (inv) => {
       queryClient.invalidateQueries({ queryKey: ["/api/client-invoices"] });
       invalidateProjectClaimQueries();
-      // Refresh the auto-generated number so the next new invoice advances
-      // instead of reusing (and colliding with) the number we just consumed.
-      queryClient.invalidateQueries({ queryKey: ["/api/client-invoices/next-number"] });
       if (user?.id) {
         logActivity({
           projectId: inv.projectId,
@@ -1808,9 +1785,6 @@ function ClientInvoiceDetailInner() {
       }
     },
     onError: (error: Error) => {
-      // A duplicate-number collision means our cached auto-number is stale —
-      // refresh it so the form picks up a fresh number before the user retries.
-      queryClient.invalidateQueries({ queryKey: ["/api/client-invoices/next-number"] });
       toast({ title: "Error", description: error.message || "Failed to create invoice", variant: "destructive" });
     },
   });
@@ -2098,8 +2072,7 @@ function ClientInvoiceDetailInner() {
         invoice: {
           ...payload,
           // A duplicate is a fresh draft: it must not inherit the original's
-          // number, Xero link, payments or approved state.
-          invoiceNumber: undefined,
+          // Xero link, payments or approved state.
           name: `${payload.name} (copy)`,
           status: "draft",
           paidAmount: 0,
@@ -2736,6 +2709,14 @@ function ClientInvoiceDetailInner() {
               <DocumentHeader
                 onBack={handleCancel}
                 title={isEditMode ? form.watch("invoiceNumber") || "Invoice" : "New invoice"}
+                projectName={currentProject?.name}
+                numberAction={isEditMode && invoice?.status === "draft" && !invoice.xeroInvoiceId ? (
+                  <NumberOverrideButton
+                    type="client_invoice" id={invoice.id} number={invoice.invoiceNumber}
+                    invalidate={[["/api/client-invoices"], [`/api/client-invoices/${invoice.id}`]]}
+                    onChanged={(n) => form.setValue("invoiceNumber", n)}
+                  />
+                ) : undefined}
                 status={isEditMode && invoice?.status ? (
                   <StatusBadge
                     status={effectiveInvoiceStatus(invoice as any)}
@@ -3111,66 +3092,14 @@ function ClientInvoiceDetailInner() {
                             </FormItem>
                           )}
                         />
-                        {/* Invoice Number (auto-generated, override optional) */}
-                        <FormField
-                          control={form.control}
-                          name="invoiceNumber"
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel className="h-4 leading-none flex items-center gap-1.5 text-[9px] text-muted-foreground uppercase tracking-wide font-semibold">
-                                Invoice Number
-                                {!isEditMode && (
-                                  <Tooltip>
-                                    <TooltipTrigger asChild>
-                                      <button
-                                        type="button"
-                                        onClick={() => setInvoiceNumberOverride((v) => !v)}
-                                        className="text-muted-foreground hover:text-foreground"
-                                      >
-                                        <Pencil className="w-3 h-3" />
-                                      </button>
-                                    </TooltipTrigger>
-                                    <TooltipContent>
-                                      {invoiceNumberOverride ? "Use auto-generated" : "Override number"}
-                                    </TooltipContent>
-                                  </Tooltip>
-                                )}
-                                {!isEditMode && !invoiceNumberOverride && (
-                                  <Tooltip>
-                                    <TooltipTrigger asChild>
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          queryClient.invalidateQueries({
-                                            queryKey: ["/api/client-invoices/next-number", selectedProjectId],
-                                          });
-                                        }}
-                                        className="text-muted-foreground hover:text-foreground"
-                                      >
-                                        <RefreshCw className="w-3 h-3" />
-                                      </button>
-                                    </TooltipTrigger>
-                                    <TooltipContent>Re-generate number</TooltipContent>
-                                  </Tooltip>
-                                )}
-                              </FormLabel>
-                              <FormControl>
-                                <Input
-                                  {...field}
-                                  readOnly={isEditMode || !invoiceNumberOverride}
-                                  className={cn(
-                                    "h-7 text-[11px]",
-                                    !invoiceNumberOverride && !isEditMode
-                                      ? "text-muted-foreground cursor-default"
-                                      : ""
-                                  )}
-                                  data-testid="input-invoice-number"
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
+                        <div>
+                          <p className="mb-1 h-4 leading-none flex items-center text-[9px] text-muted-foreground uppercase tracking-wide font-semibold">Invoice Number</p>
+                          {!isEditMode ? (
+                            <NewDocumentNumber type="client_invoice" projectId={selectedProjectId} override={numberOverride} onOverride={setNumberOverride} className="text-xs" />
+                          ) : (
+                            <NumberText className="flex h-7 items-center text-xs" data-testid="input-invoice-number">{form.watch("invoiceNumber")}</NumberText>
                           )}
-                        />
+                        </div>
                       </div>
 
                       {/* Invoice Date + Due Date + Type */}
@@ -4261,7 +4190,7 @@ function ClientInvoiceDetailInner() {
                             <TableBody>
                               {getSelectedBills().map((b) => (
                                 <TableRow key={b.id} className="h-9">
-                                  <TableCell className="text-table font-medium py-1">{b.billNumber}</TableCell>
+                                  <TableCell className="text-table font-medium py-1 whitespace-nowrap tabular-nums">{b.billNumber}</TableCell>
                                   <TableCell className="text-table text-muted-foreground py-1">{(b as any).supplierName || "—"}</TableCell>
                                   <TableCell className="text-table text-muted-foreground py-1">{(b as any).billDate ? format(new Date((b as any).billDate), "d MMM yyyy") : "—"}</TableCell>
                                   {xeroPostingCells(lineAccountKey("bill", b.id))}

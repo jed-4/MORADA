@@ -1,5 +1,8 @@
 import type { Express, Request, Response } from "express";
 import { enoteDoneStamp, normaliseIsoDate } from "@shared/enoteDone";
+import { createNumbered, peekNumber, sendNumberingError, takeNumbers } from "./services/documentNumbers";
+import { registerDocumentNumberRoutes } from "./documentNumberRoutes";
+import { jobCode } from "@shared/documentNumbers";
 import {
   applyXeroClientInvoiceState as applyXeroClientInvoiceStateImpl,
   type ApplyArgs as ApplyXeroClientInvoiceArgs,
@@ -6084,9 +6087,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       data.ownerId = user.id;
       data.ownerName = [user.firstName, user.lastName].filter(Boolean).join(" ") || user.email || null;
 
-      const minute = await storage.createMinute(data);
+      const minute = await storage.createMinute(data, companyId);
       res.status(201).json(minute);
     } catch (error) {
+      if (sendNumberingError(res, error)) return;
       res.status(500).json({ error: "Failed to create minute" });
     }
   });
@@ -7964,6 +7968,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: "Project not found" });
       }
       fireProjectChangeWorkflows(projectBefore, project as any, actorFrom(req.user));
+      void afterJobNumberAdded(projectBefore, project);
 
       try {
         const activityUser = req.user as any;
@@ -8557,6 +8562,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  registerDocumentNumberRoutes(app);
+
+  // The project just got its first job number, so what was waiting on one can
+  // have its number: defects reported from site or by the client, and the
+  // draft variations for selections approved over their allowance.
+  async function afterJobNumberAdded(before: any, after: any) {
+    if (jobCode(before?.jobNumber) || !jobCode(after?.jobNumber) || !after?.companyId) return;
+    try {
+      const { numberWaitingDefects } = await import("./services/defects");
+      await numberWaitingDefects(after.companyId, after.id);
+      for (const selection of await storage.getSelections(after.id)) {
+        if (isFinalised(selection.status)) await syncOverAllowanceVariation(selection.id);
+      }
+    } catch (error) {
+      console.error("[job number added] catching up failed:", error);
+    }
+  }
+
   // Job Number Preview API
   app.get("/api/job-numbers/preview", requireAuth, async (req, res) => {
     try {
@@ -8647,7 +8670,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       const updatedProject = await storage.updateProject(req.params.id, updateData);
       if (updatedProject) fireProjectChangeWorkflows(project as any, updatedProject as any, actorFrom(user));
-      
+      void afterJobNumberAdded(project, updatedProject);
+
       // Create phase-specific folder in Google Drive if connected
       try {
         const company = await storage.getCompany(user.companyId);
@@ -9939,10 +9963,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
-      const estimate = await storage.createEstimate(validationResult.data);
+      const estimate = await storage.createEstimate(validationResult.data, { numberOverride: req.body.numberOverride });
       await seedNewEstimateExtras(req, estimate);
       res.status(201).json(estimate);
     } catch (error: any) {
+      if (sendNumberingError(res, error)) return;
       console.error("Error creating estimate:", error.message, error.stack);
       res.status(500).json({ error: "Failed to create estimate", details: error.message });
     }
@@ -10830,6 +10855,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         errors: errors.length > 0 ? errors : undefined,
       });
     } catch (error: any) {
+      if (sendNumberingError(res, error)) return;
       console.error("Error importing full estimate:", error);
       res.status(500).json({ error: error.message || "Failed to import estimate" });
     }
@@ -11889,6 +11915,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (error.message === "Estimate not found") {
         return res.status(404).json({ error: error.message });
       }
+      if (sendNumberingError(res, error)) return;
       res.status(500).json({ error: "Failed to create estimate version" });
     }
   });
@@ -21453,9 +21480,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         ...validationResult.data,
         status: "draft",
         createdBy: creator?.id ?? null,
-      }, viewer));
+      }, viewer), { numberOverride: req.body?.numberOverride });
       res.status(201).json(redactSelectionForViewer(selection, viewer));
     } catch (error) {
+      if (sendNumberingError(res, error)) return;
       res.status(500).json({ error: "Failed to create selection" });
     }
   });
@@ -21473,9 +21501,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const opts = await db.select().from(selectionOptions).where(eq(selectionOptions.selectionId, id));
 
       const newSelId = randomUUID();
-      const [newSel] = await db.insert(selections).values({
+      const newSel = await createNumbered("selection", {
+        companyId: req.user.companyId, projectId: original.projectId,
+      }, async (tx, selectionNumber) => (await tx.insert(selections).values({
         ...original,
         id: newSelId,
+        selectionNumber,
         name: `${original.name} (Copy)`,
         status: "draft",
         portalToken: randomUUID(),
@@ -21496,7 +21527,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         changeRequestReason: null,
         estimateItemId: null,
         sortOrder: (original.sortOrder ?? 0) + 1,
-      }).returning();
+      }).returning())[0]);
 
       if (opts.length > 0) {
         await db.insert(selectionOptions).values(
@@ -21516,6 +21547,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const viewer = await resolveSelectionViewer(req);
       res.json({ selection: redactSelectionForViewer(newSel, viewer), optionCount: opts.length });
     } catch (error) {
+      if (sendNumberingError(res, error)) return;
       console.error("Duplicate selection error:", error);
       res.status(500).json({ error: "Failed to duplicate selection" });
     }
@@ -21584,6 +21616,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const selection = await storage.createSelection(validationResult.data);
       return res.status(201).json({ selection: redactSelectionForViewer(selection, viewer), created: true });
     } catch (error) {
+      if (sendNumberingError(res, error)) return;
       console.error("Error creating selection from estimate item:", error);
       res.status(500).json({ error: "Failed to create selection" });
     }
@@ -21652,9 +21685,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: `Nothing to order: ${Array.from(new Set(skipped.map((s) => s.reason.toLowerCase()))).join(", ")}.`, skipped });
       }
 
-      // Generate PO number
-      const poNumber = await storage.getNextPONumber(req.user.companyId, "main");
-
       // Calculate totals from the pre-markup supplier cost. gstInclusive
       // describes unitCost, so normalise to ex-GST before summing — the old
       // unitTax-based sum double-counted GST for inc-GST options.
@@ -21674,7 +21704,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const poData = {
         companyId: req.user.companyId,
         projectId,
-        poNumber,
         poType: "main" as const,
         supplierId: supplierId ?? null,
         supplierName: supplierName ?? null,
@@ -21687,7 +21716,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         createdById: req.user.id,
       };
 
-      const poValidation = insertPurchaseOrderSchema.safeParse(poData);
+      const poValidation = insertPurchaseOrderSchema.omit({ poNumber: true }).safeParse(poData);
       if (!poValidation.success) {
         return res.status(400).json({ error: "PO validation failed", details: fromZodError(poValidation.error).toString() });
       }
@@ -21739,6 +21768,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         skipped,
       });
     } catch (error) {
+      if (sendNumberingError(res, error)) return;
       console.error("Error creating PO from selections:", error);
       res.status(500).json({ error: "Failed to create purchase order from selections" });
     }
@@ -24469,20 +24499,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const badLine = await foreignLineReference(nestedItems ?? [], companyId);
       if (badLine) return res.status(400).json({ error: badLine });
 
-      // Numbering comes from Settings (rfqPrefix/rfqStartNumber — previously
-      // dead config while the generator used the project name) off a monotonic
-      // per-company counter. Company-scoped rather than per-project because an
-      // RFQ number identifies a document sent to a supplier, and the registry
-      // spans projects. The counter never goes backwards, so deleting an RFQ
-      // does not free its number the way the old count-based scheme did.
-      const generateRfqNumber = async (): Promise<string> => {
-        const config = await storage.getSystemConfiguration(companyId).catch(() => undefined);
-        const prefix = (config as any)?.rfqPrefix || "RFQ-";
-        const startNumber = (config as any)?.rfqStartNumber ?? 1;
-        const seq = await storage.allocateRfqNumber(companyId, startNumber);
-        return `${prefix}${String(seq).padStart(3, "0")}`;
-      };
-
       const callerName =
         `${req.user!.firstName || ''} ${req.user!.lastName || ''}`.trim() || req.user!.email || 'Unknown';
 
@@ -24525,27 +24541,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         status: 'draft' as const,
       };
 
-      let rfq;
-      for (let attempt = 0; ; attempt++) {
-        const rfqNumber = await generateRfqNumber();
-        // Assigned to a local first: rfqNumber is omitted from InsertRfq (the
-        // server owns it), so passing the literal inline trips TS's excess
-        // property check.
-        const payload = { ...baseData, rfqNumber };
-        try {
-          rfq = await storage.createRFQ(payload);
-          break;
-        } catch (err: any) {
-          // The counter makes collisions impossible for RFQs created after this
-          // change, but legacy rows carry project-name-derived numbers that
-          // could coincide with a generated one. Retry claims the next number.
-          if (err?.code === "23505" && attempt < 3) continue;
-          if (err?.code === "23505") {
-            return res.status(409).json({ error: `RFQ number ${rfqNumber} is already in use` });
-          }
-          throw err;
-        }
-      }
+      const rfq = await storage.createRFQ(baseData, { numberOverride: req.body?.numberOverride });
 
       // The supplier RFQs under it. The new create page sends them whole;
       // older callers still send the supplierIds/supplierNames pair. Deduped by
@@ -24586,6 +24582,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const created = (await storage.getRFQ(rfq!.id)) ?? rfq;
       res.status(201).json(created);
     } catch (error: any) {
+      if (sendNumberingError(res, error)) return;
       console.error("Error creating RFQ:", error);
       res.status(500).json({ error: "Failed to create RFQ", details: error.message });
     }
@@ -24964,6 +24961,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // link is emailed to a supplier and lives for weeks.
       const baseUrl = rfqBaseUrl(req);
 
+      const { supplierRfqNumber } = await import("@shared/documentNumbers");
+
       const sent: string[] = [];
       const failed: { supplierName: string; error: string }[] = [];
       const skipped: { supplierName: string; reason: string }[] = [];
@@ -25017,7 +25016,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
               context: { type: "rfq", id: rfq.id, companyId: (req.user as any)?.companyId ?? null },
               attachments: pdf
                 ? [{
-                    filename: parsed.data.pdfFilename || documentFileName({ number: rfq.rfqNumber, type: "RFQ" }),
+                    filename: documentFileName({ project: project?.name, number: supplierRfqNumber(rfq.rfqNumber, recipient.letter), type: "RFQ" }),
                     content: pdf,
                     mimeType: "application/pdf",
                   }]
@@ -25553,7 +25552,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const option = leading ? await storage.getSelectionOption(leading) : null;
 
       const related = (await db.select().from(schema.variations).where(eq(schema.variations.relatedTo, sel.id)))
-        .filter((v) => String(v.variationNumber || "").startsWith("SEL-OA-"));
+        .filter((v) => v.source === "over_allowance" || String(v.variationNumber || "").startsWith("SEL-OA-"));
       const draft = related.find((v) => v.status === "draft");
       const live = related.find((v) => !["draft", "rejected", "declined", "void", "cancelled"].includes(String(v.status).toLowerCase()));
       if (live) return live.variationNumber;
@@ -25575,7 +25574,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (draft) await storage.updateVariation(draft.id, payload as any);
         else await storage.createVariation({
           projectId: sel.projectId,
-          variationNumber: `SEL-OA-${Date.now().toString(36).toUpperCase()}`,
+          source: "over_allowance",
           status: "draft",
           relatedTo: sel.id,
           ...payload,
@@ -26327,6 +26326,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       return {
         rfqId: recipient.rfqId,
         recipientId: recipient.id,
+        letter: recipient.letter,
         supplierEmail: recipient.supplierEmail,
         supplierName: recipient.supplierName,
         expiresAt: recipient.portalTokenExpiresAt,
@@ -26395,7 +26395,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json({
         rfq: {
           id: rfq.id,
-          rfqNumber: rfq.rfqNumber,
+          // Their own number: 6702-RFQ-001-A.
+          rfqNumber: portal.letter ? `${rfq.rfqNumber}-${portal.letter}` : rfq.rfqNumber,
           title: rfq.title,
           description: rfq.description,
           scope: rfq.scope,
@@ -26577,10 +26578,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         validationResult.data,
         req.user!.companyId!,
         req.user!.id,
-        `${req.user!.firstName || ""} ${req.user!.lastName || ""}`.trim() || req.user!.email || "Unknown"
+        `${req.user!.firstName || ""} ${req.user!.lastName || ""}`.trim() || req.user!.email || "Unknown",
+        { numberOverride: req.body?.numberOverride },
       );
       res.status(201).json(rfi);
     } catch (error: any) {
+      if (sendNumberingError(res, error)) return;
       console.error("Error creating RFI:", error);
       res.status(500).json({ error: "Failed to create RFI", details: error.message });
     }
@@ -26920,7 +26923,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!companyId) {
         return res.status(400).json({ error: "No company associated with current user" });
       }
-      const billNumber = await storage.getNextBillNumber(companyId);
+      // For showing on the form only. The real one is given when the bill is saved.
+      const billNumber = await peekNumber("bill", companyId);
       res.json({ billNumber });
     } catch (error) {
       res.status(500).json({ error: "Failed to get next bill number" });
@@ -26952,37 +26956,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Bill numbers are unique per company (bills_company_bill_number_unique), but
-  // getNextBillNumber allocates by reading the current max and adding one, with
-  // no lock — and the client caches the number it was handed when the form
-  // opened. So two tabs, a second bill created without reloading, or two people
-  // saving at once all land on the same number, and Postgres rejects the second
-  // one. That surfaced as an opaque "500: Failed to create bill" with no hint
-  // that the number was the problem. Allocate a fresh number and retry instead.
-  const isDuplicateBillNumber = (err: any): boolean => {
-    if (err?.code !== "23505") return false;
-    const haystack = `${err?.constraint ?? ""} ${err?.detail ?? ""} ${err?.message ?? ""}`;
-    return /bill_number/i.test(haystack);
-  };
-
   /** Object paths already attached to a bill (older rows hold plain strings). */
   const billAttachmentPaths = (bill: { attachmentUrls?: unknown }): string[] =>
     (Array.isArray(bill.attachmentUrls) ? bill.attachmentUrls : [])
       .map((a: any) => (typeof a === "string" ? a : a?.objectPath))
       .filter((p: unknown): p is string => typeof p === "string");
-
-  const createBillRetryingNumber = async (data: any, companyId: string | null | undefined) => {
-    try {
-      return await storage.createBill(data);
-    } catch (err) {
-      if (!isDuplicateBillNumber(err) || !companyId) throw err;
-      const freshNumber = await storage.getNextBillNumber(companyId);
-      console.warn(
-        `[bills] bill number ${data?.billNumber} was already taken — reallocated ${freshNumber}`,
-      );
-      return await storage.createBill({ ...data, billNumber: freshNumber });
-    }
-  };
 
   app.post("/api/bills", requireAuth, requirePermission("financial.bills", "add"), async (req, res) => {
     try {
@@ -26999,14 +26977,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (!(await enforceProjectCompany(req, res, billData.projectId, "Project not found"))) return;
       }
 
-      // The bill number is the server's to assign, never the client's. The form
-      // fetches /api/bills/next-number once and caches it for the session
-      // (staleTime: Infinity), so the second bill created in a tab sent back a
-      // number that had already been used — and the unique index rejected it.
-      // The old condition only regenerated when the number was missing or looked
-      // like a timestamp fallback, so a stale sequential number went straight to
-      // the database. Allocate fresh on every create; the client shows whatever
-      // comes back.
+      // The bill number is given when the bill is saved, never the one the
+      // form showed. A typed-in number arrives as numberOverride.
+      delete billData.billNumber;
       if (!billData.companyId) {
         return res.status(400).json({ error: "No company associated with current user" });
       }
@@ -27059,10 +27032,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (bareReceiptLine) billData.taxMode = "inclusive";
       }
 
-      const requestedBillNumber = billData.billNumber;
-      billData.billNumber = await storage.getNextBillNumber(billData.companyId);
-
-      const validationResult = insertBillSchema.safeParse(billData);
+      const validationResult = insertBillSchema.omit({ billNumber: true }).safeParse(billData);
       if (validationResult.success && validationResult.data.matchedSitePOId
         && !await verifyPOOwnership(validationResult.data.matchedSitePOId, billData.companyId)) {
         return res.status(404).json({ error: "Purchase order not found" });
@@ -27078,22 +27048,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
         validationResult.data.roundingCents = clampRoundingCents(validationResult.data.roundingCents);
       }
 
-      // Still retried: getNextBillNumber reads the max and adds one with no
-      // lock, so two simultaneous creates can still be handed the same number.
       let bill: schema.Bill;
       try {
-        bill = await createBillRetryingNumber(
-          requestedId ? { ...validationResult.data, id: requestedId } : validationResult.data,
-          billData.companyId,
+        bill = await storage.createBill(
+          requestedId ? { ...validationResult.data, id: requestedId } as any : validationResult.data,
+          { numberOverride: req.body?.numberOverride },
         );
       } catch (err) {
         if (isIdClash(err, "bills") && (await replay())) return;
         throw err;
-      }
-      if (requestedBillNumber && requestedBillNumber !== bill.billNumber) {
-        console.log(
-          `[bills/create] client asked for ${requestedBillNumber}; assigned ${bill.billNumber}`,
-        );
       }
 
       // Receipt flow: if an objectPath was provided, attach the photo inline
@@ -27150,6 +27113,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.status(201).json(createdResponseBill);
     } catch (error) {
+      if (sendNumberingError(res, error)) return;
       console.error("Error creating bill:", error);
       res.status(500).json({ error: "Failed to create bill" });
     }
@@ -27166,6 +27130,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       // Linking recomputes the PO's status, so a foreign id would rewrite
       // another company's PO.
+      // The number is only changed through PATCH /api/document-numbers, on a draft.
+      delete (validationResult.data as any).billNumber;
       const linkedPOId = validationResult.data.matchedSitePOId;
       if (linkedPOId && !await verifyPOOwnership(linkedPOId, (req as any).user?.companyId)) {
         return res.status(404).json({ error: "Purchase order not found" });
@@ -27496,9 +27462,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // getOwnedBill guarantees req.user.companyId; older bills may predate companyId.
       const duplicateCompanyId = (originalBill as any).companyId ?? (req as any).user?.companyId;
-      const newBillNumber = await storage.getNextBillNumber(duplicateCompanyId);
-      const newBill = await createBillRetryingNumber({
-        billNumber: newBillNumber,
+      const newBill = await storage.createBill({
         companyId: duplicateCompanyId,
         projectId: originalBill.projectId,
         supplierId: originalBill.supplierId,
@@ -27521,7 +27485,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         sendToXero: false,
         attachmentUrls: [],
         createdById: req.user!.id,
-      }, duplicateCompanyId);
+      } as any);
 
       const lineItems = await storage.getBillLineItems(req.params.id);
       for (const item of lineItems) {
@@ -27546,6 +27510,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.status(201).json(newBill);
     } catch (error) {
+      if (sendNumberingError(res, error)) return;
       console.error("Error duplicating bill:", error);
       res.status(500).json({ error: "Failed to duplicate bill" });
     }
@@ -28845,8 +28810,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     approvedDate: true,
     supersedesVariationId: true,
   } as const;
-  const createVariationSchema = insertVariationSchema.omit(VARIATION_GUARDED_FIELDS);
-  const updateVariationSchema = insertVariationSchema.partial().omit(VARIATION_GUARDED_FIELDS);
+  // The number is given when the variation is saved, and only ever changed
+  // through PATCH /api/document-numbers (on a draft).
+  const createVariationSchema = insertVariationSchema.omit({ ...VARIATION_GUARDED_FIELDS, variationNumber: true });
+  const updateVariationSchema = insertVariationSchema.partial().omit({ ...VARIATION_GUARDED_FIELDS, variationNumber: true });
 
   // Shared status-change payload for every door that flips a variation's
   // status (single PATCH, bulk-status): stamps approval metadata on the
@@ -28877,25 +28844,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
     const { invoiceVariations: ivTbl } = await import("@shared/schema");
     const rows = await db.select({ id: ivTbl.id }).from(ivTbl).where(eq(ivTbl.variationId, variationId));
     return rows.length;
-  };
-
-  // Next number in a project's variation sequence. Numbering comes from
-  // Settings (variationPrefix/variationStartNumber) with a per-project
-  // max-existing-suffix + 1, so deleting a variation never reuses its number.
-  // `bump` is the retry offset when a concurrent create wins the unique index.
-  const nextVariationNumber = async (projectId: string, bump: number): Promise<string> => {
-    const project = await storage.getProject(projectId).catch(() => undefined);
-    const config = await storage.getSystemConfiguration((project as any)?.companyId).catch(() => undefined);
-    const prefix = (config as any)?.variationPrefix || "VAR-";
-    const startNumber = (config as any)?.variationStartNumber ?? 1;
-    const existing = await storage.getVariations(projectId);
-    let maxSeen = 0;
-    for (const v of existing) {
-      const m = /(\d+)\s*$/.exec((v as any).variationNumber || "");
-      if (m) maxSeen = Math.max(maxSeen, parseInt(m[1], 10));
-    }
-    const seq = Math.max(startNumber, maxSeen + 1) + bump;
-    return `${prefix}${String(seq).padStart(3, "0")}`;
   };
 
   // Recompute and persist a variation's money totals from its stored
@@ -29217,16 +29165,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // The target project must belong to the caller's company.
       if (!(await enforceProjectCompany(req, res, validationResult.data.projectId, "Project not found"))) return;
 
-      // Generate variation number if not provided. Numbering comes from
-      // Settings (variationPrefix/variationStartNumber — previously dead
-      // config while the generator used a random prefix) with a per-project
-      // sequence of max-existing-suffix + 1, so deleting a variation never
-      // reuses its number the way the old count-based scheme did.
-      const providedNumber = validationResult.data.variationNumber;
-      const autoNumber = !providedNumber || providedNumber === "Auto-generated";
-      const generateVariationNumber = (bump: number) =>
-        nextVariationNumber(validationResult.data.projectId, bump);
-
       // Seed Global Markup from the company default when none was set (checked
       // on the raw body — a blank field arrives as null). A typed 0 stays 0.
       if (req.body.globalMarkupPercent === undefined || req.body.globalMarkupPercent === null) {
@@ -29246,24 +29184,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         paidAmount: 0,
         balanceAmount: 0,
       };
-      let variation;
-      for (let attempt = 0; ; attempt++) {
-        const variationNumber = autoNumber ? await generateVariationNumber(attempt) : providedNumber;
-        try {
-          variation = await storage.createVariation({ ...baseData, variationNumber });
-          break;
-        } catch (err: any) {
-          // Unique (project_id, variation_number) index: a concurrent create
-          // can win the race — regenerate with the next number and retry.
-          if (err?.code === "23505" && autoNumber && attempt < 2) continue;
-          if (err?.code === "23505") {
-            return res.status(409).json({ error: `Variation number ${variationNumber} is already in use on this project` });
-          }
-          throw err;
-        }
-      }
+      const variation = await storage.createVariation(baseData, { numberOverride: req.body?.numberOverride });
       res.status(201).json(variation);
     } catch (error) {
+      if (sendNumberingError(res, error)) return;
       res.status(500).json({ error: "Failed to create variation" });
     }
   });
@@ -29305,42 +29229,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
         await import("@shared/schema");
 
       const src = source as any;
-      let created: any;
-      for (let attempt = 0; ; attempt++) {
-        const variationNumber = await nextVariationNumber(src.projectId, attempt);
-        try {
-          created = await storage.createVariation({
-            projectId: src.projectId,
-            variationNumber,
-            name: src.name,
-            introductionText: src.introductionText,
-            closingText: src.closingText,
-            approvalDeadline: src.approvalDeadline,
-            daysChanged: src.daysChanged ?? 0,
-            updatesSchedule: src.updatesSchedule ?? true,
-            relatedTo: src.relatedTo,
-            termsAndConditions: src.termsAndConditions,
-            attachments: src.attachments ?? [],
-            globalMarkupPercent: src.globalMarkupPercent ?? 0,
-            pdfColumns: src.pdfColumns,
-            status: "draft",
-            createdById: req.user?.id ?? null,
-            supersedesVariationId: src.id,
-            // Totals are recomputed below once the lines are in place.
-            subtotal: 0,
-            gstAmount: 0,
-            totalAmount: 0,
-            paidAmount: 0,
-            balanceAmount: 0,
-          } as any);
-          break;
-        } catch (err: any) {
-          // Unique (project_id, variation_number): a concurrent create can win
-          // the race — take the next number and try again.
-          if (err?.code === "23505" && attempt < 2) continue;
-          throw err;
-        }
-      }
+      const created: any = await storage.createVariation({
+        projectId: src.projectId,
+        name: src.name,
+        introductionText: src.introductionText,
+        closingText: src.closingText,
+        approvalDeadline: src.approvalDeadline,
+        daysChanged: src.daysChanged ?? 0,
+        updatesSchedule: src.updatesSchedule ?? true,
+        relatedTo: src.relatedTo,
+        termsAndConditions: src.termsAndConditions,
+        attachments: src.attachments ?? [],
+        globalMarkupPercent: src.globalMarkupPercent ?? 0,
+        pdfColumns: src.pdfColumns,
+        status: "draft",
+        createdById: req.user?.id ?? null,
+        supersedesVariationId: src.id,
+        // Totals are recomputed below once the lines are in place.
+        subtotal: 0,
+        gstAmount: 0,
+        totalAmount: 0,
+        paidAmount: 0,
+        balanceAmount: 0,
+      } as any);
 
       const sourceItems = await storage.getVariationItems(src.id);
       if (sourceItems.length > 0) {
@@ -29401,6 +29312,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         movedTimesheets,
       });
     } catch (error) {
+      if (sendNumberingError(res, error)) return;
       console.error("Error duplicating variation:", error);
       res.status(500).json({ error: "Failed to duplicate variation" });
     }
@@ -31080,9 +30992,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (poType !== "main" && poType !== "site") {
         return res.status(400).json({ error: "Invalid PO type. Must be 'main' or 'site'" });
       }
-      const poNumber = await storage.getNextPONumber(req.user.companyId, poType);
+      // For showing only, and per project now, so a project is needed.
+      const projectId = typeof req.query.projectId === "string" ? req.query.projectId : null;
+      if (!projectId) return res.json({ poNumber: null });
+      const poNumber = await peekNumber(poType === "site" ? "site_po" : "purchase_order", req.user.companyId, projectId);
       res.json({ poNumber });
     } catch (error) {
+      if (sendNumberingError(res, error)) return;
       console.error("Failed to get next PO number:", error);
       res.status(500).json({ error: "Failed to get next PO number" });
     }
@@ -31095,9 +31011,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(401).json({ error: "Not authenticated" });
       }
 
-      // Auto-generate PO number if not provided
       const poType = req.body.type || req.body.poType || "main";
-      const poNumber = req.body.poNumber || await storage.getNextPONumber(req.user.companyId, poType);
 
       // projectId is required - if not provided, return an error
       if (!req.body.projectId) {
@@ -31145,7 +31059,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const poData: any = {
         ...req.body,
-        poNumber,
         poType,
         status: "draft",
         companyId: req.user.companyId,
@@ -31183,19 +31096,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
         poData.supplierId = null;
       }
 
-      const validationResult = insertPurchaseOrderSchema.safeParse(poData);
+      const validationResult = insertPurchaseOrderSchema.omit({ poNumber: true }).safeParse(poData);
 
       if (!validationResult.success) {
-        return res.status(400).json({ 
-          error: "Validation failed", 
-          details: fromZodError(validationResult.error).toString() 
+        return res.status(400).json({
+          error: "Validation failed",
+          details: fromZodError(validationResult.error).toString()
         });
       }
 
       const badRef = await firstForeignPOReference(validationResult.data, req.user.companyId);
       if (badRef) return res.status(400).json({ error: `Invalid ${badRef}` });
 
-      const po = await storage.createPurchaseOrder(validationResult.data);
+      // A site PO goes straight to the supplier, so its number is never typed in.
+      const po = await storage.createPurchaseOrder(validationResult.data, {
+        numberOverride: poType === "site" ? null : req.body?.numberOverride,
+      });
 
       // A site PO carries one line: what was bought, against its cost code,
       // for the amount entered. The header's subtotal / GST then come from
@@ -31222,6 +31138,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       res.status(201).json(po);
     } catch (error) {
+      if (sendNumberingError(res, error)) return;
       console.error("Failed to create purchase order:", error);
       res.status(500).json({ error: "Failed to create purchase order" });
     }
@@ -31574,15 +31491,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const existingItems = await storage.getPurchaseOrderItems(req.params.id);
-      const newPoNumber = await storage.getNextPONumber(req.user.companyId, existingPo.poType);
-
       const newPo = await storage.createPurchaseOrder({
         companyId: existingPo.companyId,
         projectId: existingPo.projectId,
         supplierId: existingPo.supplierId,
         // Carry over the team-member subcontractor link too, otherwise a duplicated PO loses its supplier.
         supplierUserId: (existingPo as any).supplierUserId ?? null,
-        poNumber: newPoNumber,
         title: existingPo.title ? `${existingPo.title} (Copy)` : "Copy",
         description: existingPo.description,
         status: "draft",
@@ -32867,8 +32781,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!loaded) return;
       const { timesheets, subUser, profileRate } = loaded;
 
-      const poNumber = await storage.getNextPONumber(req.user.companyId, "main");
-
       // Only the jobs these timesheets actually touch, fetched by id and checked
       // against the caller's company.
       //
@@ -32890,7 +32802,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const po = await storage.createPurchaseOrder({
         companyId: req.user.companyId,
         projectId,
-        poNumber,
         poType: "main",
         supplierId: supplierId || null,
         // Link the subcontractor team member as the supplier. Only the NAME was
@@ -32909,7 +32820,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         ...headerTotals,
         status: "draft",
         createdById: req.user.id,
-      });
+      }, { subPo: true });
 
       for (const item of lineItems) {
         await storage.createPurchaseOrderItem({
@@ -32928,6 +32839,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const updatedPo = await storage.getPurchaseOrder(po.id);
       res.status(201).json(updatedPo);
     } catch (error: any) {
+      if (sendNumberingError(res, error)) return;
       console.error("Failed to generate PO from timesheets:", error);
       res.status(500).json({ error: "Failed to generate purchase order", details: error.message });
     }
@@ -33057,45 +32969,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Resolve a project's "job number" used as the client-invoice prefix.
-  const getProjectJobNumber = (project: any): string | null =>
-    project?.constructionNumber || project?.preConstructionNumber || project?.leadNumber || project?.jobNumber || null;
-
-  // Generate the next "<jobNum>-CI-NN" number. invoice_number is unique PER
-  // COMPANY, so we check every invoice sharing the prefix within the company
-  // (across all its projects), derive the next sequence from the HIGHEST
-  // existing number (not a count, so deletions can't cause a repeat) and skip
-  // any number already taken.
-  const generateNextJobCiNumber = async (jobNum: string, companyId: string): Promise<string> => {
-    const ciPrefix = `${jobNum}-CI-`;
-    const existing = await storage.getClientInvoiceNumbersByPrefix(ciPrefix, companyId);
-    const taken = new Set(existing);
-    let maxSeq = 0;
-    for (const num of existing) {
-      const n = parseInt(num.slice(ciPrefix.length), 10);
-      if (!Number.isNaN(n) && n > maxSeq) maxSeq = n;
-    }
-    let next = maxSeq + 1;
-    let candidate = `${ciPrefix}${String(next).padStart(2, '0')}`;
-    while (taken.has(candidate)) {
-      next += 1;
-      candidate = `${ciPrefix}${String(next).padStart(2, '0')}`;
-    }
-    return candidate;
-  };
-
-  // Only auto-heal collisions on the invoice_number unique constraint.
-  // Matches both the current per-company composite constraint and the legacy
-  // global one (in case a not-yet-migrated database still has it).
-  const isInvoiceNumberConflict = (error: any): boolean => {
-    const msg = String(error?.message || "");
-    return error?.constraint === "client_invoices_company_invoice_number_unique"
-      || msg.includes("client_invoices_company_invoice_number_unique")
-      || error?.constraint === "client_invoices_invoice_number_unique"
-      || msg.includes("client_invoices_invoice_number_unique");
-  };
-
-  // Auto-generate next invoice number for a project — must be before /:id route
+  // The next invoice number for a project, for showing on the form only: the
+  // real one is given when the invoice is saved. Must be before the /:id route.
   app.get("/api/client-invoices/next-number", requireAuth, requireTeamPermission("projects.invoices", "add"), async (req, res) => {
     try {
       const { projectId } = req.query;
@@ -33107,18 +32982,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!project) {
         return res.status(404).json({ error: "Project not found" });
       }
-      const jobNum = getProjectJobNumber(project);
-      const companyId = (project as any).companyId;
-      let invoiceNumber: string;
-      if (jobNum) {
-        invoiceNumber = await generateNextJobCiNumber(jobNum, companyId);
-      } else {
-        const prefix = (project as any).clientInvoicePrefix || "INV-";
-        const startNumber = (project as any).clientInvoiceStartNumber || 1000;
-        invoiceNumber = await storage.getNextClientInvoiceNumber(prefix, startNumber, companyId);
-      }
+      const invoiceNumber = await peekNumber("client_invoice", (project as any).companyId, project.id);
       res.json({ invoiceNumber });
     } catch (error) {
+      if (sendNumberingError(res, error)) return;
       res.status(500).json({ error: "Failed to generate invoice number" });
     }
   });
@@ -33219,34 +33086,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // so no server-side cap is enforced here — the remaining-% figure shown
       // in the UI is informational only.
 
-      // Create with self-healing on invoice_number collisions: a stale client
-      // number or a concurrent create can race for the same auto number, so if
-      // the number was auto-generated (matches "<jobNum>-CI-NN") we regenerate a
-      // globally-free number and retry instead of failing the request.
-      let payload = data;
-      let invoice;
-      for (let attempt = 0; ; attempt++) {
-        try {
-          invoice = await storage.createClientInvoice(payload);
-          break;
-        } catch (error: any) {
-          if (!isInvoiceNumberConflict(error) || attempt >= 5) throw error;
-          const project = await storage.getProject((payload as any).projectId);
-          const jobNum = getProjectJobNumber(project);
-          const ciPrefix = jobNum ? `${jobNum}-CI-` : null;
-          // Only auto-heal auto-generated numbers; a manually entered number that
-          // collides surfaces a clear 409 so the user can choose another.
-          if (!ciPrefix || !(payload as any).invoiceNumber?.startsWith(ciPrefix)) throw error;
-          payload = { ...payload, invoiceNumber: await generateNextJobCiNumber(jobNum!, (project as any).companyId) };
-        }
-      }
+      // The number the form showed is only a preview; a typed-in one arrives as numberOverride.
+      const invoice = await storage.createClientInvoice(
+        { ...data, invoiceNumber: null }, { numberOverride: req.body?.numberOverride });
       res.status(201).json(invoice);
     } catch (error: any) {
-      if (isInvoiceNumberConflict(error)) {
-        return res.status(409).json({
-          error: `Invoice number "${(req.body as any)?.invoiceNumber ?? ""}" is already in use. Please pick a different number and try again.`,
-        });
-      }
+      if (sendNumberingError(res, error)) return;
       console.error("Failed to create client invoice:", error);
       res.status(500).json({ error: "Failed to create client invoice" });
     }
@@ -33341,6 +33186,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (priceCents != null) (data as any).lockedContractPrice = priceCents;
       }
 
+      // Only changed through PATCH /api/document-numbers, on a draft.
+      delete (data as any).invoiceNumber;
       const invoice = await storage.updateClientInvoice(req.params.id, data);
       if (!invoice) {
         return res.status(404).json({ error: "Client invoice not found" });
@@ -33411,17 +33258,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const original = await getOwnedClientInvoice(req, res, req.params.id, "Client invoice not found");
       if (!original) return;
 
-      const project = await storage.getProject((original as any).projectId);
-      const jobNum = getProjectJobNumber(project);
-      const dupCompanyId = (project as any)?.companyId;
-
-      const nextNumber = async (): Promise<string> => {
-        if (jobNum) return generateNextJobCiNumber(jobNum, dupCompanyId);
-        const prefix = (project as any)?.clientInvoicePrefix || "INV-";
-        const startNumber = (project as any)?.clientInvoiceStartNumber || 1000;
-        return storage.getNextClientInvoiceNumber(prefix, startNumber, dupCompanyId);
-      };
-
       const basePayload: any = {
         projectId: (original as any).projectId,
         companyId: (original as any).companyId,
@@ -33451,16 +33287,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         lineBreakdown: (original as any).lineBreakdown,
       };
 
-      // Self-heal number collisions like the create route.
-      let copy;
-      for (let attempt = 0; ; attempt++) {
-        try {
-          copy = await storage.createClientInvoice({ ...basePayload, invoiceNumber: await nextNumber() });
-          break;
-        } catch (error: any) {
-          if (!isInvoiceNumberConflict(error) || attempt >= 5) throw error;
-        }
-      }
+      const copy = await storage.createClientInvoice(basePayload);
 
       // Copy children: custom line items + all junction links.
       const items = await storage.getClientInvoiceItems((original as any).id);
@@ -33788,29 +33615,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!(await checkInvoiceAllowancesFinalised(res, (children.allowances ?? []).map((a: any) => a.estimateItemId)))) return;
       if (!(await checkInvoiceSelectionsApproved(res, data.projectId, children.selections))) return;
 
-      // Same self-healing invoice-number retry as the plain create route.
-      let payload = data;
-      let invoice;
-      for (let attempt = 0; ; attempt++) {
-        try {
-          invoice = await storage.createClientInvoiceFull(payload, children);
-          break;
-        } catch (error: any) {
-          if (!isInvoiceNumberConflict(error) || attempt >= 5) throw error;
-          const project = await storage.getProject((payload as any).projectId);
-          const jobNum = getProjectJobNumber(project);
-          const ciPrefix = jobNum ? `${jobNum}-CI-` : null;
-          if (!ciPrefix || !(payload as any).invoiceNumber?.startsWith(ciPrefix)) throw error;
-          payload = { ...payload, invoiceNumber: await generateNextJobCiNumber(jobNum!, (project as any).companyId) };
-        }
-      }
+      const invoice = await storage.createClientInvoiceFull(
+        { ...data, invoiceNumber: null }, children, { numberOverride: invoiceBody?.numberOverride });
       res.status(201).json(invoice);
     } catch (error: any) {
-      if (isInvoiceNumberConflict(error)) {
-        return res.status(409).json({
-          error: `Invoice number "${(req.body as any)?.invoice?.invoiceNumber ?? ""}" is already in use. Please pick a different number and try again.`,
-        });
-      }
+      if (sendNumberingError(res, error)) return;
       // A business-rule refusal, not a server fault — 409, with the message the
       // user needs (which lines, and what to do about it).
       if (error instanceof ClaimOverBillingError) {
@@ -33865,17 +33674,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (priceCents != null) (data as any).lockedContractPrice = priceCents;
       }
 
+      // Only changed through PATCH /api/document-numbers, on a draft.
+      delete (data as any).invoiceNumber;
       const invoice = await storage.updateClientInvoiceFull(req.params.id, data, children);
       if (!invoice) {
         return res.status(404).json({ error: "Client invoice not found" });
       }
       res.json(invoice);
     } catch (error: any) {
-      if (isInvoiceNumberConflict(error)) {
-        return res.status(409).json({
-          error: `Invoice number "${(req.body as any)?.invoice?.invoiceNumber ?? ""}" is already in use. Please pick a different number and try again.`,
-        });
-      }
       if (error instanceof ClaimOverBillingError) {
         return res.status(409).json({ error: error.message, overClaims: error.overClaims });
       }
@@ -34723,14 +34529,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/proposals", async (req, res) => {
     try {
-      const validationResult = insertProposalSchema.safeParse(req.body);
+      const validationResult = insertProposalSchema.omit({ proposalNumber: true }).safeParse(req.body);
       if (!validationResult.success) {
         return res.status(400).json({ 
           error: "Validation failed", 
           details: fromZodError(validationResult.error).toString() 
         });
       }
-      const { proposalNumber: _ignored, shareToken: _token, ...body } = validationResult.data as any;
+      const { shareToken: _token, ...body } = validationResult.data as any;
       // The project (which decides the proposal's company) and any estimate
       // must be the caller's. Both came from the body unchecked, so a proposal
       // could be created inside another company. A new proposal is a draft.
@@ -34739,20 +34545,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const rest = { ...body, status: "draft" };
       delete rest.companyId;
       delete rest.sentPdfPath;
-      let proposal;
-      try {
-        proposal = await storage.createProposalAtomic(rest);
-      } catch (e) {
-        const msg = e instanceof Error ? e.message.toLowerCase() : '';
-        const code = (e as { code?: string } | null)?.code ?? '';
-        if (msg.includes('duplicate') || code === '23505') {
-          proposal = await storage.createProposalAtomic(rest);
-        } else {
-          throw e;
-        }
-      }
+      const proposal = await storage.createProposalAtomic(rest, { numberOverride: req.body?.numberOverride });
       res.status(201).json(proposal);
     } catch (error) {
+      if (sendNumberingError(res, error)) return;
       console.error("Error creating proposal:", error);
       res.status(500).json({ error: "Failed to create proposal" });
     }
@@ -34821,6 +34617,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Which stored file is this proposal's PDF is never the caller's to say:
       // /frozen-pdf and /sent-pdf serve whatever this column points at.
       delete patch.sentPdfPath;
+      // Only changed through PATCH /api/document-numbers, on a draft.
+      delete patch.proposalNumber;
 
       // Normalise here rather than trusting the caller: a date picker hands
       // back midnight, and storing that means "valid until 31 March" expires
@@ -35869,16 +35667,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Next sequential proposal number (PR26-027) — scoped to the caller's company
+  // The project's next proposal number, for showing before it is saved.
   app.get("/api/proposal-numbers/next", async (req, res) => {
     try {
       const companyId = (req as any).user?.companyId;
       if (!companyId) {
         return res.status(400).json({ error: "No company associated with current user" });
       }
-      const next = await storage.getNextProposalNumber(companyId);
-      res.json({ proposalNumber: next });
+      const projectId = typeof req.query.projectId === "string" ? req.query.projectId : null;
+      if (!projectId) return res.status(400).json({ error: "projectId is required" });
+      res.json({ proposalNumber: await peekNumber("proposal", companyId, projectId) });
     } catch (error) {
+      if (sendNumberingError(res, error)) return;
       console.error("Error generating next proposal number:", error);
       res.status(500).json({ error: "Failed to generate proposal number" });
     }
@@ -47865,7 +47665,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     items: any[],
     projectId: string,
     selectionType: string,
-    _storage: any
+    companyId: string,
   ): Promise<string[]> {
     // Row building lives in shared/applyTemplate.ts so the fingerprint harness
     // (scripts/apply-template-fingerprint.ts) exercises the same code the route
@@ -47873,7 +47673,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
     // harness is meant to rule out before step 2 changes the input source.
     const { selections: selectionRows, options: optionRows, attachments: attachmentRows } =
       buildLegacyApplyRows(items, { projectId, selectionType, newId: randomUUID });
-    if (selectionRows.length > 0) await db.insert(schema.selections).values(selectionRows as any);
+    if (selectionRows.length > 0) {
+      await db.transaction(async (tx) => {
+        const numbers = await takeNumbers(tx, "selection", companyId, projectId, selectionRows.length);
+        await tx.insert(schema.selections).values(selectionRows.map((r, i) => ({ ...r, selectionNumber: numbers[i] })) as any);
+      });
+    }
     if (optionRows.length > 0) await db.insert(schema.selectionOptions).values(optionRows);
     if (attachmentRows.length > 0) await db.insert(schema.optionAttachments).values(attachmentRows);
     return selectionRows.map((r) => r.id);
@@ -47992,7 +47797,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
               options: optionRowsFromDb.filter((r) => (r.legacyItemIndex ?? 0) === i).map((r) => r.option),
             }))
           : items;
-        const selectionIds = await applyTemplateItems(sourceItems, projectId, template.selectionType, storage);
+        const selectionIds = await applyTemplateItems(sourceItems, projectId, template.selectionType, user.companyId);
         res.json({ created: selectionIds.length, selectionIds, source: usingRows ? "rows" : "templateData" });
       } else {
         // New flat format: template itself is one selection item.
@@ -48023,6 +47828,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.json({ created: 1, selectionIds: [selection.id], source: usingRows ? "rows" : "templateData" });
       }
     } catch (error: any) {
+      if (sendNumberingError(res, error)) return;
       res.status(500).json({ error: "Failed to apply template", details: error.message });
     }
   });
@@ -48043,9 +47849,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "Use /apply for new-format templates" });
       }
       const items = allItems.filter((item: any) => itemIds.includes(item.id));
-      const selectionIds = await applyTemplateItems(items, projectId, template.selectionType, storage);
+      const selectionIds = await applyTemplateItems(items, projectId, template.selectionType, user.companyId);
       res.json({ created: selectionIds.length, selectionIds });
     } catch (error: any) {
+      if (sendNumberingError(res, error)) return;
       res.status(500).json({ error: "Failed to apply template items", details: error.message });
     }
   });
@@ -55135,9 +54942,7 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
             continue;
           }
 
-          const billNumber = await storage.getNextBillNumber(companyId);
           const newBill = await storage.createBill({
-            billNumber,
             projectId: billProjectId,
             supplierId: supplierId as any,
             billType: "bill",
@@ -57452,9 +57257,7 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
       const already = existing.find((a) => a.createdVariationId);
       if (already) return { variationId: already.createdVariationId!, error: null };
 
-      const variation = await storage.createVariation(
-        buildVariationForReview(item, Date.now()) as any,
-      );
+      const variation = await storage.createVariation(buildVariationForReview(item) as any);
       return { variationId: variation.id, error: null };
     } catch (error: any) {
       console.error("Failed to raise the variation for review", item.id, error);
@@ -58047,9 +57850,7 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
         return res.status(409).json({ error: "A variation has already been raised for this review." });
       }
 
-      const variation = await storage.createVariation(
-        buildVariationForReview(item, Date.now()) as any,
-      );
+      const variation = await storage.createVariation(buildVariationForReview(item) as any);
 
       // The approval row is append-only everywhere else; this is the one
       // deliberate exception, and it only ever fills a column that was null.
@@ -58071,6 +57872,7 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
 
       res.status(201).json({ variationId: variation.id, variationNumber: variation.variationNumber });
     } catch (error) {
+      if (sendNumberingError(res, error)) return;
       console.error("Error raising the variation for review:", error);
       res.status(500).json({ error: "Failed to raise the variation" });
     }

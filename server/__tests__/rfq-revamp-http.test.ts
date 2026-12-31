@@ -117,7 +117,7 @@ async function main() {
   console.log(`\nRFQs revamp tests (server on ${baseUrl})\n`);
 
   const [A, B] = [await createTenant("A"), await createTenant("B")];
-  const project = await storage.createProject({ name: "Highgate Road", companyId: A.companyId, ownerId: A.userId, projectSubStatus: "lead_new" } as any);
+  const project = await storage.createProject({ jobNumber: "T101", name: "Highgate Road", companyId: A.companyId, ownerId: A.userId, projectSubStatus: "lead_new" } as any);
   const get = async (path: string, t = A) => (await api("GET", path, { cookie: t.cookie })).body;
   const post = (path: string, body: any, t = A) => api("POST", path, { cookie: t.cookie, body });
 

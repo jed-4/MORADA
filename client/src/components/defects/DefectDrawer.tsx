@@ -206,7 +206,7 @@ export function DefectDrawer({ defect: listDefect, open, onOpenChange, onDelete 
         <SheetHeader className="px-5 py-4 border-b border-border flex-row items-start justify-between gap-3 space-y-0">
           <div className="flex-1 min-w-0">
             <div className="text-[11px] font-semibold text-muted-foreground" data-testid="drawer-ref">
-              {defect.ref}
+              <span className="whitespace-nowrap tabular-nums">{defect.ref}</span>
               {defect.projectName && <span className="font-normal"> · {defect.projectName}</span>}
             </div>
             <SheetTitle className="text-base font-semibold text-foreground line-clamp-2 text-left">

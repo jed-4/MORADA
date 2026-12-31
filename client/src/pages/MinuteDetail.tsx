@@ -1,3 +1,5 @@
+import { NumberText } from "@/components/documents/DocumentNumber";
+import { documentFileName } from "@shared/documentFileName";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "wouter";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -196,7 +198,7 @@ export default function MinuteDetail() {
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
   }, [titleText, isMobile]);
-  useScopeCrumbs(scope, MINUTES_FEATURE, minute ? (draft?.title ?? minute.title) : undefined);
+  useScopeCrumbs(scope, MINUTES_FEATURE, minute ? minute.minuteNumber || (draft?.title ?? minute.title) : undefined);
 
   const { data: settings } = useQuery<any>({ queryKey: ["/api/company-settings"] });
   const { data: users = [] } = useQuery<any[]>({
@@ -312,7 +314,7 @@ export default function MinuteDetail() {
     return { ...m, notes: noteBlocksFn ? noteBlocksFn(editorHtml || draft?.contentHtml || "") : [] };
   }, [buildModel, noteBlocksFn, editorHtml, draft?.contentHtml]);
 
-  const pdfFileName = `Minutes - ${(draft?.title || "Meeting").replace(/[\\/:*?"<>|]+/g, "-")} - ${formatAuDate(draft?.meetingDate).replace(/ /g, "-")}.pdf`;
+  const pdfFileName = documentFileName({ project: project?.name, number: minute?.minuteNumber || `Minutes-${(draft?.title || "Meeting").replace(/\s+/g, "-")}`, type: "MIN" });
 
   const exportPdf = async () => {
     if (!draft) return;
@@ -453,6 +455,7 @@ export default function MinuteDetail() {
       <div className={cn("flex-1 min-h-0", isMobile ? "overflow-y-auto" : "flex")}>
         <main className={cn("min-w-0", isMobile ? "px-4 py-5" : "flex-1 overflow-y-auto px-9 py-7")} data-testid="minute-main">
           <div className="max-w-[820px]">
+            {minute.minuteNumber && <NumberText className="mb-0.5 block text-xs font-medium text-muted-foreground" data-testid="text-minute-number">{minute.minuteNumber}</NumberText>}
             {/* A textarea so a long title wraps (a phone cut it off at the
                 edge); one line of text all the same — Enter doesn't add one. */}
             <textarea

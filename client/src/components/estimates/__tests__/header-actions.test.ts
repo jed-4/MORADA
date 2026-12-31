@@ -56,7 +56,7 @@ test("estimates are never sent (round 3 §2): no Send button, dialog or send lin
 });
 
 test("labels and the Export PDF link", () => {
-  assert.equal(proposalLabel(props[1]), "Main build #P-001 · Rev B");
+  assert.equal(proposalLabel(props[1]), "Main build P-001 · Rev B");
   assert.equal(proposalLabel({ id: "x" }), "Proposal");
   assert.equal(proposalHref("proj", props[1]), "/projects/proj/proposals/p2");
 });

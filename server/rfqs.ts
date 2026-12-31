@@ -3,6 +3,7 @@
  * Every route is team-only and scoped to the caller's company: by getOwnedRFQ,
  * or by reading through a company-filtered query.
  */
+import { peekNumber, sendNumberingError } from "./services/documentNumbers";
 import type { Express, Request, Response } from "express";
 import { randomUUID } from "crypto";
 import { z } from "zod";
@@ -42,6 +43,7 @@ const me = (req: Request) => req.user as any as { id: string; companyId: string;
 const nameOf = (user: any) => `${user?.firstName || ""} ${user?.lastName || ""}`.trim() || user?.email || "";
 
 const fail = (res: Response, error: any, message: string) => {
+  if (sendNumberingError(res, error)) return res;
   if (error instanceof RfqAcceptError) return res.status(error.status).json({ error: error.message });
   console.error(`${message}:`, error);
   return res.status(500).json({ error: message });
@@ -65,17 +67,11 @@ export function registerRfqRoutes(app: Express, { getOwnedRFQ, enforceProjectCom
   });
 
   // The number the next RFQ will most likely get. Only a preview: the real one
-  // is claimed when it's created.
+  // is given when it's saved.
   app.get("/api/rfqs/next-number", requireAuth, requireTeamMember, async (req, res) => {
     try {
-      const companyId = me(req).companyId;
-      const [config, last] = await Promise.all([
-        storage.getSystemConfiguration(companyId).catch(() => undefined),
-        db.execute(sql`SELECT rfq_last_number FROM companies WHERE id = ${companyId}`),
-      ]);
-      const start = (config as any)?.rfqStartNumber ?? 1;
-      const seq = Math.max(Number((last as any).rows?.[0]?.rfq_last_number ?? 0), start - 1) + 1;
-      res.json({ number: `${(config as any)?.rfqPrefix || "RFQ-"}${String(seq).padStart(3, "0")}` });
+      const projectId = typeof req.query.projectId === "string" && req.query.projectId ? req.query.projectId : null;
+      res.json({ number: await peekNumber("rfq", me(req).companyId, projectId) });
     } catch (error) { fail(res, error, "Failed to work out the next RFQ number"); }
   });
 

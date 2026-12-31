@@ -9,6 +9,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { ThemeProvider, useTheme } from "@/contexts/ThemeContext";
 import { ProjectProvider } from "@/contexts/ProjectContext";
+import { JobNumberPrompt } from "@/components/documents/JobNumberPrompt";
 import Header from "@/components/Header";
 import { DemoDataBanner } from "@/components/DemoDataBanner";
 import { WelcomeEmailBanner } from "@/components/WelcomeEmailBanner";
@@ -272,7 +273,7 @@ function Router() {
       <Route path="/projects/:projectId/proposals/new" component={ProposalDetail} />
       <Route path="/projects/:projectId/proposals/:id" component={ProposalDetail} />
       <Route path="/projects/:projectId/allowances/:allowanceId" component={AllowanceDetailRoute} />
-      <Route path="/projects/:projectId/purchase-orders/new" component={PurchaseOrderDetail} />
+      <Route path="/projects/:projectId/purchase-orders/new">{() => <PurchaseOrders />}</Route>
       <Route path="/projects/:projectId/purchase-orders/:poId" component={PurchaseOrderDetail} />
       <Route path="/projects/:projectId/variations/new" component={VariationDetailRoute} />
       <Route path="/projects/:projectId/variations/:variationId" component={VariationDetailRoute} />
@@ -339,7 +340,7 @@ function Router() {
       <Route path="/selections/:id" component={SelectionDetail} />
       <Route path="/allowances">{() => <ComingSoonPage section="allowances" />}</Route>
       <Route path="/purchase-orders" component={PurchaseOrders} />
-      <Route path="/purchase-orders/new" component={PurchaseOrderDetail} />
+      <Route path="/purchase-orders/new">{() => <PurchaseOrders />}</Route>
       <Route path="/purchase-orders/:id" component={PurchaseOrderDetail} />
       <Route path="/variations" component={Variations} />
       <Route path="/variations/new" component={VariationDetail} />
@@ -633,6 +634,7 @@ function AuthWrapper() {
     <TooltipProvider>
       <ProjectProvider>
         <SocketProvider>
+          <JobNumberPrompt />
           <TaskEventsListener />
           <GlobalMessageNotifier />
           <PlanGate />

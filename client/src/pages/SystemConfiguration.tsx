@@ -29,17 +29,20 @@ import { Settings, Globe, FileText, Building2, ArrowLeft, Hash, CheckCircle2, Da
 import { Switch } from "@/components/ui/switch";
 import { z } from "zod";
 import { useLocation } from "wouter";
+import { DocumentNumberingSettings } from "@/components/documents/DocumentNumberingSettings";
 
 // Extend schema to coerce number inputs (HTML number inputs return strings)
-const formSchema = insertSystemConfigurationSchema.extend({
-  estimateStartNumber: z.coerce.number().int().positive(),
-  variationStartNumber: z.coerce.number().int().positive(),
-  clientInvoiceStartNumber: z.coerce.number().int().positive(),
-  billStartNumber: z.coerce.number().int().positive(),
-  purchaseOrderStartNumber: z.coerce.number().int().positive(),
-  rfqStartNumber: z.coerce.number().int().positive(),
-  rfiStartNumber: z.coerce.number().int().positive(),
-  proposalStartNumber: z.coerce.number().int().positive(),
+const formSchema = insertSystemConfigurationSchema.omit({
+  // The old document prefixes. Nothing reads them any more (see the Documents tab).
+  estimatePrefix: true, estimateStartNumber: true,
+  variationPrefix: true, variationStartNumber: true,
+  clientInvoicePrefix: true, clientInvoiceStartNumber: true,
+  billPrefix: true, billStartNumber: true,
+  purchaseOrderPrefix: true, purchaseOrderStartNumber: true,
+  rfqPrefix: true, rfqStartNumber: true,
+  rfiPrefix: true, rfiStartNumber: true,
+  proposalPrefix: true, proposalStartNumber: true,
+}).extend({
   gstRate: z.string(), // Keep as string since it's numeric(precision, scale) in DB
   // Job numbering fields
   leadStartNumber: z.coerce.number().int().min(1).default(1),
@@ -94,22 +97,6 @@ export default function SystemConfigurationPage() {
     temperatureFormat: "celsius",
     dateFormat: "DD/MM/YYYY",
     timeFormat: "12h",
-    estimatePrefix: "EST-",
-    variationPrefix: "VAR-",
-    clientInvoicePrefix: "INV-",
-    billPrefix: "BILL-",
-    purchaseOrderPrefix: "PO-",
-    rfqPrefix: "RFQ-",
-    rfiPrefix: "RFI-",
-    proposalPrefix: "PROP-",
-    estimateStartNumber: 1000,
-    variationStartNumber: 1000,
-    clientInvoiceStartNumber: 1000,
-    billStartNumber: 1000,
-    purchaseOrderStartNumber: 1000,
-    rfqStartNumber: 1000,
-    rfiStartNumber: 1000,
-    proposalStartNumber: 1000,
     gstRate: "10.00",
     fiscalYearStart: "07-01",
     defaultPaymentTerms: "Net 30",
@@ -137,7 +124,7 @@ export default function SystemConfigurationPage() {
   // Reset form when config data loads
   useEffect(() => {
     if (config) {
-      const { id: _id, companyId: _companyId, createdAt: _createdAt, updatedAt: _updatedAt, ...values } = config;
+      const { id: _id, companyId: _companyId, createdAt: _createdAt, updatedAt: _updatedAt, documentNumbering: _numbering, ...values } = config;
       form.reset(values);
     }
   }, [config, form]);
@@ -446,369 +433,9 @@ export default function SystemConfigurationPage() {
               </Card>
             </TabsContent>
 
-            {/* Documents Tab */}
-            <TabsContent value="documents" className="space-y-6">
-              <Card>
-                <CardHeader>
-                  <CardTitle>Document Numbering</CardTitle>
-                  <CardDescription>
-                    Configure automatic numbering prefixes and starting numbers for documents
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-6">
-                  {/* Estimates */}
-                  <div className="space-y-2">
-                    <h3 className="text-sm font-medium">Estimates</h3>
-                    <div className="grid grid-cols-3 gap-4">
-                      <FormField
-                        control={form.control}
-                        name="estimatePrefix"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Prefix</FormLabel>
-                            <FormControl>
-                              <Input {...field} placeholder="EST-" data-testid="input-estimate-prefix" />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                      <FormField
-                        control={form.control}
-                        name="estimateStartNumber"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Starting Number</FormLabel>
-                            <FormControl>
-                              <Input 
-                                {...field} 
-                                type="number" 
-                                onChange={(e) => field.onChange(parseInt(e.target.value))}
-                                data-testid="input-estimate-start"
-                              />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                      <FormItem>
-                        <FormLabel>Preview</FormLabel>
-                        <div className="h-9 px-3 py-2 border rounded-md bg-muted text-muted-foreground">
-                          {form.watch("estimatePrefix")}{form.watch("estimateStartNumber")}
-                        </div>
-                      </FormItem>
-                    </div>
-                  </div>
-
-                  {/* Variations */}
-                  <div className="space-y-2">
-                    <h3 className="text-sm font-medium">Variations</h3>
-                    <div className="grid grid-cols-3 gap-4">
-                      <FormField
-                        control={form.control}
-                        name="variationPrefix"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Prefix</FormLabel>
-                            <FormControl>
-                              <Input {...field} placeholder="VAR-" data-testid="input-variation-prefix" />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                      <FormField
-                        control={form.control}
-                        name="variationStartNumber"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Starting Number</FormLabel>
-                            <FormControl>
-                              <Input 
-                                {...field} 
-                                type="number"
-                                onChange={(e) => field.onChange(parseInt(e.target.value))}
-                                data-testid="input-variation-start"
-                              />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                      <FormItem>
-                        <FormLabel>Preview</FormLabel>
-                        <div className="h-9 px-3 py-2 border rounded-md bg-muted text-muted-foreground">
-                          {form.watch("variationPrefix")}{form.watch("variationStartNumber")}
-                        </div>
-                      </FormItem>
-                    </div>
-                  </div>
-
-                  {/* Client Invoices */}
-                  <div className="space-y-2">
-                    <h3 className="text-sm font-medium">Client Invoices</h3>
-                    <div className="grid grid-cols-3 gap-4">
-                      <FormField
-                        control={form.control}
-                        name="clientInvoicePrefix"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Prefix</FormLabel>
-                            <FormControl>
-                              <Input {...field} placeholder="INV-" data-testid="input-invoice-prefix" />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                      <FormField
-                        control={form.control}
-                        name="clientInvoiceStartNumber"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Starting Number</FormLabel>
-                            <FormControl>
-                              <Input 
-                                {...field} 
-                                type="number"
-                                onChange={(e) => field.onChange(parseInt(e.target.value))}
-                                data-testid="input-invoice-start"
-                              />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                      <FormItem>
-                        <FormLabel>Preview</FormLabel>
-                        <div className="h-9 px-3 py-2 border rounded-md bg-muted text-muted-foreground">
-                          {form.watch("clientInvoicePrefix")}{form.watch("clientInvoiceStartNumber")}
-                        </div>
-                      </FormItem>
-                    </div>
-                  </div>
-
-                  {/* Bills */}
-                  <div className="space-y-2">
-                    <h3 className="text-sm font-medium">Bills</h3>
-                    <div className="grid grid-cols-3 gap-4">
-                      <FormField
-                        control={form.control}
-                        name="billPrefix"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Prefix</FormLabel>
-                            <FormControl>
-                              <Input {...field} placeholder="BILL-" data-testid="input-bill-prefix" />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                      <FormField
-                        control={form.control}
-                        name="billStartNumber"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Starting Number</FormLabel>
-                            <FormControl>
-                              <Input 
-                                {...field} 
-                                type="number"
-                                onChange={(e) => field.onChange(parseInt(e.target.value))}
-                                data-testid="input-bill-start"
-                              />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                      <FormItem>
-                        <FormLabel>Preview</FormLabel>
-                        <div className="h-9 px-3 py-2 border rounded-md bg-muted text-muted-foreground">
-                          {form.watch("billPrefix")}{form.watch("billStartNumber")}
-                        </div>
-                      </FormItem>
-                    </div>
-                  </div>
-
-                  {/* Purchase Orders */}
-                  <div className="space-y-2">
-                    <h3 className="text-sm font-medium">Purchase Orders</h3>
-                    <div className="grid grid-cols-3 gap-4">
-                      <FormField
-                        control={form.control}
-                        name="purchaseOrderPrefix"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Prefix</FormLabel>
-                            <FormControl>
-                              <Input {...field} placeholder="PO-" data-testid="input-po-prefix" />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                      <FormField
-                        control={form.control}
-                        name="purchaseOrderStartNumber"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Starting Number</FormLabel>
-                            <FormControl>
-                              <Input
-                                {...field}
-                                type="number"
-                                onChange={(e) => field.onChange(parseInt(e.target.value))}
-                                data-testid="input-po-start"
-                              />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                      <FormItem>
-                        <FormLabel>Preview</FormLabel>
-                        <div className="h-9 px-3 py-2 border rounded-md bg-muted text-muted-foreground">
-                          {form.watch("purchaseOrderPrefix")}{form.watch("purchaseOrderStartNumber")}
-                        </div>
-                      </FormItem>
-                    </div>
-                  </div>
-
-                  {/* RFQs */}
-                  <div className="space-y-2">
-                    <h3 className="text-sm font-medium">Request for Quotes</h3>
-                    <div className="grid grid-cols-3 gap-4">
-                      <FormField
-                        control={form.control}
-                        name="rfqPrefix"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Prefix</FormLabel>
-                            <FormControl>
-                              <Input {...field} placeholder="RFQ-" data-testid="input-rfq-prefix" />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                      <FormField
-                        control={form.control}
-                        name="rfqStartNumber"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Starting Number</FormLabel>
-                            <FormControl>
-                              <Input
-                                {...field}
-                                type="number"
-                                onChange={(e) => field.onChange(parseInt(e.target.value))}
-                                data-testid="input-rfq-start"
-                              />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                      <FormItem>
-                        <FormLabel>Preview</FormLabel>
-                        <div className="h-9 px-3 py-2 border rounded-md bg-muted text-muted-foreground">
-                          {form.watch("rfqPrefix")}{form.watch("rfqStartNumber")}
-                        </div>
-                      </FormItem>
-                    </div>
-                  </div>
-
-                  {/* RFIs */}
-                  <div className="space-y-2">
-                    <h3 className="text-sm font-medium">Request for Information</h3>
-                    <div className="grid grid-cols-3 gap-4">
-                      <FormField
-                        control={form.control}
-                        name="rfiPrefix"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Prefix</FormLabel>
-                            <FormControl>
-                              <Input {...field} placeholder="RFI-" data-testid="input-rfi-prefix" />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                      <FormField
-                        control={form.control}
-                        name="rfiStartNumber"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Starting Number</FormLabel>
-                            <FormControl>
-                              <Input
-                                {...field}
-                                type="number"
-                                onChange={(e) => field.onChange(parseInt(e.target.value))}
-                                data-testid="input-rfi-start"
-                              />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                      <FormItem>
-                        <FormLabel>Preview</FormLabel>
-                        <div className="h-9 px-3 py-2 border rounded-md bg-muted text-muted-foreground">
-                          {form.watch("rfiPrefix")}{form.watch("rfiStartNumber")}
-                        </div>
-                      </FormItem>
-                    </div>
-                  </div>
-
-                  {/* Proposals */}
-                  <div className="space-y-2">
-                    <h3 className="text-sm font-medium">Proposals</h3>
-                    <div className="grid grid-cols-3 gap-4">
-                      <FormField
-                        control={form.control}
-                        name="proposalPrefix"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Prefix</FormLabel>
-                            <FormControl>
-                              <Input {...field} placeholder="PROP-" data-testid="input-proposal-prefix" />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                      <FormField
-                        control={form.control}
-                        name="proposalStartNumber"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Starting Number</FormLabel>
-                            <FormControl>
-                              <Input
-                                {...field}
-                                type="number"
-                                onChange={(e) => field.onChange(parseInt(e.target.value))}
-                                data-testid="input-proposal-start"
-                              />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                      <FormItem>
-                        <FormLabel>Preview</FormLabel>
-                        <div className="h-9 px-3 py-2 border rounded-md bg-muted text-muted-foreground">
-                          {form.watch("proposalPrefix")}{form.watch("proposalStartNumber")}
-                        </div>
-                      </FormItem>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
+            {/* Documents Tab: saves on its own, apart from this form. */}
+            <TabsContent value="documents">
+              <DocumentNumberingSettings />
             </TabsContent>
 
             {/* Business Settings Tab */}
@@ -1275,7 +902,7 @@ export default function SystemConfigurationPage() {
             </CardContent>
           </Card>
 
-          <div className="flex justify-end gap-2">
+          <div className={activeTab === "documents" ? "hidden" : "flex justify-end gap-2"}>
             <Button
               type="button"
               variant="outline"

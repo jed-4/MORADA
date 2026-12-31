@@ -40,13 +40,15 @@ import {
   isClientVisibilityForced,
   resolveClientVisible,
   resolveResponsibleChange,
-  formatDefectRef,
+  defectRef,
   isDefectOverdue,
   isDefectStage,
   locationParentMakesCycle,
   transitionSideEffects,
   type DefectStage,
 } from "@shared/defects";
+import { JOB_NUMBER_REQUIRED } from "@shared/documentNumbers";
+import { JobNumberRequiredError, takeNumber, takeNumbers } from "./documentNumbers";
 import { getUserDisplayName } from "@shared/utils";
 import { storage } from "../storage";
 import { isAdminRole } from "../middleware/auth";
@@ -109,7 +111,7 @@ export function toDefectDto(
     projectId: d.projectId,
     projectName: extra.projectName,
     number: d.number,
-    ref: formatDefectRef(d.number),
+    ref: defectRef(d),
     title: d.title,
     description: d.description,
     stage: (isDefectStage(d.stage) ? d.stage : "open") as DefectStage,
@@ -271,6 +273,7 @@ export async function listDefects(params: {
       ilike(defects.title, like),
       ilike(defects.description, like),
       ilike(defects.location, like),
+      ilike(defects.defectNumber, like),
       ...(asNumber ? [eq(defects.number, Number(asNumber[1]))] : []),
     )!);
   }
@@ -385,6 +388,12 @@ export const defectFieldsSchema = z.object({
 export const createDefectSchema = defectFieldsSchema.extend({
   clientRequestId: z.string().trim().min(1).max(120).optional(),
   photos: z.array(defectPhotoSchema).max(50).optional(),
+  /**
+   * The web form asks for a job number first. Without this (the phone, which
+   * may be sending something raised offline on site) the defect is saved with
+   * no number, and gets one as soon as the project has a job number.
+   */
+  numberRequired: z.boolean().optional(),
   // Legacy POST /api/defects body carried these; accepted and ignored/handled.
   projectId: z.string().optional(),
   status: z.string().optional(),
@@ -508,6 +517,28 @@ function pgConstraint(err: any): string {
 
 // ── create ──────────────────────────────────────────────────────────────────
 
+/** The project's running count, which older defects are still named by (D-014). */
+const nextCount = (projectId: string) =>
+  sql`(select coalesce(max(${defects.number}), 0) + 1 from ${defects} where ${defects.projectId} = ${projectId})`;
+
+/** Number the defects reported before the project had a job number, oldest first. */
+export async function numberWaitingDefects(companyId: string, projectId: string): Promise<number> {
+  return db.transaction(async (tx) => {
+    const waiting = await tx.select({ id: defects.id }).from(defects)
+      .where(and(
+        eq(defects.projectId, projectId), eq(defects.companyId, companyId),
+        isNull(defects.defectNumber), isNull(defects.number),
+      ))
+      .orderBy(asc(defects.createdAt), asc(defects.id)).for("update");
+    const numbers = await takeNumbers(tx, "defect", companyId, projectId, waiting.length);
+    for (let i = 0; i < waiting.length; i++) {
+      await tx.update(defects).set({ defectNumber: numbers[i], number: nextCount(projectId) as any })
+        .where(eq(defects.id, waiting[i].id));
+    }
+    return waiting.length;
+  });
+}
+
 export async function createDefect(params: {
   companyId: string;
   projectId: string;
@@ -577,11 +608,23 @@ export async function createDefect(params: {
   let row: Defect | undefined;
   for (let attempt = 0; attempt < 4 && !row; attempt++) {
     try {
-      [row] = await db.insert(defects).values({
-        ...values,
-        number: sql`(select coalesce(max(${defects.number}), 0) + 1 from ${defects} where ${defects.projectId} = ${projectId})`,
-      } as any).returning();
+      [row] = await db.transaction(async (tx) => {
+        const defectNumber = await takeNumber(tx, "defect", companyId, projectId).catch((err) => {
+          if (err instanceof JobNumberRequiredError && !body.numberRequired) return null;
+          throw err;
+        });
+        return tx.insert(defects).values({
+          ...values,
+          defectNumber,
+          number: defectNumber ? nextCount(projectId) : null,
+        } as any).returning();
+      });
     } catch (err: any) {
+      if (err instanceof JobNumberRequiredError) {
+        throw new DefectError(422, err.message, {
+          code: JOB_NUMBER_REQUIRED, projectId: err.projectId, projectName: err.projectName,
+        });
+      }
       if (pgCode(err) !== "23505") throw err;
       if (pgConstraint(err).includes("client_request") && body.clientRequestId) {
         const [existing] = await db.select({ id: defects.id }).from(defects)
@@ -604,7 +647,7 @@ export async function createDefect(params: {
   }
 
   notifyNewPeople({
-    companyId, projectId, defectId: row.id, number: row.number, title: row.title, actor,
+    companyId, projectId, defectId: row.id, ref: row, title: row.title, actor,
     newOwner: row.ownerUserId, newFixer: row.responsibleUserId,
   });
 
@@ -633,7 +676,7 @@ async function notifyClientReport(companyId: string, projectId: string, row: Def
     if (!to) return;
     await notifyDefectUsers({
       userIds: [to], companyId, projectId, defectId: row.id, actorUserId: actor.id,
-      title: `${formatDefectRef(row.number)} reported by the client`,
+      title: `${defectRef(row)} reported by the client`,
       message: `${actor.name} reported "${row.title}"${row.location ? ` at ${row.location}` : ""}`,
     });
   } catch (err) {
@@ -643,10 +686,10 @@ async function notifyClientReport(companyId: string, projectId: string, row: Def
 
 /** Tell a newly named checker / fixer, unless they did it themselves. */
 function notifyNewPeople(p: {
-  companyId: string; projectId: string; defectId: string; number: number | null; title: string; actor: Actor;
+  companyId: string; projectId: string; defectId: string; ref: Pick<Defect, "number" | "defectNumber">; title: string; actor: Actor;
   newOwner?: string | null; newFixer?: string | null;
 }) {
-  const ref = formatDefectRef(p.number);
+  const ref = defectRef(p.ref);
   if (p.newFixer && p.newFixer !== p.actor.id) {
     void notifyDefectUsers({
       userIds: [p.newFixer], companyId: p.companyId, projectId: p.projectId, defectId: p.defectId, actorUserId: p.actor.id,
@@ -754,7 +797,7 @@ export async function updateDefect(params: {
   if (newOwner || newFixer) {
     jobs.push(addWatchers(id, [newOwner, newFixer]));
     notifyNewPeople({
-      companyId, projectId: before.projectId, defectId: id, number: before.number, title: patch.title ?? before.title, actor,
+      companyId, projectId: before.projectId, defectId: id, ref: before, title: patch.title ?? before.title, actor,
       newOwner, newFixer,
     });
   }
@@ -816,7 +859,7 @@ export async function transitionDefect(params: {
   if (recipients.length) {
     void notifyDefectUsers({
       userIds: recipients, companyId, projectId: before.projectId, defectId: id, actorUserId: actor.id,
-      title: `${formatDefectRef(before.number)} ${DEFECT_STAGE_LABELS[to]}`,
+      title: `${defectRef(before)} ${DEFECT_STAGE_LABELS[to]}`,
       message: `${actor.name} moved "${before.title}" to ${DEFECT_STAGE_LABELS[to]}${note ? `: ${note}` : ""}`,
     });
   }
@@ -895,7 +938,7 @@ export async function commentOnDefect(params: {
     db.update(defects).set({ updatedAt: new Date() }).where(eq(defects.id, id)),
   ]);
 
-  const ref = formatDefectRef(before.number);
+  const ref = defectRef(before);
   const preview = body.text.length > 140 ? `${body.text.slice(0, 137)}…` : body.text;
   const mentioned = mentions.filter((m) => m !== actor.id);
   const others = defectNotifyRecipients({

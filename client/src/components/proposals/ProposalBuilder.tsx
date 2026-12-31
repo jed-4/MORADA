@@ -1981,6 +1981,7 @@ export function ProposalBuilder({
         open={isMarkSentOpen}
         onOpenChange={setIsMarkSentOpen}
         proposal={proposal}
+        projectName={project?.name}
         pdfReady={pdfReady}
         getPdf={getPdf}
         locked={!!frozenPdfUrl}
@@ -2072,7 +2073,7 @@ export function ProposalBuilder({
                         <span className="truncate text-xs text-muted-foreground">{p.name}</span>
                       </div>
                       <div className="flex items-center gap-2 flex-wrap text-xs text-muted-foreground">
-                        <span>#{p.proposalNumber}</span>
+                        <span className="whitespace-nowrap tabular-nums">{p.proposalNumber}</span>
                         {formatProposalDate(p.sentDate) !== '—' && <span>Sent {formatProposalDate(p.sentDate)}</span>}
                       </div>
                     </div>
@@ -3306,7 +3307,7 @@ export function RevisionHistoryPanel({ proposal, projectId, sections, onSectionU
                     <span className="truncate text-xs text-muted-foreground">{p.name}</span>
                   </div>
                   <div className="flex items-center gap-2 flex-wrap text-xs text-muted-foreground">
-                    <span>#{p.proposalNumber}</span>
+                    <span className="whitespace-nowrap tabular-nums">{p.proposalNumber}</span>
                     {sentDate && (
                       <span data-testid={`revision-sent-date-${p.id}`}>
                         Sent {formatDate(new Date(sentDate), 'd MMM yyyy')}

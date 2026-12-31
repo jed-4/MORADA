@@ -1,4 +1,5 @@
 import { QueryClient, QueryFunction } from "@tanstack/react-query";
+import { JOB_NUMBER_REQUIRED, JOB_NUMBER_REQUIRED_EVENT } from "./documentNumbers";
 
 /**
  * Get the API base URL
@@ -11,7 +12,7 @@ export function getApiBaseUrl(): string {
   return import.meta.env.VITE_API_BASE_URL || "";
 }
 
-async function throwIfResNotOk(res: Response) {
+async function throwIfResNotOk(res: Response, isSave = false) {
   if (!res.ok) {
     const text = (await res.text()) || res.statusText;
     // Attempt to parse the body as JSON so callers can read structured fields
@@ -53,6 +54,14 @@ async function throwIfResNotOk(res: Response) {
     err.status = res.status;
     err.payload = payload;
     err.body = text;
+    // A document can't be numbered without the project's job number. Every
+    // create flow gets the same prompt; previews (GETs) say it in the form.
+    const block = payload?.code === JOB_NUMBER_REQUIRED ? payload : payload?.details;
+    if (isSave && block?.code === JOB_NUMBER_REQUIRED && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent(JOB_NUMBER_REQUIRED_EVENT, {
+        detail: { projectId: block.projectId, projectName: block.projectName ?? null },
+      }));
+    }
     // "View as client" ran out its 30 minutes (server/impersonationPolicy.ts).
     // The server has already put the staff session back; this page was built
     // as the client, so reload it rather than mix the two.
@@ -96,7 +105,7 @@ export async function apiRequest(
     ...(options?.keepalive ? { keepalive: true } : {}),
   });
 
-  await throwIfResNotOk(res);
+  await throwIfResNotOk(res, method.toUpperCase() !== "GET");
   
   // Handle 204 No Content responses (e.g., successful DELETE)
   if (res.status === 204) {

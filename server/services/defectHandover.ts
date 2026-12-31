@@ -28,7 +28,7 @@ import {
   defects,
   projects,
 } from "@shared/schema";
-import { DEFECT_JOB_STAGES, formatDefectRef, isDefectStage, type DefectStage } from "@shared/defects";
+import { DEFECT_JOB_STAGES, defectRef, isDefectStage, type DefectStage } from "@shared/defects";
 import {
   backchargeTotalsByTrade,
   parseBackchargeDollars,
@@ -114,7 +114,7 @@ export async function getHandoverList(params: {
     const { before, after } = splitHandoverPhotos(photos);
     return {
       id: d.id,
-      ref: formatDefectRef(d.number),
+      ref: defectRef(d),
       title: d.title,
       description: d.description,
       location: d.location,
@@ -342,7 +342,7 @@ async function backchargeRows(companyId: string, filter: { projectId?: string; d
     .orderBy(desc(defects.backchargedAt));
   return rows.map((r): BackchargeView => ({
     defectId: r.d.id,
-    ref: formatDefectRef(r.d.number),
+    ref: defectRef(r.d),
     title: r.d.title,
     projectId: r.d.projectId,
     projectName: r.projectName,

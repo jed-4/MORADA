@@ -336,6 +336,15 @@ export function formatDefectRef(number: number | null | undefined): string {
   return `D-${String(Math.trunc(number)).padStart(3, "0")}`;
 }
 
+/**
+ * What to call a defect: its document number ("6702-DEF-001"), or "D-014" for
+ * one raised before those. One reported while its project had no job number is
+ * just "Defect" until it gets one.
+ */
+export function defectRef(d: { defectNumber?: string | null; number?: number | null }): string {
+  return d.defectNumber || (d.number == null ? "Defect" : formatDefectRef(d.number));
+}
+
 /** Due date when none is given: created + N days for the job stage. */
 export function defaultDefectDueDate(jobStage: string | null | undefined, from: Date): Date {
   const days = DEFECT_DEFAULT_DUE_DAYS[isDefectJobStage(jobStage) ? jobStage : "construction"];

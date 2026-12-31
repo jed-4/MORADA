@@ -2,6 +2,7 @@
  * Writing an RFQ: the package once, and the suppliers to ask. The same page
  * edits one that already exists, where suppliers are managed on the RFQ itself.
  */
+import { NewDocumentNumber } from "@/components/documents/DocumentNumber";
 import { useMemo, useRef, useState } from "react";
 import { useLocation, useParams } from "wouter";
 import { useQuery } from "@tanstack/react-query";
@@ -80,7 +81,7 @@ function Editor({ view, inProject }: { view: RfqView | null; inProject?: string 
   const trades = useTradeNames();
   const stages = useStageNames(form.projectId);
   const { data: projects = [] } = useQuery<Project[]>({ queryKey: ["/api/projects"] });
-  const { data: next } = useQuery<{ number: string }>({ queryKey: ["/api/rfqs", "next-number"], enabled: !editing, staleTime: 0 });
+  const [numberOverride, setNumberOverride] = useState<string | null>(null);
   const { data: templates = [] } = useQuery<RfqTemplate[]>({ queryKey: ["/api/rfq-templates"] });
   const { render, settings, project: rfqProject, ready } = useRfqDocument(form.projectId);
 
@@ -128,7 +129,7 @@ function Editor({ view, inProject }: { view: RfqView | null; inProject?: string 
         supplierId: s.supplierId, supplierName: s.supplierName, supplierEmail: s.supplierEmail.trim() || null, isExternal: !willSend(s),
       }));
       const rfq = await apiRequest("/api/rfqs", "POST", {
-        ...body, ...(terms ? { customTerms: terms } : {}), items, recipients,
+        ...body, numberOverride: numberOverride?.trim() || undefined, ...(terms ? { customTerms: terms } : {}), items, recipients,
         isExternal: suppliers.length > 0 && !sending,
         // If the emails fail, the unsent suppliers still read as a draft on their own.
         isDraft: mode === "draft",
@@ -156,7 +157,7 @@ function Editor({ view, inProject }: { view: RfqView | null; inProject?: string 
 
   return (
     <div className="mdt-scope flex h-full min-h-0 flex-col" data-testid="page-create-rfq">
-      <RfqBar back={editing ? rfqPath(editing.id, inProject) : rfqListPath(inProject)} label={editing ? `Edit ${editing.rfqNumber}` : `New Parent RFQ${next ? ` · ${next.number}` : ""}`} onBack={dirty ? () => setDialog("discard") : undefined}>
+      <RfqBar back={editing ? rfqPath(editing.id, inProject) : rfqListPath(inProject)} label={editing ? `Edit ${editing.rfqNumber}` : "New Parent RFQ"} onBack={dirty ? () => setDialog("discard") : undefined}>
         <button type="button" className={cn(barButton, "hidden sm:block")} disabled={!!saving} onClick={() => (dirty ? setDialog("discard") : leave())} data-testid="button-cancel">Cancel</button>
         {!editing && <button type="button" className={barButton} disabled={!!saving} onClick={() => save("draft")} data-testid="button-save-draft">{saving === "draft" ? spinner : <><span className="sm:hidden">Draft</span><span className="hidden sm:inline">Save as draft</span></>}</button>}
         <Button size="sm" className="h-7 px-3 text-[13px]" disabled={!!saving || (sending > 0 && !ready)} onClick={() => save("go")} data-testid="button-create-rfq">
@@ -181,6 +182,7 @@ function Editor({ view, inProject }: { view: RfqView | null; inProject?: string 
                   </Select>
                 </Labelled>
               )}
+              {!editing && <Labelled label="Number"><span className="flex min-h-[34px] items-center"><NewDocumentNumber type="rfq" projectId={form.projectId} override={numberOverride} onOverride={setNumberOverride} className="text-[13px]" /></span></Labelled>}
               <Labelled label="Trade"><RfqNameField value={form.trade} options={trades} placeholder="Pick a trade" onChange={(trade) => set({ trade })} testId="field-trade" /></Labelled>
               <Labelled label="Stage"><RfqNameField value={form.stage} options={stages} placeholder="Pick a stage" onChange={(stage) => set({ stage })} testId="field-stage" /></Labelled>
               <Labelled label="Response due"><RfqDateField value={form.dueDate} onChange={(dueDate) => set({ dueDate })} testId="field-due" /></Labelled>

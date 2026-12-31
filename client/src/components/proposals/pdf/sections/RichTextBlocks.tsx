@@ -190,7 +190,7 @@ export function PageHeader({ proposalName, proposalNumber, expiryDate, primaryCo
   return (
     <View style={styles.header}>
       <Text style={styles.title}>{proposalName}</Text>
-      {proposalNumber && <Text style={styles.subtitle}>Proposal #{proposalNumber}</Text>}
+      {proposalNumber && <Text style={styles.subtitle}>Proposal {proposalNumber}</Text>}
       {expiryDayText(expiryDate) && (
         <Text style={styles.subtitle}>
           Valid until: {expiryDayText(expiryDate)}

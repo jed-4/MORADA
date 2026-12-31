@@ -52,7 +52,7 @@ export function LinkedPOsPanel({
                   >
                     <Package className="h-3.5 w-3.5 text-primary shrink-0" />
                     <div className="flex-1 min-w-0">
-                      <div className="text-xs font-medium truncate">{po.poNumber}</div>
+                      <div className="text-xs font-medium whitespace-nowrap tabular-nums">{po.poNumber}</div>
                       {(po.title || po.supplierName) && (
                         <div className="text-data text-muted-foreground truncate">
                           {po.title || po.supplierName}
@@ -79,7 +79,7 @@ export function LinkedPOsPanel({
           <Package className="h-4 w-4 text-primary shrink-0" />
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2">
-              <span className="text-sm font-medium">{po.poNumber}</span>
+              <span className="text-sm font-medium whitespace-nowrap tabular-nums">{po.poNumber}</span>
               <span className={`text-data px-1.5 py-0.5 rounded ${
                 po.status === 'paid'
                   ? 'bg-status-success-bg text-status-success'

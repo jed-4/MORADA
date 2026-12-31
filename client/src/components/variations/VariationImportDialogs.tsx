@@ -160,7 +160,7 @@ export function ImportBillsDialog({
                         <TableCell className="w-8 py-1 px-2">
                           <SelectionBox checked={isChecked} />
                         </TableCell>
-                        <TableCell className="text-sm font-medium py-1 px-2">{b.billNumber}</TableCell>
+                        <TableCell className="text-sm font-medium py-1 px-2 whitespace-nowrap tabular-nums">{b.billNumber}</TableCell>
                         <TableCell className="text-sm text-muted-foreground py-1 px-2">
                           {b.supplierName || "—"}
                         </TableCell>

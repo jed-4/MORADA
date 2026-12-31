@@ -197,10 +197,7 @@ export class AutoBillCreatorService {
         });
       }
     } else {
-      const billNumber = await storage.getNextBillNumber(companyId);
-
-      const draftBillData: InsertBill = {
-        billNumber,
+      const draftBillData: Omit<InsertBill, "billNumber"> = {
         projectId,
         supplierId,
         billType: "bill",

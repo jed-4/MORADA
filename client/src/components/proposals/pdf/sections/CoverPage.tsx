@@ -93,7 +93,7 @@ export function CoverPage({
       <View style={[styles.divider, { backgroundColor: primaryColor }]} />
 
       <View style={styles.infoContainer}>
-        <Text style={styles.infoText}>Proposal #{proposalNumber}</Text>
+        <Text style={styles.infoText}>Proposal {proposalNumber}</Text>
         {clientName && (
           <Text style={styles.infoText}>Prepared for: {clientName}</Text>
         )}

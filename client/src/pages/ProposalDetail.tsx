@@ -1,3 +1,5 @@
+import { NewDocumentNumber, NumberOverrideButton, NumberText } from "@/components/documents/DocumentNumber";
+import { numberWithRevision } from "@shared/documentNumbers";
 import { usePageTitle } from "@/components/layout/PageFrame";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -54,7 +56,6 @@ import { buildDefaultSections } from "@/components/proposals/defaultSections";
 import { ProposalStatusChip, RevisionChip } from "@/components/proposals/ProposalStatusChip";
 import { useLinkedEstimate, proposalDisplayTotalCents, formatProposalDate, formatProposalExpiry, frozenPdfHref } from "@/components/proposals/proposalFacts";
 import { shownProposalStatus } from "@shared/proposalLifecycle";
-import { formatProposalNumber } from "@shared/proposalNumber";
 import { isProposalEditable } from "@shared/proposalLock";
 import { formatCents } from "@shared/money";
 
@@ -111,29 +112,23 @@ export default function ProposalDetail() {
   // Determine if we're in project context
   const isProjectContext = !!params.projectId;
 
-  // Fetch next sequential proposal number for new proposals
-  const { data: nextProposalNumber } = useQuery<{ proposalNumber: string }>({
-    queryKey: ["/api/proposal-numbers/next"],
-    enabled: isNewProposal,
-  });
-
+  // Null = the next number, given when the proposal is saved.
+  const [numberOverride, setNumberOverride] = useState<string | null>(null);
 
   // Stable default values for new proposals
   const newProposalDefaults = useMemo(() => ({
     name: "",
-    proposalNumber: nextProposalNumber?.proposalNumber || formatProposalNumber(new Date().getFullYear(), 1),
     projectId: params.projectId || "",
     status: "draft" as const,
     subtotal: 0,
     gstAmount: 0,
     totalAmount: 0,
     showPricing: true,
-  }), [params.projectId, nextProposalNumber?.proposalNumber]);
+  }), [params.projectId]);
 
   // On the create step there is no proposal yet, so the project comes from the
-  // route and the number from the sequence endpoint.
+  // route. Its number is given when it is saved.
   const newProposalProject = projects.find((p) => p.id === params.projectId);
-  const newProposalNumber = nextProposalNumber?.proposalNumber;
 
   // Form for proposal details
   const form = useForm<InsertProposal>({
@@ -153,7 +148,7 @@ export default function ProposalDetail() {
   const updateProposalMutation = useMutation({
     mutationFn: async (data: Partial<InsertProposal>) => {
       if (isNewProposal) {
-        const result = await apiRequest("/api/proposals", "POST", data);
+        const result = await apiRequest("/api/proposals", "POST", { ...data, numberOverride: numberOverride?.trim() || undefined });
         // Create all default sections after creating the proposal
         if (result.id) {
           await Promise.all(
@@ -473,10 +468,9 @@ export default function ProposalDetail() {
       );
       if (totalText) metaParts.push(<span className="font-medium text-foreground">{totalText}</span>);
     }
-    if (proposal.proposalNumber) metaParts.push(proposal.proposalNumber);
   }
 
-  usePageTitle(isNewProposal ? "New proposal" : proposal ? `${proposal.name}${proposal.proposalNumber ? ` #${proposal.proposalNumber}` : ""}` : null);
+  usePageTitle(isNewProposal ? "New proposal" : proposal ? numberWithRevision(proposal.proposalNumber, proposal.version) || proposal.name : null, project?.name);
 
   // A frozen proposal shows its stored PDF, so it does not wait for the sections
   // it was built from — the file can be on its way a round trip sooner.
@@ -514,6 +508,14 @@ export default function ProposalDetail() {
               <h1 className="min-w-0 truncate text-[17px] font-semibold text-foreground" data-testid="text-proposal-title">
                 {proposal.name}
               </h1>
+              {proposal.proposalNumber && (
+                <span className="inline-flex flex-shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground" data-testid="text-proposal-number">
+                  <NumberText>{proposal.proposalNumber}</NumberText>
+                  {proposal.status === "draft" && !proposal.parentProposalId && (proposal.version ?? 1) === 1 && (
+                    <NumberOverrideButton type="proposal" id={proposal.id} number={proposal.proposalNumber} invalidate={[["/api/proposals"]]} />
+                  )}
+                </span>
+              )}
               <RevisionChip label={revisionLabel(proposal.version)} data-testid="chip-proposal-version" />
               <ProposalStatusChip
                 status={shownStatus}
@@ -600,7 +602,6 @@ export default function ProposalDetail() {
               {isProjectContext ? (
                 <p className="text-xs text-muted-foreground" data-testid="text-new-proposal-project">
                   For {newProposalProject?.name ?? "this project"}
-                  {newProposalNumber ? ` · ${newProposalNumber}` : ""}
                 </p>
               ) : (
                 <div className="space-y-1.5">
@@ -620,9 +621,13 @@ export default function ProposalDetail() {
                       ))}
                     </SelectContent>
                   </Select>
-                  {newProposalNumber && (
-                    <p className="text-xs text-muted-foreground">{newProposalNumber}</p>
-                  )}
+                </div>
+              )}
+
+              {form.watch("projectId") && (
+                <div className="space-y-1.5">
+                  <Label>Number</Label>
+                  <div><NewDocumentNumber type="proposal" projectId={form.watch("projectId")} override={numberOverride} onOverride={setNumberOverride} /></div>
                 </div>
               )}
 

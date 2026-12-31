@@ -5,6 +5,7 @@
  * POST .../accept does exactly that, in one transaction, so an RFQ can't end
  * up awarded with half a purchase order. Emails go out only after it commits.
  */
+import { takeNumber } from "./documentNumbers";
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import * as schema from "@shared/schema";
 import { db } from "../db";
@@ -186,14 +187,12 @@ export async function acceptRfqQuote(
   if (opts.updateEstimate && !plan.estimate.allowed) throw new RfqAcceptError(400, plan.estimate.reason!);
 
   // ── what the PO needs, read before the transaction opens ──
-  let poNumber = "";
   let scopeStageId: string | null = null;
   const costCodeOf = new Map<string, string>();
   if (opts.createPurchaseOrder) {
     const estimateCode = new Map(lines.map((l) => [l.item.id, l.item.costCode]));
     const wanted = items.map((i) => i.costCodeId || (i.estimateItemId && estimateCode.get(i.estimateItemId)) || "").filter(Boolean);
-    const [number, stages, codes] = await Promise.all([
-      storage.getNextPONumber(rfq.companyId, "main"),
+    const [stages, codes] = await Promise.all([
       rfq.stage
         ? db.select({ id: schema.scopeStages.id, name: schema.scopeStages.name }).from(schema.scopeStages)
             .where(and(eq(schema.scopeStages.projectId, rfq.projectId!), eq(schema.scopeStages.companyId, rfq.companyId)))
@@ -204,7 +203,6 @@ export async function acceptRfqQuote(
             .where(and(inArray(schema.costCodes.id, wanted), eq(schema.costCodes.companyId, rfq.companyId)))
         : Promise.resolve([]),
     ]);
-    poNumber = number;
     scopeStageId = stages.find((s) => s.name.trim().toLowerCase() === rfq.stage!.trim().toLowerCase())?.id ?? null;
     const real = new Set(codes.map((c) => c.id));
     for (const i of items) {
@@ -228,7 +226,8 @@ export async function acceptRfqQuote(
         companyId: rfq.companyId,
         projectId: rfq.projectId!,
         scopeStageId,
-        poNumber,
+        // In this transaction: an accept that fails gives the number back.
+        poNumber: await takeNumber(tx, "purchase_order", rfq.companyId, rfq.projectId),
         poType: "main",
         status: "draft",
         supplierId: row.recipient?.supplierId ?? quote.supplierId,

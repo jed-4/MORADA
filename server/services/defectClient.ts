@@ -25,7 +25,7 @@ import { defects, defectPhotoSchema, projects, userProjectAccess, users, type De
 import {
   clientCanMarkDone,
   effectiveResponsible,
-  formatDefectRef,
+  defectRef,
   transitionSideEffects,
 } from "@shared/defects";
 import {
@@ -199,7 +199,7 @@ export async function clientMarkDone(params: { companyId: string; projectId: str
   if (to.length) {
     void notifyDefectUsers({
       userIds: to, companyId, projectId, defectId: d.id, actorUserId: actor.id,
-      title: `${formatDefectRef(d.number)} marked done by the client`,
+      title: `${defectRef(d)} marked done by the client`,
       message: `${actor.name} marked "${d.title}" done — check and close it`,
     });
   }
@@ -244,7 +244,7 @@ export async function notifyClientOfStage(params: {
     const ok = await db.select({ id: users.id }).from(users)
       .where(and(inArray(users.id, ids), eq(users.companyId, companyId), eq(users.userCategory, "client")));
     if (!ok.length) return;
-    const ref = formatDefectRef(d.number);
+    const ref = defectRef(d);
     await notifyDefectUsers({
       userIds: ok.map((r) => r.id), companyId, projectId: d.projectId, defectId: d.id, actorUserId: params.actorUserId,
       title: to === "closed" ? `${ref} closed` : `${ref} fixed`,

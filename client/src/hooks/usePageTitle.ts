@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import { useLocation, useParams } from "wouter";
 import { useProject } from "@/contexts/ProjectContext";
 import { useQuery } from "@tanstack/react-query";
@@ -11,9 +10,7 @@ interface PageTitleOptions {
 
 /**
  * Hook to generate consistent page titles across the application
- * Format: "Context · Page Name | BuildPro"
- * 
- * Also automatically sets document.title for browser tab
+ * (The browser tab's title comes from the breadcrumb: PageFrame.)
  * 
  * Examples:
  * - "26 Ocean · Minutes" (project page)
@@ -57,10 +54,6 @@ export function usePageTitle({ pageName, overrideContext }: PageTitleOptions): s
       title = `All Projects · ${pageName}`;
     }
   }
-
-  useEffect(() => {
-    document.title = "Morada";
-  }, [title]);
 
   return title;
 }

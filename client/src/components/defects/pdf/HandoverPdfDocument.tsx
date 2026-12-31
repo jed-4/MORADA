@@ -72,7 +72,7 @@ function Thumbs({ urls, images }: { urls: string[]; images: Record<string, strin
   );
 }
 
-const COLS = { ref: 44, item: 0, before: 100, after: 100, status: 78 };
+const COLS = { ref: 74, item: 0, before: 100, after: 100, status: 78 };
 
 export function HandoverPdfDocument(p: HandoverPdfProps) {
   const closed = p.defects.filter((d) => d.stage === "closed").length;

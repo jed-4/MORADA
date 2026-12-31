@@ -139,7 +139,6 @@ import { isApprovedVariationStatus } from "@shared/projectMetrics";
 import { getAllowanceUsage } from "./services/allowanceUsage";
 import * as schema from "@shared/schema";
 import { withDerivedOrder, groupContainer, lineContainer } from "@shared/estimateTree";
-import { nextProposalNumber } from "@shared/proposalNumber";
 import { priceListSearchTokens } from "@shared/priceListSearch";
 import { normName, parseScopeTemplateData, planScopeTemplateLoad, type ScopeLoadResult } from "@shared/scopeTemplateLoad";
 import { orderGroups } from "@shared/templateGroupOrder";
@@ -228,6 +227,8 @@ import type { Suggestion, InsertSuggestion, SuggestionWithMeta } from "@shared/s
 import type { PaymentTermsOption, InsertPaymentTermsOption } from "@shared/schema";
 import { syncInvoicesForItemsQuietly } from "./services/invoiceScheduleSync";
 import { SCHEDULE_INVOICES_KEY } from "@shared/scheduleVisibility";
+import { createNumbered, takeSupplierLetters, type Tx } from "./services/documentNumbers";
+import type { DocumentType } from "@shared/documentNumbers";
 
 // modify the interface with any CRUD methods
 // you might need
@@ -291,6 +292,13 @@ export const estimatePricingColumns = {
   priceIncTax: schema.estimateItems.priceIncTax,
   taxAmount: schema.estimateItems.taxAmount,
 };
+
+/** A number typed in by the user instead of the next one. Refused when it is already used. */
+export interface NumberOverride { numberOverride?: string | null }
+/** `subPo`: raised from a subcontractor's timesheets, whoever it is made out to. */
+export interface PONumberOptions extends NumberOverride { subPo?: boolean }
+/** A new record is saved without a number and given one, unless a trusted caller (an import, a seed) brings its own. */
+type Unnumbered<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
 
 export interface IStorage {
   // User operations
@@ -475,7 +483,7 @@ export interface IStorage {
   getEstimates(projectId?: string): Promise<Estimate[]>;
   getEstimatesByCompany(companyId: string): Promise<Estimate[]>;
   getEstimate(id: string): Promise<Estimate | undefined>;
-  createEstimate(estimate: InsertEstimate): Promise<Estimate>;
+  createEstimate(insertEstimate: InsertEstimate, number?: NumberOverride): Promise<Estimate>;
   updateEstimate(id: string, estimate: Partial<InsertEstimate>): Promise<Estimate | undefined>;
   deleteEstimate(id: string): Promise<boolean>;
 
@@ -777,7 +785,7 @@ export interface IStorage {
   getSelectionByEstimateItemId(estimateItemId: string): Promise<Selection | undefined>;
   getSelectionWithOptions(id: string): Promise<SelectionWithOptions | undefined>;
   getSelectionsWithOptions(projectId: string): Promise<SelectionWithOptions[]>;
-  createSelection(selection: InsertSelection): Promise<Selection>;
+  createSelection(insertSelection: InsertSelection, number?: NumberOverride): Promise<Selection>;
   updateSelection(id: string, selection: Partial<InsertSelection>): Promise<Selection | undefined>;
   deleteSelection(id: string): Promise<boolean>;
   batchUpdateSelectionSortOrder(updates: { id: string; sortOrder: number }[]): Promise<void>;
@@ -890,8 +898,7 @@ export interface IStorage {
   // RFQ (Request for Quote) CRUD
   getRFQs(companyId: string, projectId?: string): Promise<Rfq[]>;
   getRFQ(id: string): Promise<Rfq | undefined>;
-  createRFQ(rfq: InsertRfq): Promise<Rfq>;
-  allocateRfqNumber(companyId: string, startNumber: number): Promise<number>;
+  createRFQ(rfq: InsertRfq & { rfqNumber?: string | null }, number?: NumberOverride): Promise<Rfq>;
   updateRFQ(id: string, rfq: Partial<InsertRfq>): Promise<Rfq | undefined>;
   deleteRFQ(id: string): Promise<boolean>;
 
@@ -957,10 +964,9 @@ export interface IStorage {
   // RFI (Request for Information) CRUD
   getRFIs(companyId: string, projectId?: string): Promise<Rfi[]>;
   getRFI(id: string): Promise<Rfi | undefined>;
-  createRFI(rfi: InsertRfi, companyId: string, userId: string, userName: string): Promise<Rfi>;
+  createRFI(rfi: InsertRfi, companyId: string, userId: string, userName: string, number?: NumberOverride): Promise<Rfi>;
   updateRFI(id: string, rfi: Partial<InsertRfi>): Promise<Rfi | undefined>;
   deleteRFI(id: string): Promise<boolean>;
-  getNextRFINumber(companyId: string, projectId: string): Promise<string>;
 
   // RFI Comments CRUD
   getRFIComments(rfiId: string): Promise<RfiComment[]>;
@@ -987,8 +993,7 @@ export interface IStorage {
   getBillById(id: string): Promise<Bill | null>;
   getBillByXeroId(xeroInvoiceId: string, companyId?: string): Promise<Bill | null>;
   getBillByGmailMessageId(messageId: string): Promise<Bill | null>;
-  getNextBillNumber(companyId: string): Promise<string>;
-  createBill(bill: InsertBill): Promise<Bill>;
+  createBill(bill: Unnumbered<InsertBill, "billNumber">, number?: NumberOverride): Promise<Bill>;
   updateBill(id: string, bill: Partial<InsertBill>): Promise<Bill>;
   deleteBill(id: string): Promise<void>;
   appendBillAttachment(id: string, attachment: import("@shared/schema").BillAttachment): Promise<Bill>;
@@ -1039,7 +1044,7 @@ export interface IStorage {
   // Variations CRUD
   getVariations(projectId?: string, status?: string, companyId?: string): Promise<Variation[]>;
   getVariation(id: string): Promise<Variation | undefined>;
-  createVariation(variation: InsertVariation): Promise<Variation>;
+  createVariation(variation: Unnumbered<InsertVariation, "variationNumber"> & { source?: string }, number?: NumberOverride): Promise<Variation>;
   updateVariation(id: string, variation: Partial<InsertVariation>): Promise<Variation | undefined>;
   deleteVariation(id: string): Promise<boolean>;
 
@@ -1089,13 +1094,11 @@ export interface IStorage {
 
   // Client Invoices CRUD
   getClientInvoices(projectId?: string, status?: string, companyId?: string): Promise<ClientInvoice[]>;
-  createClientInvoiceFull(invoice: InsertClientInvoice, children: ClientInvoiceChildren): Promise<ClientInvoice>;
+  createClientInvoiceFull(invoice: InsertClientInvoice, children: ClientInvoiceChildren, number?: NumberOverride): Promise<ClientInvoice>;
   updateClientInvoiceFull(id: string, invoice: Partial<InsertClientInvoice>, children: ClientInvoiceChildren): Promise<ClientInvoice | undefined>;
-  getNextClientInvoiceNumber(prefix: string, startNumber: number, companyId: string): Promise<string>;
-  getClientInvoiceNumbersByPrefix(prefix: string, companyId: string): Promise<string[]>;
   getClientInvoice(id: string): Promise<ClientInvoice | undefined>;
   getClientInvoiceByXeroId(xeroInvoiceId: string): Promise<ClientInvoice | undefined>;
-  createClientInvoice(invoice: InsertClientInvoice): Promise<ClientInvoice>;
+  createClientInvoice(invoice: InsertClientInvoice, number?: NumberOverride): Promise<ClientInvoice>;
   updateClientInvoice(id: string, invoice: Partial<InsertClientInvoice>): Promise<ClientInvoice | undefined>;
   /** Freeze the client-facing figure on many claims in one statement. */
   shareClientInvoiceForecasts(rows: { id: string; amountCents: number }[], sharedAt: Date, sharedById: string | null): Promise<number>;
@@ -1196,7 +1199,7 @@ export interface IStorage {
   claimProposalReminder(entry: schema.InsertProposalReminderLog): Promise<schema.ProposalReminderLogEntry | null>;
   markProposalReminderFailed(id: string, error: string): Promise<void>;
   createProposal(proposal: InsertProposal): Promise<Proposal>;
-  createProposalAtomic(proposal: Omit<InsertProposal, 'proposalNumber'>): Promise<Proposal>;
+  createProposalAtomic(proposal: Omit<InsertProposal, 'proposalNumber'>, number?: NumberOverride): Promise<Proposal>;
   updateProposal(id: string, proposal: Partial<InsertProposal>): Promise<Proposal | undefined>;
   deleteProposalFamily(id: string, companyId: string): Promise<boolean>;
 
@@ -1225,7 +1228,6 @@ export interface IStorage {
   replaceProposalPaymentMilestones(proposalId: string, items: InsertProposalPaymentMilestone[]): Promise<ProposalPaymentMilestone[]>;
 
   // Proposal revisions / numbering / snapshots
-  getNextProposalNumber(companyId: string): Promise<string>;
   createProposalRevision(parentId: string, overrides?: Partial<InsertProposal>): Promise<Proposal>;
   recordProposalView(id: string, device?: string | null): Promise<Proposal | undefined>;
   reorderProposalPaymentMilestones(proposalId: string, orderedIds: string[]): Promise<ProposalPaymentMilestone[]>;
@@ -1482,7 +1484,7 @@ export interface IStorage {
   // Minutes CRUD operations
   getMinutes(companyId: string, projectId?: string): Promise<Minute[]>;
   getMinute(id: string): Promise<Minute | undefined>;
-  createMinute(minute: InsertMinute): Promise<Minute>;
+  createMinute(minute: InsertMinute, companyId?: string | null): Promise<Minute>;
   updateMinute(id: string, minute: Partial<InsertMinute>): Promise<Minute | undefined>;
   deleteMinute(id: string): Promise<boolean>;
 
@@ -1571,10 +1573,9 @@ export interface IStorage {
   // Purchase Orders CRUD
   getPurchaseOrders(companyId: string, projectId?: string, status?: string, poType?: string, workerUserId?: string): Promise<PurchaseOrder[]>;
   getPurchaseOrder(id: string): Promise<PurchaseOrder | undefined>;
-  createPurchaseOrder(po: InsertPurchaseOrder): Promise<PurchaseOrder>;
+  createPurchaseOrder(po: Unnumbered<InsertPurchaseOrder, "poNumber">, number?: PONumberOptions): Promise<PurchaseOrder>;
   updatePurchaseOrder(id: string, po: Partial<InsertPurchaseOrder>): Promise<PurchaseOrder | undefined>;
   deletePurchaseOrder(id: string): Promise<boolean>;
-  getNextPONumber(companyId: string, poType: "main" | "site"): Promise<string>;
 
   // Purchase Order Items CRUD
   getPurchaseOrderItems(purchaseOrderId: string): Promise<PurchaseOrderItem[]>;
@@ -2779,6 +2780,7 @@ export class MemStorage implements IStorage {
     
     // Add test estimate that matches the test data
     const testEstimate: Estimate = {
+      estimateNumber: null,
       id: "test-estimate-123",
       name: "Kitchen Renovation Estimate",
       projectId: "test-project-123",
@@ -4647,6 +4649,7 @@ export class MemStorage implements IStorage {
       const now = new Date();
       const memEstimate: Estimate = {
         ...insertEstimate,
+        estimateNumber: null,
         id,
         status: insertEstimate.status || "draft",
         ownerId: insertEstimate.ownerId ?? null,
@@ -6337,6 +6340,7 @@ export class MemStorage implements IStorage {
     
     const selection: Selection = {
       ...insertSelection,
+      selectionNumber: null,
       id,
       status: insertSelection.status || "draft",
       clientCanChange: insertSelection.clientCanChange !== false,
@@ -7163,14 +7167,6 @@ export class MemStorage implements IStorage {
   async createTeam(data: import("@shared/schema").InsertTeam): Promise<import("@shared/schema").Team> { throw new Error("Not implemented"); }
   async updateTeam(id: string, data: Partial<import("@shared/schema").InsertTeam>): Promise<import("@shared/schema").Team | undefined> { return undefined; }
   async deleteTeam(id: string): Promise<boolean> { return false; }
-
-  async getNextClientInvoiceNumber(prefix: string, startNumber: number, _companyId: string): Promise<string> {
-    return `${prefix}${startNumber}`;
-  }
-
-  async getClientInvoiceNumbersByPrefix(_prefix: string, _companyId: string): Promise<string[]> {
-    return [];
-  }
 
   // Supplier Name Mappings — MemStorage stubs
   async getSupplierNameMapping(_invoiceNameString: string, _companyId: string): Promise<import("@shared/schema").SupplierNameMapping | undefined> { return undefined; }
@@ -9837,9 +9833,36 @@ export class DbStorage implements IStorage {
     return selections.map((s) => ({ ...s, options: optionsBySelection[s.id] ?? [] }));
   }
 
-  async createSelection(insertSelection: InsertSelection): Promise<Selection> {
-    const [selection] = await db.insert(schema.selections).values(insertSelection).returning();
-    return selection;
+  /**
+   * Every numbered create goes through here: the number is taken and the row
+   * saved in one transaction. `given` is a number the caller already has (an
+   * import, a seed); routes never pass one from the browser.
+   */
+  private async saveNumbered<T>(
+    type: DocumentType,
+    owner: { companyId?: string | null; projectId?: string | null },
+    given: string | null | undefined,
+    opts: NumberOverride | undefined,
+    insert: (tx: Tx, number: string, companyId: string | null) => Promise<T>,
+  ): Promise<T> {
+    let companyId = owner.companyId ?? null;
+    if (!companyId && owner.projectId) {
+      const [project] = await db.select({ companyId: schema.projects.companyId }).from(schema.projects)
+        .where(eq(schema.projects.id, owner.projectId)).limit(1);
+      companyId = project?.companyId ?? null;
+    }
+    if (given) return db.transaction((tx) => insert(tx, given, companyId));
+    if (!companyId) throw new Error(`Can't number a ${type} without a company`);
+    const owned = companyId;
+    return createNumbered(
+      type, { companyId: owned, projectId: owner.projectId, override: opts?.numberOverride },
+      (tx, number) => insert(tx, number, owned),
+    );
+  }
+
+  async createSelection(insertSelection: InsertSelection, number?: NumberOverride): Promise<Selection> {
+    return this.saveNumbered("selection", insertSelection, null, number, async (tx, selectionNumber) =>
+      (await tx.insert(schema.selections).values({ ...insertSelection, selectionNumber }).returning())[0]);
   }
 
   async updateSelection(id: string, selectionData: Partial<InsertSelection>): Promise<Selection | undefined> {
@@ -11747,21 +11770,15 @@ export class DbStorage implements IStorage {
       return undefined;
     }
   }
-  async createEstimate(insertEstimate: InsertEstimate): Promise<Estimate> {
-    try {
-      const estimate = {
-        ...insertEstimate,
-        status: insertEstimate.status || "draft",
-        version: 1,
-        isLocked: false,
-      };
-      
-      const result = await db.insert(schema.estimates).values(estimate).returning();
-      return result[0];
-    } catch (error) {
-      console.error("Database error in createEstimate:", error);
-      throw error;
-    }
+  async createEstimate(insertEstimate: InsertEstimate, number?: NumberOverride): Promise<Estimate> {
+    const estimate = {
+      ...insertEstimate,
+      status: insertEstimate.status || "draft",
+      version: 1,
+      isLocked: false,
+    };
+    return this.saveNumbered("estimate", estimate, null, number, async (tx, estimateNumber) =>
+      (await tx.insert(schema.estimates).values({ ...estimate, estimateNumber }).returning())[0]);
   }
   async updateEstimate(id: string, updateEstimate: Partial<InsertEstimate>): Promise<Estimate | undefined> {
     try {
@@ -14441,22 +14458,23 @@ export class DbStorage implements IStorage {
     const [currentEstimate] = await db.select().from(schema.estimates).where(eq(schema.estimates.id, estimateId)).limit(1);
     if (!currentEstimate) throw new Error("Estimate not found");
 
-    // Lock the current version (preserve its workflow status — a parent that
-    // was Approved or Contract should keep that status).
-    await db.update(schema.estimates)
-      .set({ isLocked: true, updatedAt: new Date() })
-      .where(eq(schema.estimates.id, estimateId));
-
     // parentEstimateId always points to the original Rev A (root) estimate
     const parentEstimateId = currentEstimate.parentEstimateId || estimateId;
     const newId = randomUUID();
     const now = new Date();
 
-    const [newVersion] = await db.insert(schema.estimates).values({
+    // After the newest revision, not the one being copied: revising Rev A twice
+    // gave two Rev Bs, and they now share a number.
+    const [newest] = await db.select({ v: sql<number>`max(${schema.estimates.version})` }).from(schema.estimates)
+      .where(or(eq(schema.estimates.id, parentEstimateId), eq(schema.estimates.parentEstimateId, parentEstimateId)));
+    const version = Math.max(Number(newest?.v ?? 0), currentEstimate.version) + 1;
+
+    const insertVersion = async (conn: Tx | typeof db, estimateNumber: string | null) => conn.insert(schema.estimates).values({
       ...currentEstimate,
       ...newVersionData,
       id: newId,
-      version: currentEstimate.version + 1,
+      estimateNumber,
+      version,
       isLocked: false,
       status: "draft",
       approvedAt: null,
@@ -14467,6 +14485,17 @@ export class DbStorage implements IStorage {
       createdAt: now,
       updatedAt: now,
     }).returning();
+    // Revisions share the original's number. Estimates from before numbering
+    // have none, so the new revision is given the first one.
+    const [newVersion] = currentEstimate.estimateNumber
+      ? await insertVersion(db, currentEstimate.estimateNumber)
+      : await this.saveNumbered("estimate", { projectId: currentEstimate.projectId }, null, undefined, insertVersion);
+
+    // Lock the version it came from, once the new one exists (preserve its workflow status — a parent that
+    // was Approved or Contract should keep that status).
+    await db.update(schema.estimates)
+      .set({ isLocked: true, updatedAt: new Date() })
+      .where(eq(schema.estimates.id, estimateId));
 
     // Clone groups. Build the FULL old→new id map first so parentGroupId can be
     // remapped regardless of insertion order (a subgroup may be listed before
@@ -17231,38 +17260,9 @@ export class DbStorage implements IStorage {
     }
   }
 
-  // Claim the next RFQ sequence number for a company. Single atomic statement:
-  // concurrent creates each get their own number, and because the counter only
-  // ever moves forward a deleted RFQ's number is never handed out again.
-  // GREATEST pulls the counter up to the configured start number the first time
-  // (and if that setting is later raised).
-  async allocateRfqNumber(companyId: string, startNumber: number): Promise<number> {
-    try {
-      const result = await db.execute(sql`
-        UPDATE companies
-        SET rfq_last_number = GREATEST(rfq_last_number, ${startNumber - 1}) + 1
-        WHERE id = ${companyId}
-        RETURNING rfq_last_number
-      `);
-      const row = (result as any).rows?.[0];
-      if (!row) throw new Error(`Company ${companyId} not found`);
-      return Number(row.rfq_last_number);
-    } catch (error) {
-      console.error("Database error in allocateRfqNumber:", error);
-      throw error;
-    }
-  }
-
-  async createRFQ(rfq: InsertRfq): Promise<Rfq> {
-    try {
-      const newRfqs = await db.insert(schema.rfqs)
-        .values(rfq)
-        .returning();
-      return newRfqs[0];
-    } catch (error) {
-      console.error("Database error in createRFQ:", error);
-      throw error;
-    }
+  async createRFQ(rfq: InsertRfq & { rfqNumber?: string | null }, number?: NumberOverride): Promise<Rfq> {
+    return this.saveNumbered("rfq", rfq, rfq.rfqNumber, number, async (tx, rfqNumber) =>
+      (await tx.insert(schema.rfqs).values({ ...rfq, rfqNumber }).returning())[0]);
   }
 
   async updateRFQ(id: string, rfq: Partial<InsertRfq>): Promise<Rfq | undefined> {
@@ -17439,17 +17439,19 @@ export class DbStorage implements IStorage {
           ));
       if (!match) {
         if (!quote.supplierName?.trim() || quote.status !== "pending") return;
-        await db.insert(schema.rfqRecipients).values({
+        const supplierName = quote.supplierName.trim();
+        await db.transaction(async (tx) => tx.insert(schema.rfqRecipients).values({
           rfqId: quote.rfqId,
+          letter: (await takeSupplierLetters(tx, quote.rfqId, 1))[0],
           supplierId: quote.supplierId,
-          supplierName: quote.supplierName.trim(),
+          supplierName,
           supplierEmail: quote.supplierEmail || null,
           isExternal: true,
           status: "quoted",
           quoteId: quote.id,
           respondedAt: new Date(),
           displayOrder: recipients.length,
-        });
+        }));
         await this.syncRfqSupplierArrays(quote.rfqId);
         return;
       }
@@ -17647,7 +17649,10 @@ export class DbStorage implements IStorage {
 
   async createRFQRecipient(recipient: schema.InsertRfqRecipient): Promise<schema.RfqRecipient> {
     try {
-      const [row] = await db.insert(schema.rfqRecipients).values(recipient as any).returning();
+      const [row] = await db.transaction(async (tx) => {
+        const [letter] = await takeSupplierLetters(tx, recipient.rfqId, 1);
+        return tx.insert(schema.rfqRecipients).values({ ...recipient, letter } as any).returning();
+      });
       await this.syncRfqSupplierArrays(recipient.rfqId);
       await this.recomputeRfqStatus(recipient.rfqId);
       return row;
@@ -17796,7 +17801,8 @@ export class DbStorage implements IStorage {
         await tx.insert(schema.rfqItems).values(items.map((i, index) => ({ ...i, rfqId, displayOrder: index })) as any);
       }
       if (recipients.length) {
-        await tx.insert(schema.rfqRecipients).values(recipients.map((r, index) => ({ ...r, rfqId, displayOrder: index })) as any);
+        const letters = await takeSupplierLetters(tx, rfqId, recipients.length);
+        await tx.insert(schema.rfqRecipients).values(recipients.map((r, index) => ({ ...r, rfqId, letter: letters[index], displayOrder: index })) as any);
       }
     });
     if (recipients.length) await this.syncRfqSupplierArrays(rfqId);
@@ -18133,56 +18139,11 @@ export class DbStorage implements IStorage {
     }
   }
 
-  async getNextRFINumber(companyId: string, projectId: string): Promise<string> {
-    try {
-      // Get project job number
-      const projects = await db.select()
-        .from(schema.projects)
-        .where(eq(schema.projects.id, projectId));
-      const project = projects[0];
-      const jobNumber = project?.jobNumber || "";
-
-      // Get system config for prefix
-      const config = await this.getSystemConfiguration(companyId);
-      const rfiPrefix = config?.rfiPrefix || "RFI-";
-      const startNumber = config?.rfiStartNumber || 1000;
-
-      // Get count of RFIs for this project
-      const existingRfis = await db.select()
-        .from(schema.rfis)
-        .where(eq(schema.rfis.projectId, projectId));
-      
-      const nextNum = startNumber + existingRfis.length;
-      const paddedNum = String(nextNum).padStart(3, '0');
-      
-      // Format: JOBNUMBER-RFI-001 or just RFI-001 if no job number
-      if (jobNumber) {
-        return `${jobNumber}-${rfiPrefix}${paddedNum}`;
-      }
-      return `${rfiPrefix}${paddedNum}`;
-    } catch (error) {
-      console.error("Database error in getNextRFINumber:", error);
-      throw error;
-    }
-  }
-
-  async createRFI(rfi: InsertRfi, companyId: string, userId: string, userName: string): Promise<Rfi> {
-    try {
-      const rfiNumber = await this.getNextRFINumber(companyId, rfi.projectId);
-      const newRfis = await db.insert(schema.rfis)
-        .values({
-          ...rfi,
-          companyId,
-          createdById: userId,
-          createdByName: userName,
-          rfiNumber,
-        })
-        .returning();
-      return newRfis[0];
-    } catch (error) {
-      console.error("Database error in createRFI:", error);
-      throw error;
-    }
+  async createRFI(rfi: InsertRfi, companyId: string, userId: string, userName: string, number?: NumberOverride): Promise<Rfi> {
+    return this.saveNumbered("rfi", { companyId, projectId: rfi.projectId }, null, number, async (tx, rfiNumber) =>
+      (await tx.insert(schema.rfis)
+        .values({ ...rfi, companyId, createdById: userId, createdByName: userName, rfiNumber })
+        .returning())[0]);
   }
 
   async updateRFI(id: string, rfi: Partial<InsertRfi>): Promise<Rfi | undefined> {
@@ -18616,47 +18577,10 @@ export class DbStorage implements IStorage {
     }
   }
 
-  async getNextBillNumber(companyId: string): Promise<string> {
-    try {
-      const sysConfig = await this.getSystemConfiguration(companyId);
-      const prefix = sysConfig?.billPrefix || "BILL-";
-      const startNumber = sysConfig?.billStartNumber || 1000;
-
-      // Company-scoped: bill numbers are unique per company, and one company's
-      // sequence must never advance off another company's bills.
-      const existingBills = await db.select({ billNumber: schema.bills.billNumber })
-        .from(schema.bills)
-        .where(eq(schema.bills.companyId, companyId))
-        .orderBy(desc(schema.bills.billNumber));
-
-      let maxNumber = startNumber - 1;
-      const escapedPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const regex = new RegExp(`^${escapedPrefix}(\\d+)$`);
-      for (const b of existingBills) {
-        const match = b.billNumber.match(regex);
-        if (match) {
-          const num = parseInt(match[1], 10);
-          if (num > maxNumber) maxNumber = num;
-        }
-      }
-
-      return `${prefix}${maxNumber + 1}`;
-    } catch (error) {
-      console.error("Database error in getNextBillNumber:", error);
-      throw error;
-    }
-  }
-
-  async createBill(bill: InsertBill): Promise<Bill> {
-    try {
-      const newBills = await db.insert(schema.bills)
-        .values(bill)
-        .returning();
-      return newBills[0];
-    } catch (error) {
-      console.error("Database error in createBill:", error);
-      throw error;
-    }
+  async createBill(bill: Unnumbered<InsertBill, "billNumber">, number?: NumberOverride): Promise<Bill> {
+    const type = bill.billType === "credit" ? "credit_note" as const : "bill" as const;
+    return this.saveNumbered(type, bill, bill.billNumber, number, async (tx, billNumber) =>
+      (await tx.insert(schema.bills).values({ ...bill, billNumber } as any).returning())[0]);
   }
 
   async backfillBillsCompanyId(): Promise<{ updated: number }> {
@@ -19687,16 +19611,11 @@ export class DbStorage implements IStorage {
     }
   }
 
-  async createVariation(variation: InsertVariation): Promise<Variation> {
-    try {
-      const result = await db.insert(schema.variations)
-        .values(variation)
-        .returning();
-      return result[0];
-    } catch (error) {
-      console.error("Database error in createVariation:", error);
-      throw error;
-    }
+  async createVariation(
+    variation: Unnumbered<InsertVariation, "variationNumber"> & { source?: string }, number?: NumberOverride,
+  ): Promise<Variation> {
+    return this.saveNumbered("variation", variation, variation.variationNumber, number, async (tx, variationNumber) =>
+      (await tx.insert(schema.variations).values({ ...variation, variationNumber } as any).returning())[0]);
   }
 
   async updateVariation(id: string, variation: Partial<InsertVariation>): Promise<Variation | undefined> {
@@ -20179,49 +20098,6 @@ export class DbStorage implements IStorage {
     }
   }
 
-  async getNextClientInvoiceNumber(prefix: string, startNumber: number, companyId: string): Promise<string> {
-    try {
-      // Company-scoped: invoice numbers are unique per company, and one
-      // company's sequence must never advance off another company's invoices.
-      const allInvoices = await db.select({ invoiceNumber: schema.clientInvoices.invoiceNumber })
-        .from(schema.clientInvoices)
-        .where(and(
-          eq(schema.clientInvoices.companyId, companyId),
-          sql`${schema.clientInvoices.invoiceNumber} like ${prefix + '%'}`
-        ));
-
-      let maxNum = startNumber - 1;
-      for (const inv of allInvoices) {
-        const raw = inv.invoiceNumber;
-        if (!raw) continue;
-        const numStr = raw.slice(prefix.length);
-        const num = parseInt(numStr, 10);
-        if (!isNaN(num) && num > maxNum) maxNum = num;
-      }
-      return `${prefix}${maxNum + 1}`;
-    } catch (error) {
-      console.error("Database error in getNextClientInvoiceNumber:", error);
-      throw error;
-    }
-  }
-
-  async getClientInvoiceNumbersByPrefix(prefix: string, companyId: string): Promise<string[]> {
-    try {
-      const rows = await db.select({ invoiceNumber: schema.clientInvoices.invoiceNumber })
-        .from(schema.clientInvoices)
-        .where(and(
-          eq(schema.clientInvoices.companyId, companyId),
-          sql`${schema.clientInvoices.invoiceNumber} like ${prefix + '%'}`
-        ));
-      return rows
-        .map((r) => r.invoiceNumber)
-        .filter((n): n is string => !!n);
-    } catch (error) {
-      console.error("Database error in getClientInvoiceNumbersByPrefix:", error);
-      throw error;
-    }
-  }
-
   async getClientInvoice(id: string): Promise<ClientInvoice | undefined> {
     try {
       const result = await db.select()
@@ -20248,26 +20124,9 @@ export class DbStorage implements IStorage {
     }
   }
 
-  async createClientInvoice(invoice: InsertClientInvoice): Promise<ClientInvoice> {
-    try {
-      // Tenancy: derive companyId from the owning project when the caller
-      // didn't supply it, so the per-company invoice-number constraint applies.
-      let values = invoice as any;
-      if (!values.companyId && values.projectId) {
-        const [proj] = await db.select({ companyId: schema.projects.companyId })
-          .from(schema.projects)
-          .where(eq(schema.projects.id, values.projectId))
-          .limit(1);
-        if (proj?.companyId) values = { ...values, companyId: proj.companyId };
-      }
-      const result = await db.insert(schema.clientInvoices)
-        .values(values)
-        .returning();
-      return result[0];
-    } catch (error) {
-      console.error("Database error in createClientInvoice:", error);
-      throw error;
-    }
+  async createClientInvoice(invoice: InsertClientInvoice, number?: NumberOverride): Promise<ClientInvoice> {
+    return this.saveNumbered("client_invoice", invoice as any, invoice.invoiceNumber, number, async (tx, invoiceNumber, companyId) =>
+      (await tx.insert(schema.clientInvoices).values({ ...(invoice as any), invoiceNumber, companyId }).returning())[0]);
   }
 
   async updateClientInvoice(id: string, invoice: Partial<InsertClientInvoice>): Promise<ClientInvoice | undefined> {
@@ -20483,32 +20342,20 @@ export class DbStorage implements IStorage {
   // Create an invoice AND all of its child rows in one transaction — either
   // everything commits or nothing does (the old path was ~15 serial requests
   // that could fail halfway and leave a half-saved invoice).
-  async createClientInvoiceFull(invoice: InsertClientInvoice, children: ClientInvoiceChildren): Promise<ClientInvoice> {
-    try {
-      // Tenancy: derive companyId from the owning project when absent (same as
-      // createClientInvoice).
-      let values = invoice as any;
-      if (!values.companyId && values.projectId) {
-        const [proj] = await db.select({ companyId: schema.projects.companyId })
-          .from(schema.projects)
-          .where(eq(schema.projects.id, values.projectId))
-          .limit(1);
-        if (proj?.companyId) values = { ...values, companyId: proj.companyId };
-      }
-      return await db.transaction(async (tx) => {
-        const [created] = await tx.insert(schema.clientInvoices).values(values).returning();
-        // Nothing claimed on this invoice yet, so every incoming claim is new.
-        await this.assertClaimsNotWorsenedTx(tx, created.projectId, created.id, children, {
-          variations: {},
-          allowances: {},
-        });
-        await this.insertClientInvoiceChildrenTx(tx, created.id, children);
-        return created;
+  async createClientInvoiceFull(
+    invoice: InsertClientInvoice, children: ClientInvoiceChildren, number?: NumberOverride,
+  ): Promise<ClientInvoice> {
+    return this.saveNumbered("client_invoice", invoice as any, invoice.invoiceNumber, number, async (tx, invoiceNumber, companyId) => {
+      const [created] = await tx.insert(schema.clientInvoices)
+        .values({ ...(invoice as any), invoiceNumber, companyId }).returning();
+      // Nothing claimed on this invoice yet, so every incoming claim is new.
+      await this.assertClaimsNotWorsenedTx(tx, created.projectId, created.id, children, {
+        variations: {},
+        allowances: {},
       });
-    } catch (error) {
-      console.error("Database error in createClientInvoiceFull:", error);
-      throw error;
-    }
+      await this.insertClientInvoiceChildrenTx(tx, created.id, children);
+      return created;
+    });
   }
 
   // Update an invoice and REPLACE its child rows wholesale in one transaction.
@@ -21877,51 +21724,10 @@ export class DbStorage implements IStorage {
     });
   }
 
-  /**
-   * The next PR26-027 for a company, counting on from this year's older
-   * PROP-2026-0026 numbers too (shared/proposalNumber.ts).
-   *
-   * Company-scoped lock + MAX: proposal numbers are unique per company, and
-   * one company's sequence must never advance off another company's proposals.
-   * The lock is held to the end of the caller's transaction.
-   */
-  private async takeProposalNumber(
-    tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
-    companyId: string | null,
-  ): Promise<string> {
-    const year = new Date().getFullYear();
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(42, hashtext(${(companyId ?? '') + ':' + year}))`);
-    const rows = await tx
-      .select({ n: schema.proposals.proposalNumber })
-      .from(schema.proposals)
-      .where(and(
-        companyId === null ? isNull(schema.proposals.companyId) : eq(schema.proposals.companyId, companyId),
-        or(
-          sql`${schema.proposals.proposalNumber} LIKE ${`PROP-${year}-%`}`,
-          sql`${schema.proposals.proposalNumber} LIKE ${`PR${String(year % 100).padStart(2, '0')}-%`}`,
-        ),
-      ));
-    return nextProposalNumber(rows.map((r) => r.n), year);
-  }
-
-  async getNextProposalNumber(companyId: string): Promise<string> {
-    return await db.transaction((tx) => this.takeProposalNumber(tx, companyId));
-  }
-
-  async createProposalAtomic(proposal: Omit<InsertProposal, 'proposalNumber'>): Promise<Proposal> {
-    return await db.transaction(async (tx) => {
-      // Derive the tenant from the owning project — never trust a client-supplied
-      // companyId. Numbering, locking and the stored row all use this value.
-      const projectRows = await tx.select({ companyId: schema.projects.companyId })
-        .from(schema.projects)
-        .where(eq(schema.projects.id, proposal.projectId));
-      const companyId = projectRows[0]?.companyId ?? null;
-      const proposalNumber = await this.takeProposalNumber(tx, companyId);
-      const inserted = await tx.insert(schema.proposals)
-        .values({ ...proposal, proposalNumber, companyId })
-        .returning();
-      return inserted[0];
-    });
+  async createProposalAtomic(proposal: Omit<InsertProposal, 'proposalNumber'>, number?: NumberOverride): Promise<Proposal> {
+    // The tenant comes from the owning project — never a client-supplied companyId.
+    return this.saveNumbered("proposal", { projectId: proposal.projectId }, null, number, async (tx, proposalNumber, companyId) =>
+      (await tx.insert(schema.proposals).values({ ...proposal, proposalNumber, companyId }).returning())[0]);
   }
 
   async createProposalRevision(parentId: string, overrides?: Partial<InsertProposal>): Promise<Proposal> {
@@ -21941,9 +21747,8 @@ export class DbStorage implements IStorage {
     const rootId = parent.parentProposalId ?? parent.id;
 
     return await db.transaction(async (tx) => {
-      const year = new Date().getFullYear();
       // Resolve the tenant: newer proposals carry companyId directly; legacy
-      // rows fall back to the owning project. Numbering below is per company.
+      // rows fall back to the owning project.
       let companyId: string | null = (parent as any).companyId ?? null;
       if (!companyId) {
         const projectRows = await tx.select({ companyId: schema.projects.companyId })
@@ -21951,7 +21756,6 @@ export class DbStorage implements IStorage {
           .where(eq(schema.projects.id, parent.projectId));
         companyId = projectRows[0]?.companyId ?? null;
       }
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(42, hashtext(${(companyId ?? '') + ':' + year}))`);
       await tx.execute(sql`SELECT pg_advisory_xact_lock(43, hashtext(${rootId}))`);
 
       const familyRows = await tx
@@ -21970,10 +21774,9 @@ export class DbStorage implements IStorage {
       const maxVersion = familyRows.reduce((m, r) => Math.max(m, r.version ?? 1), parent.version ?? 1);
       const nextVersion = maxVersion + 1;
 
-      const newNumber = await this.takeProposalNumber(tx, companyId);
-
       const baseValues: typeof schema.proposals.$inferInsert = {
-        proposalNumber: newNumber,
+        // Revisions share the number; the version says which one it is.
+        proposalNumber: parent.proposalNumber,
         companyId,
         name: parent.name,
         projectId: parent.projectId,
@@ -25633,16 +25436,9 @@ export class DbStorage implements IStorage {
     }
   }
 
-  async createMinute(minute: InsertMinute): Promise<Minute> {
-    try {
-      const result = await db.insert(schema.minutes)
-        .values(minute)
-        .returning();
-      return result[0] as Minute;
-    } catch (error) {
-      console.error("Database error in createMinute:", error);
-      throw error;
-    }
+  async createMinute(minute: InsertMinute, companyId?: string | null): Promise<Minute> {
+    return this.saveNumbered("minute", { projectId: minute.projectId, companyId }, null, undefined, async (tx, minuteNumber) =>
+      (await tx.insert(schema.minutes).values({ ...minute, minuteNumber }).returning())[0] as Minute);
   }
 
   async updateMinute(id: string, minute: Partial<InsertMinute>): Promise<Minute | undefined> {
@@ -27387,16 +27183,11 @@ export class DbStorage implements IStorage {
     }
   }
 
-  async createPurchaseOrder(po: InsertPurchaseOrder): Promise<PurchaseOrder> {
-    try {
-      const result = await db.insert(schema.purchaseOrders)
-        .values(po)
-        .returning();
-      return result[0] as PurchaseOrder;
-    } catch (error) {
-      console.error("Database error in createPurchaseOrder:", error);
-      throw error;
-    }
+  async createPurchaseOrder(po: Unnumbered<InsertPurchaseOrder, "poNumber">, number?: PONumberOptions): Promise<PurchaseOrder> {
+    // A sub PO is a main PO to one of our own subcontractor logins (their timesheets).
+    const type = po.poType === "site" ? "site_po" as const : number?.subPo || po.supplierUserId ? "sub_po" as const : "purchase_order" as const;
+    return this.saveNumbered(type, po, po.poNumber, number, async (tx, poNumber) =>
+      (await tx.insert(schema.purchaseOrders).values({ ...po, poNumber, isSubPo: type === "sub_po" } as any).returning())[0] as PurchaseOrder);
   }
 
   async updatePurchaseOrder(id: string, po: Partial<InsertPurchaseOrder>): Promise<PurchaseOrder | undefined> {
@@ -27419,64 +27210,6 @@ export class DbStorage implements IStorage {
       return true;
     } catch (error) {
       console.error("Database error in deletePurchaseOrder:", error);
-      throw error;
-    }
-  }
-
-  async getNextPONumber(companyId: string, poType: "main" | "site"): Promise<string> {
-    try {
-      if (poType === 'site') {
-        // Site POs use SP-YYMM-SEQ with monthly reset
-        const now = new Date();
-        const yy = String(now.getFullYear()).slice(2);
-        const mm = String(now.getMonth() + 1).padStart(2, '0');
-        const prefix = `SP-${yy}${mm}`;
-
-        const existing = await db
-          .select({ poNumber: schema.purchaseOrders.poNumber })
-          .from(schema.purchaseOrders)
-          .where(and(
-            eq(schema.purchaseOrders.companyId, companyId),
-            eq(schema.purchaseOrders.poType, 'site'),
-            sql`${schema.purchaseOrders.poNumber} LIKE ${prefix + '-%'}`
-          ))
-          .orderBy(desc(schema.purchaseOrders.poNumber))
-          .limit(1);
-
-        const lastSeq = existing[0]
-          ? parseInt(existing[0].poNumber.split('-')[2] ?? '0', 10) || 0
-          : 0;
-
-        return `${prefix}-${String(lastSeq + 1).padStart(3, '0')}`;
-      }
-
-      // Standard POs: PO-YYYY-SEQ (annual reset)
-      const year = new Date().getFullYear();
-      const prefix = "PO";
-      
-      const result = await db.select({ poNumber: schema.purchaseOrders.poNumber })
-        .from(schema.purchaseOrders)
-        .where(
-          and(
-            eq(schema.purchaseOrders.companyId, companyId),
-            eq(schema.purchaseOrders.poType, poType),
-            sql`${schema.purchaseOrders.poNumber} LIKE ${prefix + '-' + year + '-%'}`
-          )
-        )
-        .orderBy(desc(schema.purchaseOrders.poNumber))
-        .limit(1);
-      
-      let nextNumber = 1;
-      if (result.length > 0 && result[0].poNumber) {
-        const parts = result[0].poNumber.split('-');
-        if (parts.length === 3) {
-          nextNumber = parseInt(parts[2], 10) + 1;
-        }
-      }
-      
-      return `${prefix}-${year}-${String(nextNumber).padStart(3, '0')}`;
-    } catch (error) {
-      console.error("Database error in getNextPONumber:", error);
       throw error;
     }
   }

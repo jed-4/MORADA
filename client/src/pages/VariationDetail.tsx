@@ -1,3 +1,5 @@
+import { NewDocumentNumber, NumberOverrideButton, NumberText } from "@/components/documents/DocumentNumber";
+import { displayNumber } from "@shared/documentNumbers";
 import { allowanceRows, type ProjectAllowancesResponse } from "@shared/contractedEstimate";
 import { useEffect, useState, useRef, useMemo } from "react";
 import { VariationRemindersSection } from "@/components/variations/VariationRemindersSection";
@@ -87,7 +89,7 @@ import { logActivity } from "@/lib/activityLogger";
 import type { Variation, VariationItem, Project } from "@shared/schema";
 
 const variationFormSchema = z.object({
-  variationNumber: z.string().min(1, "Variation number is required"),
+  variationNumber: z.string().optional(), // shown only; the server gives it on save
   projectId: z.string().min(1, "Project is required"),
   name: z.string().min(1, "Name is required"),
   approvalDeadline: z.date().optional(),
@@ -192,6 +194,9 @@ export default function VariationDetail() {
   const isEditMode = !!(effectiveVariationId && effectiveVariationId !== "new");
   const isMobile = useIsMobile();
 
+  // Null = the next number, given when the variation is saved.
+  const [numberOverride, setNumberOverride] = useState<string | null>(null);
+
   // Cost lines state
   const [costLines, setCostLines] = useState<CostLine[]>([]);
   const [allowanceLines, setAllowanceLines] = useState<AllowanceLine[]>([]);
@@ -255,7 +260,7 @@ export default function VariationDetail() {
     enabled: isEditMode,
   });
 
-  useVariationCrumbs(projectIdFromParams, isEditMode ? variation?.variationNumber ?? "Variation" : "New variation");
+  useVariationCrumbs(projectIdFromParams, isEditMode ? variation?.variationNumber ?? "Variation" : "New variation", variation?.projectId);
 
   // Approved variations are immutable (server-enforced): the editor renders
   // read-only and the only available action is Reject.
@@ -713,7 +718,6 @@ export default function VariationDetail() {
       const projectIdToUse = projectIdFromParams || projects[0]?.id;
       if (projectIdToUse) {
         form.setValue("projectId", projectIdToUse);
-        form.setValue("variationNumber", "Auto-generated");
       }
     }
   }, [projects, isEditMode, form, projectIdFromParams]);
@@ -1270,6 +1274,7 @@ export default function VariationDetail() {
         ...data,
         approvalDeadline: data.approvalDeadline || undefined,
         daysChanged: data.daysChanged || undefined,
+        numberOverride: numberOverride?.trim() || undefined,
         globalMarkupPercent: globalMarkup === "" ? null : globalMarkupValue(),
         // subtotal/gstAmount/totalAmount/paidAmount/balanceAmount are
         // server-maintained — recomputed from items/bills/timesheets on every
@@ -2105,8 +2110,19 @@ export default function VariationDetail() {
   const detailsBody = (
     <div>
       <RailFact label="Variation no." testId="text-variation-number">
-        {isLocked || !isEditMode ? form.watch("variationNumber") : (
-          <Input className="h-7 w-32 text-right text-xs md:text-xs" {...form.register("variationNumber")} data-testid="input-variation-number" />
+        {!isEditMode ? (
+          <NewDocumentNumber type="variation" projectId={form.watch("projectId")} override={numberOverride} onOverride={setNumberOverride} className="text-xs" />
+        ) : (
+          <span className="inline-flex items-center gap-1">
+            <NumberText>{form.watch("variationNumber")}</NumberText>
+            {variation?.status === "draft" && (
+              <NumberOverrideButton
+                type="variation" id={variation.id} number={variation.variationNumber}
+                invalidate={[["/api/variations"], [`/api/variations/${variation.id}`]]}
+                onChanged={(n) => form.setValue("variationNumber", n)}
+              />
+            )}
+          </span>
         )}
       </RailFact>
       <RailFact label="Approval deadline" testId="text-approval-deadline">
@@ -2257,7 +2273,7 @@ export default function VariationDetail() {
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="page-variation-detail">
       <VariationBar
-        label={isEditMode ? form.watch("variationNumber") : "New variation"}
+        label={isEditMode ? displayNumber(form.watch("variationNumber")) || "Variation" : "New variation"}
         status={isEditMode ? <VariationStatusDot status={status} testId="status-variation" /> : undefined}
         onBack={handleCancel}
       >
