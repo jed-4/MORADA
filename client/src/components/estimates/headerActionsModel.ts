@@ -42,7 +42,7 @@ export function pickLinkedProposal<P extends ProposalLike>(
 }
 
 export function proposalLabel(p: ProposalLike): string {
-  const num = p.proposalNumber ? ` #${p.proposalNumber}` : "";
+  const num = p.proposalNumber ? ` ${p.proposalNumber}` : "";
   const rev = (p.version ?? 1) > 1 ? ` · Rev ${String.fromCharCode(64 + (p.version ?? 1))}` : "";
   return `${p.name || "Proposal"}${num}${rev}`;
 }

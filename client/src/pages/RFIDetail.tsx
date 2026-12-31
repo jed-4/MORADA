@@ -1,3 +1,4 @@
+import { NumberOverrideButton } from "@/components/documents/DocumentNumber";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useState, useEffect, useRef, useCallback } from "react";
@@ -221,6 +222,10 @@ export default function RFIDetail() {
           <DocumentHeader
             onBack={handleGoBack}
             title={rfi.rfiNumber}
+            projectName={project?.name}
+            numberAction={rfi.status === "draft" ? (
+              <NumberOverrideButton type="rfi" id={rfi.id} number={rfi.rfiNumber} invalidate={[["/api/rfis"], [`/api/rfis/${rfi.id}`]]} />
+            ) : undefined}
             status={
               <div className="flex items-center gap-1.5 flex-shrink-0">
                 <Badge style={{ backgroundColor: statusInfo.color, color: "#fff" }}>

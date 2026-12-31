@@ -134,7 +134,7 @@ function DefectCard({ defect, onOpen, priorityOptions, typeOptions, showStage, d
 
           {/* Title */}
           <h4 className="text-[12px] font-semibold text-foreground mt-2 line-clamp-2">
-            <span className="text-muted-foreground font-medium mr-1">{defect.ref}</span>
+            <span className="text-muted-foreground font-medium mr-1 whitespace-nowrap tabular-nums">{defect.ref}</span>
             {defect.title}
           </h4>
 

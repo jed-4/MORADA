@@ -32,7 +32,19 @@ import { useDebounce } from "@/hooks/use-debounce";
 import { useClientPortal } from "@/hooks/use-client-portal";
 import { Marked, useKnowledgeSearch } from "@/components/knowledge/KnowledgeHome";
 import { pageHref, trail, useKnowledgeTree } from "@/components/knowledge/knowledge";
+import { apiRequest } from "@/lib/queryClient";
+import { documentHref } from "@/lib/documentHref";
+import { DOCUMENT_TYPE_INFO, displayNumber, type DocumentType } from "@shared/documentNumbers";
 import type { Project, Contact, Task } from "@shared/schema";
+
+interface DocumentHit {
+  type: DocumentType;
+  id: string;
+  number: string;
+  title: string | null;
+  projectId: string | null;
+  projectName: string | null;
+}
 
 interface GlobalSearchProps {
   open: boolean;
@@ -67,6 +79,22 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
   const knowledge = useKnowledgeSearch(knowledgeQuery, open && seesKnowledge);
   const { pages: knowledgePages } = useKnowledgeTree(open && seesKnowledge);
   const knowledgeHits = search.trim() ? (knowledge.data?.hits ?? []).slice(0, 6) : [];
+  // Documents are found by the server: by number, any part of it, or by project.
+  const [asked, setAsked] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setAsked(search.trim()), 200);
+    return () => clearTimeout(t);
+  }, [search]);
+  const searching = asked.length >= 2;
+  const { data: found, isFetching } = useQuery<DocumentHit[]>({
+    queryKey: ["/api/document-search", asked],
+    queryFn: () => apiRequest(`/api/document-search?q=${encodeURIComponent(asked)}`, "GET"),
+    enabled: open && searching,
+    staleTime: 0,
+    placeholderData: (previous) => previous,
+  });
+  const documents = search.trim().length >= 2 && searching ? found ?? [] : [];
+  const waiting = search.trim().length >= 2 && (isFetching || asked !== search.trim());
 
   // Filter results based on search
   const filteredProjects = useMemo(() => {
@@ -75,6 +103,7 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
     return projects
       .filter(p => 
         p.name.toLowerCase().includes(query) ||
+        p.jobNumber?.toLowerCase().includes(query) ||
         p.description?.toLowerCase().includes(query)
       )
       .slice(0, 8);
@@ -143,16 +172,16 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
   }, [open]);
 
   return (
-    <CommandDialog open={open} onOpenChange={onOpenChange}>
+    <CommandDialog open={open} onOpenChange={onOpenChange} shouldFilter={false}>
       <DialogTitle className="sr-only">Search</DialogTitle>
       <CommandInput 
-        placeholder="Search projects, contacts, tasks..." 
+        placeholder="Search projects, documents by number, contacts, tasks..." 
         value={search}
         onValueChange={setSearch}
         data-testid="input-global-search"
       />
       <CommandList>
-        <CommandEmpty>No results found.</CommandEmpty>
+        <CommandEmpty>{waiting ? "Searching…" : "No results found."}</CommandEmpty>
 
         {knowledgeHits.length > 0 && (
           <CommandGroup heading="Knowledge Base">
@@ -187,10 +216,11 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
             {filteredNavItems.map((item) => (
               <CommandItem
                 key={item.path}
+                  value={`nav-${item.path}`}
                 onSelect={() => handleSelect(item.path)}
                 data-testid={`search-nav-${item.name.toLowerCase()}`}
               >
-                <item.icon className="h-4 w-4 mr-2 text-muted-foreground" />
+                <item.icon className="h-4 w-4 mr-2 opacity-70" />
                 <span>{item.name}</span>
               </CommandItem>
             ))}
@@ -205,14 +235,38 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
               {filteredProjects.map((project) => (
                 <CommandItem
                   key={project.id}
+                  value={`project-${project.id}`}
                   onSelect={() => handleSelect(`/projects/${project.id}`)}
                   data-testid={`search-project-${project.id}`}
                 >
-                  <Folder className="h-4 w-4 mr-2 text-muted-foreground" />
+                  <Folder className="h-4 w-4 mr-2 opacity-70" />
                   <span>{project.name}</span>
                   {project.isArchived && (
-                    <span className="ml-2 text-xs text-muted-foreground">(Archived)</span>
+                    <span className="ml-2 text-xs opacity-70">(Archived)</span>
                   )}
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </>
+        )}
+
+        {/* Documents */}
+        {documents.length > 0 && (
+          <>
+            <CommandSeparator />
+            <CommandGroup heading="Documents">
+              {documents.map((doc) => (
+                <CommandItem
+                  key={`${doc.type}-${doc.id}`}
+                  value={`document-${doc.type}-${doc.id}`}
+                  onSelect={() => handleSelect(documentHref(doc))}
+                  data-testid={`search-document-${doc.id}`}
+                >
+                  <FileText className="h-4 w-4 mr-2 flex-shrink-0 opacity-70" />
+                  <span className="flex-shrink-0 whitespace-nowrap font-medium tabular-nums">{displayNumber(doc.number)}</span>
+                  <span className="ml-2 min-w-0 flex-1 truncate text-xs opacity-70">
+                    {[DOCUMENT_TYPE_INFO[doc.type].noun.replace(/^./, (c) => c.toUpperCase()), doc.title, doc.projectName].filter(Boolean).join(" · ")}
+                  </span>
                 </CommandItem>
               ))}
             </CommandGroup>
@@ -227,13 +281,14 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
               {filteredContacts.map((contact) => (
                 <CommandItem
                   key={contact.id}
+                  value={`contact-${contact.id}`}
                   onSelect={() => handleSelect(`/contacts?id=${contact.id}`)}
                   data-testid={`search-contact-${contact.id}`}
                 >
-                  <Users className="h-4 w-4 mr-2 text-muted-foreground" />
+                  <Users className="h-4 w-4 mr-2 opacity-70" />
                   <span>{contact.name || contact.company || `${contact.firstName} ${contact.lastName}`}</span>
                   {contact.contactType && (
-                    <span className="ml-2 text-xs text-muted-foreground capitalize">({contact.contactType})</span>
+                    <span className="ml-2 text-xs opacity-70 capitalize">({contact.contactType})</span>
                   )}
                 </CommandItem>
               ))}
@@ -249,13 +304,14 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
               {filteredTasks.map((task) => (
                 <CommandItem
                   key={task.id}
-                  onSelect={() => handleSelect(`/projects/${task.projectId}/tasks?taskId=${task.id}`)}
+                  value={`task-${task.id}`}
+                  onSelect={() => handleSelect(task.projectId ? `/projects/${task.projectId}/tasks?taskId=${task.id}` : `/business/tasks?taskId=${task.id}`)}
                   data-testid={`search-task-${task.id}`}
                 >
-                  <CheckSquare className="h-4 w-4 mr-2 text-muted-foreground" />
+                  <CheckSquare className="h-4 w-4 mr-2 opacity-70" />
                   <span className="truncate">{task.title}</span>
                   {task.status && (
-                    <span className="ml-2 text-xs text-muted-foreground capitalize">({task.status})</span>
+                    <span className="ml-2 text-xs opacity-70 capitalize">({task.status})</span>
                   )}
                 </CommandItem>
               ))}

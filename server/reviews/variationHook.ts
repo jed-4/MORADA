@@ -16,7 +16,7 @@
  *    client for signature" (VariationDetail's sendForApproval), so a $0,
  *    line-item-less variation landing there would tell the builder the client
  *    has already been asked to sign something that does not exist yet. `draft`
- *    matches the existing SEL-OA- auto-variation.
+ *    matches the over-allowance variation selections raise.
  *
  * 3. CONSERVATIVE money. A range books its LOW end and "TBC"/no estimate books
  *    zero (see variationSeedAmountCents). A variation that starts too low gets
@@ -44,9 +44,6 @@ export interface VariationSourceReview {
   costImpactNote: string | null;
 }
 
-/** Prefix marking a variation this hook raised. Mirrors SEL-OA- for selections. */
-export const REVIEW_VARIATION_PREFIX = "REV-";
-
 /**
  * Should approving this review raise a variation?
  *
@@ -63,15 +60,11 @@ export function shouldRaiseVariation(
 /**
  * The variation row to insert.
  *
- * `variationNumber` follows the SEL-OA- precedent: a prefix plus a base36
- * timestamp rather than the sequential generator, because a draft raised
- * automatically should not consume a number in the client-visible sequence
- * before the builder has decided to keep it. The unique index on
- * (project_id, variation_number) is what actually guarantees no collision.
+ * It carries no number: storage.createVariation gives it the next one in the
+ * project's run, like any other variation. `source` says how it was raised.
  */
 export function buildVariationForReview(
   review: VariationSourceReview,
-  now: number,
 ): Record<string, unknown> {
   const estimate: ReviewCostEstimate = {
     mode: review.costImpactEstimateMode as ReviewCostEstimate["mode"],
@@ -88,7 +81,7 @@ export function buildVariationForReview(
 
   return {
     projectId: review.projectId,
-    variationNumber: `${REVIEW_VARIATION_PREFIX}${now.toString(36).toUpperCase()}`,
+    source: "review",
     name: `Review approved: ${review.name}`,
     status: "draft",
     // Free-text link back, matching how the selections hook uses relatedTo.

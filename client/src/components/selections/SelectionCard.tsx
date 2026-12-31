@@ -3,6 +3,7 @@
 // (a "still browsing" signal); once chosen, the chosen option's photo IS the
 // card. Card click opens the full selection; quick view is the corner button.
 
+import { NumberText } from "@/components/documents/DocumentNumber";
 import { CroppedImage } from "@/components/CroppedImage";
 import { cn } from "@/lib/utils";
 import {
@@ -158,6 +159,7 @@ export function SelectionCard({
       <div className="p-3">
         <div className="text-[12.5px] font-medium leading-snug truncate">{selection.name}</div>
         <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-muted-foreground truncate">
+          {selection.selectionNumber && <NumberText className="shrink-0">{selection.selectionNumber}</NumberText>}
           {selection.category && (
             <span className="inline-flex items-center gap-1">
               <span className="rounded-full" style={{ width: 5, height: 5, backgroundColor: getCategoryColour(selection.category) }} />

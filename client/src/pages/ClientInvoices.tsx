@@ -1,3 +1,4 @@
+import { displayNumber } from "@shared/documentNumbers";
 import { allowanceRows, type ProjectAllowancesResponse } from "@shared/contractedEstimate";
 import { useState, useMemo, type ReactNode } from "react";
 import { usePermission } from "@/hooks/use-permission";
@@ -403,8 +404,8 @@ function ClientInvoicesInner({ embedded }: { embedded?: boolean } = {}) {
     switch (col.key) {
       case "invoice_number":
         content = (
-          <span className="font-semibold text-foreground" data-testid={`cell-number-${invoice.id}`}>
-            {invoice.invoiceNumber || <span className="text-muted-foreground italic font-normal">No number</span>}
+          <span className="whitespace-nowrap tabular-nums font-semibold text-foreground" data-testid={`cell-number-${invoice.id}`}>
+            {displayNumber(invoice.invoiceNumber) || <span className="text-muted-foreground italic font-normal">No number</span>}
           </span>
         );
         break;
@@ -505,7 +506,8 @@ function ClientInvoicesInner({ embedded }: { embedded?: boolean } = {}) {
       },
       cell: ({ row }) => renderCell(col, row.original),
       meta: {
-        defaultWidth: col.key === "name" ? 240 : col.key === "invoice_number" ? 110 : col.key === "invoice_date" || col.key === "due_date" ? 104 : col.defaultWidth,
+        defaultWidth: col.key === "name" ? 240 : col.key === "invoice_number" ? 130 : col.key === "invoice_date" || col.key === "due_date" ? 104 : col.defaultWidth,
+        minWidth: col.key === "invoice_number" ? 124 : undefined,
         align: col.align,
         headerLabel: col.label,
         flex: col.key === "name",

@@ -1,3 +1,4 @@
+import { NewDocumentNumber, NumberOverrideButton } from "@/components/documents/DocumentNumber";
 import { allowanceItems, type ProjectAllowancesResponse } from "@shared/contractedEstimate";
 
 import { useEffect, useState, useCallback, useRef, lazy, Suspense } from "react";
@@ -180,7 +181,7 @@ function dedupeSupplierOptions(all: any[], selectedId: string | undefined): any[
 }
 
 const billFormSchema = z.object({
-  billNumber: z.string().min(1, "Bill number is required"),
+  billNumber: z.string(), // shown only; the server gives it on save
   projectId: z.string().min(1, "Project is required"),
   supplierId: z.string().min(1, "Supplier is required"),
   billType: z.enum(["bill", "credit", "receipt"]).default("bill"),
@@ -710,16 +711,8 @@ export default function BillDetail() {
     enabled: isEditMode,
   });
 
-  // The global query client sets staleTime: Infinity, which meant the number
-  // fetched for the first new-bill form was reused for every later one in the
-  // session — by then already taken. The server assigns the real number on
-  // create regardless; this just keeps the field from displaying a stale one.
-  const { data: nextBillNumberData } = useQuery<{ billNumber: string }>({
-    queryKey: ["/api/bills/next-number"],
-    enabled: !isEditMode,
-    staleTime: 0,
-    refetchOnMount: "always",
-  });
+  // Null = the next number, given when the bill is saved.
+  const [numberOverride, setNumberOverride] = useState<string | null>(null);
 
   const form = useForm<BillFormData>({
     resolver: zodResolver(billFormSchema),
@@ -895,12 +888,6 @@ export default function BillDetail() {
       form.setValue("projectId", projectId);
     }
   }, [isEditMode, projectId]);
-
-  useEffect(() => {
-    if (!isEditMode && nextBillNumberData?.billNumber) {
-      form.setValue("billNumber", nextBillNumberData.billNumber);
-    }
-  }, [nextBillNumberData, isEditMode]);
 
   useEffect(() => {
     if (!colMenuOpen) return;
@@ -1512,6 +1499,7 @@ export default function BillDetail() {
       }
       const billData = {
         ...data,
+        numberOverride: numberOverride?.trim() || undefined,
         billDate: new Date(data.billDate),
         dueDate: data.dueDate ? new Date(data.dueDate) : undefined,
         subtotal: Math.round(calculateSubtotal() * 100),
@@ -1568,19 +1556,7 @@ export default function BillDetail() {
       // leaves a real bill behind, so the next Save must update it.
       if (newBill?.id) createdBillIdRef.current = newBill.id;
       queryClient.invalidateQueries({ queryKey: ["/api/bills"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/bills/next-number"] });
       queryClient.invalidateQueries({ queryKey: ["/api/projects", form.getValues("projectId"), "allowances"] });
-
-      // The server owns the bill number, so it can differ from the one the form
-      // was showing. Say so rather than letting the bill quietly land under a
-      // different reference than the one the user just looked at.
-      const shown = form.getValues("billNumber");
-      if (newBill?.billNumber && shown && newBill.billNumber !== shown) {
-        toast({
-          title: `Saved as ${newBill.billNumber}`,
-          description: `${shown} was already taken, so this bill was given the next free number.`,
-        });
-      }
 
       if (form.getValues("sendToXero") && newBill?.id) {
         setIsSyncingToXero(true);
@@ -3249,6 +3225,18 @@ export default function BillDetail() {
         >
           {BILL_STATUS_CHIP[bill.status]?.label ?? bill.status}
         </span>
+      ) : !isEditMode ? (
+        <NewDocumentNumber
+          type={isCredit ? "credit_note" : "bill"} projectId={form.watch("projectId")}
+          override={numberOverride} onOverride={setNumberOverride} className="flex-shrink-0"
+        />
+      ) : undefined}
+      projectName={headerProject}
+      numberAction={isEditMode && bill?.status === "draft" && !(bill as any).xeroInvoiceId ? (
+        <NumberOverrideButton
+          type={isCredit ? "credit_note" : "bill"} id={bill.id} number={bill.billNumber} invalidate={[["/api/bills"]]}
+          onChanged={(n) => form.setValue("billNumber", n)}
+        />
       ) : undefined}
       context={[isEditMode && isCredit ? "Credit note" : null, headerSupplier, headerProject].filter(Boolean).join(" · ") || null}
       contextAfter={reimbursementFlag}
@@ -3574,7 +3562,7 @@ export default function BillDetail() {
                             }}
                             data-testid={`row-po-${po.id}`}
                           >
-                            <td className="px-3 py-2 font-mono font-medium">{po.poNumber}</td>
+                            <td className="px-3 py-2 font-medium whitespace-nowrap tabular-nums">{po.poNumber}</td>
                             <td className="px-3 py-2 text-muted-foreground max-w-[180px] truncate">{description}</td>
                             <td className="px-3 py-2 truncate max-w-[140px]">{supplierName}</td>
                             <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{formatDate(po.poDate)}</td>

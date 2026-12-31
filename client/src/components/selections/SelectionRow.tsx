@@ -2,6 +2,7 @@
 // deadline, sticky actions. Row click opens the full selection; the quick-view
 // drawer is an explicit affordance (peek button / kebab item).
 
+import { NumberText } from "@/components/documents/DocumentNumber";
 import React from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -115,6 +116,7 @@ export function SelectionRow({
           {selection.name}
         </div>
         <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-muted-foreground truncate">
+          {selection.selectionNumber && <NumberText className="shrink-0">{selection.selectionNumber}</NumberText>}
           {!columns.category && selection.category && (
             <span className="inline-flex items-center gap-1 shrink-0">
               <span className="rounded-full" style={{ width: 6, height: 6, backgroundColor: getCategoryColour(selection.category) }} />

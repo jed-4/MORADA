@@ -218,7 +218,7 @@ export function XeroReviewDialog({ open, onOpenChange, onOpenBill }: Props) {
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-medium text-sm truncate">{b.billNumber}</span>
+                          <span className="font-medium text-sm whitespace-nowrap tabular-nums">{b.billNumber}</span>
                           <Badge
                             variant="outline"
                             className="text-[10px] px-1.5 py-0 border-0"

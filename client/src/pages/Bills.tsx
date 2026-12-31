@@ -1,3 +1,4 @@
+import { NumberText } from "@/components/documents/DocumentNumber";
 import { useState, useMemo, useEffect } from "react";
 import { type ColumnDef } from "@tanstack/react-table";
 import { type DataTableColumnMeta } from "@/components/morada-data-table";
@@ -1123,7 +1124,7 @@ export default function Bills({ embedded }: { embedded?: boolean } = {}) {
         accessorFn: (b) => b.billNumber || "",
         cell: ({ row }) => (
           <div className="flex items-center gap-1 font-medium">
-            {row.original.billNumber}
+            <NumberText>{row.original.billNumber}</NumberText>
             {row.original.billType === "credit" && (
               <Badge variant="outline" className="text-data px-1 py-0 text-status-danger border-status-danger/40">Credit</Badge>
             )}
@@ -1848,7 +1849,7 @@ export default function Bills({ embedded }: { embedded?: boolean } = {}) {
               <div className="max-h-64 overflow-y-auto rounded-md border divide-y">
                 {reconcileReport.results.map((r) => (
                   <div key={r.billId} className="p-2 text-xs">
-                    <div className="font-medium">{r.billNumber}</div>
+                    <div className="font-medium whitespace-nowrap tabular-nums">{r.billNumber}</div>
                     <ul className="mt-0.5 text-muted-foreground list-disc list-inside">
                       {r.changes.map((c, i) => <li key={i}>{c}</li>)}
                     </ul>

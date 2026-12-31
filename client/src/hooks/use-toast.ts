@@ -1,3 +1,4 @@
+import { JOB_NUMBER_REQUIRED_MESSAGE } from "@shared/documentNumbers"
 import * as React from "react"
 
 import type {
@@ -141,6 +142,10 @@ type Toast = Omit<ToasterToast, "id">
 
 function toast({ ...props }: Toast) {
   const id = genId()
+  // JobNumberPrompt is already on screen saying this, with the way to fix it.
+  if (typeof props.description === "string" && props.description.includes(JOB_NUMBER_REQUIRED_MESSAGE)) {
+    return { id, dismiss: () => {}, update: () => {} }
+  }
 
   const update = (props: ToasterToast) =>
     dispatch({

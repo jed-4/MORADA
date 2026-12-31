@@ -1,3 +1,4 @@
+import { NumberText } from "@/components/documents/DocumentNumber";
 import { createContext, useContext, useState, useMemo, useEffect, useRef } from "react";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -752,7 +753,8 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
         return (
           <div className="flex items-center gap-2 min-w-0" data-testid={`cell-name-${e.id}`}>
             <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-            <span className="text-[13px] font-medium truncate">{e.name}</span>
+            {e.estimateNumber && <NumberText className="flex-shrink-0 text-xs text-muted-foreground">{e.estimateNumber}</NumberText>}
+            <span className="text-[13px] font-medium truncate" title={e.name}>{e.name}</span>
             {isLockedEstimate(e) && <ListLockIcon id={e.id} />}
           </div>
         );
@@ -1087,7 +1089,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
                       },
                       title: (e) => (
                         <span className="line-clamp-2 whitespace-normal break-words" data-testid={`mobile-title-${e.id}`}>
-                          {e.name}
+                          {e.estimateNumber && <><NumberText>{e.estimateNumber}</NumberText> · </>}{e.name}
                           {isLockedEstimate(e) && <Lock className="ml-1 inline h-3 w-3 text-[#898680]" aria-label="Locked" />}
                         </span>
                       ),

@@ -1,3 +1,4 @@
+import { NumberOverrideButton } from "@/components/documents/DocumentNumber";
 import { useState, useEffect, useMemo, useRef } from "react";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -1401,6 +1402,7 @@ export default function PurchaseOrderDetail() {
   // Approve / Mark sent / Cancel / back to Draft — one PATCH, the server
   // checks the step and the approve permission (403 / 409 come back as toasts).
   const canApprove = usePermission("financial.purchase_orders", "approve");
+  const canEditPO = usePermission("financial.purchase_orders", "edit");
   const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
   const [approvedEditWarnOpen, setApprovedEditWarnOpen] = useState(false);
@@ -1841,13 +1843,20 @@ export default function PurchaseOrderDetail() {
         <DocumentHeader
           onBack={handleGoBack}
           title={purchaseOrder.poNumber}
+          projectName={project?.name}
+          numberAction={purchaseOrder.status === "draft" && canEditPO ? (
+            <NumberOverrideButton
+              type={purchaseOrder.poType === "site" ? "site_po" : purchaseOrder.isSubPo ? "sub_po" : "purchase_order"}
+              id={purchaseOrder.id} number={purchaseOrder.poNumber} invalidate={[["/api/purchase-orders"]]}
+            />
+          ) : undefined}
           status={
             <div className="flex items-center gap-1.5 flex-shrink-0">
               <POStatusPill status={purchaseOrder.status} data-testid="badge-po-status" />
               {purchaseOrder.poType === "site" && (
                 <Badge variant="outline" className="text-xs">Site PO</Badge>
               )}
-              {isTimesheetPO && (
+              {(purchaseOrder.isSubPo || isTimesheetPO) && (
                 <Badge variant="outline" className="text-xs">Sub PO</Badge>
               )}
               {(purchaseOrder as any).isFixedPrice && (

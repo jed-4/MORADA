@@ -1,7 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
-import { rfqNumberText } from "@shared/rfqSummary";
+import { supplierRfqNumber } from "@shared/documentNumbers";
 import { documentFileName } from "@shared/documentFileName";
 import { RFQDocument } from "@/components/rfq/pdf/RFQDocument";
 import type { AssignablePerson } from "@shared/assignable";
@@ -86,7 +86,7 @@ export async function sendRfq({ rfq, items, recipients, render, projectName, sub
     const { pdf } = await import("@react-pdf/renderer");
     for (const r of recipients) {
       const { url } = await apiRequest(`/api/rfq-recipients/${r.id}/portal-link`, "POST", { prepare: true });
-      pdfs[r.id] = await toBase64(await pdf(render({ ...rfq, rfqNumber: rfqNumberText(rfq.rfqNumber) }, items, r, url)).toBlob());
+      pdfs[r.id] = await toBase64(await pdf(render({ ...rfq, rfqNumber: supplierRfqNumber(rfq.rfqNumber, r.letter) }, items, r, url)).toBlob());
     }
   }
   return apiRequest(`/api/rfqs/${rfq.id}/send`, "POST", {

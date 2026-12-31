@@ -1,3 +1,4 @@
+import { NewDocumentNumber } from "@/components/documents/DocumentNumber";
 import { useState } from "react";
 import { useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -35,6 +36,8 @@ export default function CreateRFI() {
   const [, setLocation] = useLocation();
   const { toast } = useToast();
 
+  // Null = the next number, given when the RFI is saved.
+  const [numberOverride, setNumberOverride] = useState<string | null>(null);
   const [form, setForm] = useState({
     subject: "",
     question: "",
@@ -68,6 +71,7 @@ export default function CreateRFI() {
     mutationFn: async (data: typeof form) => {
       return await apiRequest("/api/rfis", "POST", {
         projectId: data.projectId,
+        numberOverride: numberOverride?.trim() || undefined,
         subject: data.subject,
         question: data.question,
         priority: data.priority,
@@ -170,6 +174,12 @@ export default function CreateRFI() {
       <div className="flex-1 overflow-hidden flex">
         {/* Main Content (Left) */}
         <div className="flex-1 overflow-auto p-4 space-y-4">
+          {form.projectId && (
+            <div className="space-y-1.5">
+              <Label className="text-xs text-muted-foreground">Number</Label>
+              <div className="max-w-xs"><NewDocumentNumber type="rfi" projectId={form.projectId} override={numberOverride} onOverride={setNumberOverride} /></div>
+            </div>
+          )}
           {/* Subject & Project Row */}
           <Card className="p-4">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

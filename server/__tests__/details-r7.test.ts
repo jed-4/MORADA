@@ -98,7 +98,7 @@ async function main() {
 
   const A = await createTenant("A");
   try {
-    const project = await storage.createProject({ name: "R7 Project", companyId: A.companyId, ownerId: A.userId, projectSubStatus: "lead_new" } as any);
+    const project = await storage.createProject({ jobNumber: "T101", name: "R7 Project", companyId: A.companyId, ownerId: A.userId, projectSubStatus: "lead_new" } as any);
     const est = await storage.createEstimate({ name: "R7 Estimate", projectId: project.id } as any);
     await storage.seedEstimateChecklist(est.id, A.companyId);
     await storage.setupProjectLabour(project.id, A.companyId);

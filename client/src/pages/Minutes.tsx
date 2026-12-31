@@ -1,3 +1,9 @@
+import { SearchableSelect } from "@/components/ui/searchable-select";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { format } from "date-fns";
+import { NameFirstDialog } from "@/components/documents/NameFirstDialog";
+import { NewDocumentNumber, NumberText } from "@/components/documents/DocumentNumber";
 import { useMemo, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { Button } from "@/components/ui/button";
@@ -105,17 +111,21 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
   // the presets they mean, against the minute's own project address.
   const placeOf = (m: MinuteRow) => resolveLocation(m.location, projectOf(m.projectId)?.location);
 
-  // "+ New Minutes" makes the minute and opens it: everything is edited in
-  // place there, so a form dialog in front of it was a second place to type.
+  // Nothing is saved, and no number is used, until Create. The notes are then
+  // written on the minute's own page.
+  const [adding, setAdding] = useState(false);
+  const [newDate, setNewDate] = useState("");
+  const [newProjectId, setNewProjectId] = useState("");
   const createMutation = useMutation({
-    mutationFn: async () => {
-      const project = projectOf(projectId);
+    mutationFn: async (title: string) => {
+      const forProject = projectId || newProjectId || null;
+      const project = projectOf(forProject);
       return apiRequest("/api/minutes", "POST", {
-        title: "",
-        meetingDate: new Date(),
+        title,
+        meetingDate: newDate ? new Date(newDate) : new Date(),
         location: project?.location ? presetValue(ON_SITE, project.location) : "",
         attendees: [],
-        projectId: projectId || null,
+        projectId: forProject,
       }) as Promise<Minute>;
     },
     onSuccess: (m) => {
@@ -157,6 +167,7 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
       return (
         (m.title || "").toLowerCase().includes(q) ||
         (m.location || "").toLowerCase().includes(q) ||
+        (m.minuteNumber || "").toLowerCase().includes(q) ||
         (m.contentText || "").toLowerCase().includes(q) ||
         attendeeNames(m.attendees).some((a) => a.toLowerCase().includes(q))
       );
@@ -180,6 +191,7 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
             <FileText className="h-3.5 w-3.5 mt-[3px] text-muted-foreground flex-shrink-0" />
             <div className="min-w-0 flex-1">
               <span className={m.title ? "block truncate font-medium" : "block truncate text-muted-foreground"}>
+                {m.minuteNumber && <NumberText className="mr-2 text-xs font-normal text-muted-foreground">{m.minuteNumber}</NumberText>}
                 {m.title || "Untitled meeting"}
               </span>
               {/* The summary, or the first line of the notes; no line when there's neither. */}
@@ -323,7 +335,11 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
   const sortLabel = state.sortBy === "newest" ? "sorted by date, newest first"
     : state.sortBy === "oldest" ? "sorted by date, oldest first"
     : state.sortBy === "title" ? "sorted by meeting name" : "";
-  const create = () => { if (!createMutation.isPending) createMutation.mutate(); };
+  const create = () => {
+    setNewDate(format(new Date(), "yyyy-MM-dd'T'HH:mm"));
+    setNewProjectId("");
+    setAdding(true);
+  };
 
   return (
     <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="page-minutes">
@@ -362,7 +378,7 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
           />
         }
         actions={
-          <ToolbarPrimaryButton icon={Plus} onClick={create} disabled={createMutation.isPending} data-testid="button-create-minute">
+          <ToolbarPrimaryButton icon={Plus} onClick={create} data-testid="button-create-minute">
             New Minutes
           </ToolbarPrimaryButton>
         }
@@ -394,7 +410,7 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
           addLabel="New minutes"
           mobileCard={{
             icon: () => <FileText className="h-4 w-4 text-muted-foreground" />,
-            title: (m) => <span>{m.title || "Untitled meeting"}</span>,
+            title: (m) => <span>{m.minuteNumber && <><NumberText>{m.minuteNumber}</NumberText> · </>}{m.title || "Untitled meeting"}</span>,
             meta: (m) => (
               <span className="flex flex-col min-w-0 w-full gap-0.5">
                 {previews.get(m.id) && (
@@ -471,6 +487,28 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
         destructive
         onConfirm={() => { if (deleteTarget) deleteMutation.mutate(deleteTarget.id); setDeleteTarget(null); }}
       />
+      <NameFirstDialog
+        open={adding} onOpenChange={setAdding} title="New minutes" label="Meeting" placeholder="e.g. Site meeting"
+        required={false} pending={createMutation.isPending} onCreate={(title) => createMutation.mutate(title)} testId="new-minutes"
+      >
+        <div className="space-y-1.5">
+          <Label htmlFor="new-minutes-date">Date and time</Label>
+          <Input id="new-minutes-date" type="datetime-local" value={newDate} onChange={(e) => setNewDate(e.target.value)} data-testid="input-new-minutes-date" />
+        </div>
+        {!projectId && scope.kind !== "business" && (
+          <div className="space-y-1.5">
+            <Label>Project</Label>
+            <SearchableSelect
+              value={newProjectId} onValueChange={setNewProjectId} placeholder="None (business)" allowClear
+              options={projects.map((p) => ({ value: p.id, label: p.name }))} data-testid="select-new-minutes-project"
+            />
+          </div>
+        )}
+        <div className="space-y-1.5">
+          <Label>Number</Label>
+          <div><NewDocumentNumber type="minute" projectId={projectId || newProjectId || null} override={null} canOverride={false} /></div>
+        </div>
+      </NameFirstDialog>
     </div>
   );
 }

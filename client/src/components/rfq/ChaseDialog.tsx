@@ -1,3 +1,4 @@
+import { supplierRfqNumber } from "@shared/documentNumbers";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
@@ -43,7 +44,7 @@ export function ChaseDialog({ rows, onClose }: { rows: { number: string; row: Su
         {to.length > 0 && (
           <div className="space-y-3 text-[13px]">
             <ul className="max-h-48 overflow-y-auto rounded-md border divide-y">
-              {to.map(({ number, row }) => <li key={row.key} className="px-3 py-2"><span className="font-medium">{row.name}</span> <span className="text-muted-foreground">· {number}</span></li>)}
+              {to.map(({ number, row }) => <li key={row.key} className="px-3 py-2"><span className="font-medium">{row.name}</span> <span className="text-muted-foreground">· {supplierRfqNumber(number, row.recipient?.letter)}</span></li>)}
             </ul>
             {waiting.length > 0 && <p className="text-xs text-muted-foreground">Not emailed: {waiting.map((r) => r.row.name).join(", ")}. Follow these up yourself.</p>}
             {template && (

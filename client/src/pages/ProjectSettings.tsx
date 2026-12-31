@@ -489,7 +489,7 @@ export default function ProjectSettings() {
             </div>
             
             <div className="space-y-2">
-              <Label htmlFor="job-number">Project Number</Label>
+              <Label htmlFor="job-number">Job number</Label>
               {isEditing ? (
                 <Input
                   id="job-number"
@@ -500,7 +500,7 @@ export default function ProjectSettings() {
                 />
               ) : (
                 <div className="p-2 bg-muted rounded-md" data-testid="text-job-number">
-                  {currentProject.jobNumber || "Not set"}
+                  {currentProject.jobNumber || "Not set. Documents can't be numbered without one."}
                 </div>
               )}
             </div>

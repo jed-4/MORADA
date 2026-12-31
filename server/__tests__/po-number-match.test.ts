@@ -28,6 +28,11 @@ for (const written of [
 check("main PO with a slash and a hash", () => assert.deepEqual(extractPONumbers("Order: PO# 2026/111"), [MAIN]));
 check("lower-case main PO with no separators", () => assert.deepEqual(extractPONumbers("po2026111"), [MAIN]));
 
+console.log("Job-number format");
+for (const [written, want] of [["6702-PO-001", "6702-PO-001"], ["Your order 6702-SPO-012", "6702-SPO-012"], ["6702-SUB-003", "6702-SUB-003"]]) {
+  check(written, () => assert.deepEqual(extractPONumbers(written), [poNumberKey(want)]));
+}
+
 console.log("Things that aren't PO numbers");
 check("PO Box", () => assert.deepEqual(extractPONumbers("PO Box 1234, Kiama NSW 2533"), []));
 check("plain invoice number", () => assert.deepEqual(extractPONumbers("Invoice 2612001"), []));

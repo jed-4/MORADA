@@ -1,3 +1,5 @@
+import { NumberOverrideButton } from "@/components/documents/DocumentNumber";
+import { documentFileName } from "@shared/documentFileName";
 import { allowanceItems, type ProjectAllowancesResponse } from "@shared/contractedEstimate";
 import { optionClientPriceCents } from "@shared/selectionPricing";
 import { ImageLightbox } from "@/components/ImageLightbox";
@@ -1372,6 +1374,11 @@ export default function SelectionDetail() {
           <DocumentHeader
             onBack={goBack}
             title={selection.name}
+            number={selection.selectionNumber}
+            projectName={headerContext}
+            numberAction={selection.status === "draft" && !restricted ? (
+              <NumberOverrideButton type="selection" id={selection.id} number={selection.selectionNumber} invalidate={[["/api/selections"]]} />
+            ) : undefined}
             status={
               <span className="flex-shrink-0">
                 {restricted ? <RestrictedPill /> : <div className="flex gap-1.5"><SelectionStatusPill derived={getDerivedStatus(selection as any)} /><ProcurementPill selection={selection as any} /></div>}
@@ -1435,7 +1442,7 @@ export default function SelectionDetail() {
                         <DropdownMenuItem
                           onSelect={(e) => e.preventDefault()}
                           disabled={isExportingPdf}
-                          onClick={() => exportPdf({ selectionId: id!, filename: `${selection?.name || "selection"}.pdf` })}
+                          onClick={() => exportPdf({ selectionId: id!, filename: documentFileName({ project: headerContext, number: selection.selectionNumber || selection.name.replace(/\s+/g, "-"), type: "SEL" }) })}
                         >
                           {isExportingPdf ? (
                             <Loader2 className="w-4 h-4 mr-2 animate-spin" />

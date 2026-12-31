@@ -61,7 +61,7 @@ export function ItemPO({ projectId, poId, onChange }: { projectId: string; poId:
         {po ? (
           <Link href={`/projects/${projectId}/purchase-orders/${po.id}`} className="group flex min-w-0 flex-1 items-center gap-2 py-1.5" data-testid={`link-detail-po-${po.id}`}>
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[12.5px] font-medium text-foreground group-hover:underline">{po.poNumber}</span>
+              <span className="block whitespace-nowrap tabular-nums text-[12.5px] font-medium text-foreground group-hover:underline">{po.poNumber}</span>
               <span className="block truncate text-[11.5px] text-muted-foreground">{po.supplierName || po.title || "No supplier yet"}</span>
             </span>
             <POStatusPill status={po.status} />
@@ -89,7 +89,7 @@ export function ItemPO({ projectId, poId, onChange }: { projectId: string; poId:
           {found.map((p) => (
             <button key={p.id} type="button" className="flex min-h-[44px] w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-[hsl(var(--mdt-hover))]" onClick={() => { setOpen(false); onChange(p.id); }} data-testid={`option-link-po-${p.id}`}>
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-xs font-medium">{p.poNumber}</span>
+                <span className="block whitespace-nowrap tabular-nums text-xs font-medium">{p.poNumber}</span>
                 <span className="block truncate text-[11.5px] text-muted-foreground">{[p.supplierName, p.title].filter(Boolean).join(" · ") || "No supplier yet"}</span>
               </span>
               <POStatusPill status={p.status} />

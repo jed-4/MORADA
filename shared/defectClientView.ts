@@ -7,7 +7,7 @@ import {
   clientCanMarkDone,
   clientDefectStage,
   effectiveResponsible,
-  formatDefectRef,
+  defectRef,
   isDefectOverdue,
   type ClientDefectStage,
 } from "./defects";
@@ -74,6 +74,7 @@ export interface ClientProjectable {
   id: string;
   projectId: string;
   number: number | null;
+  defectNumber?: string | null;
   title: string;
   description: string | null;
   location: string | null;
@@ -100,7 +101,7 @@ export function toClientDefect(d: ClientProjectable, now: Date = new Date()): Cl
   const stage = clientDefectStage(d.stage);
   return {
     id: d.id,
-    ref: formatDefectRef(d.number),
+    ref: defectRef(d),
     title: d.title,
     description: d.description,
     location: d.location,

@@ -24,7 +24,7 @@ export function VariationBar({ label, status, onBack, children }: { label: strin
     <div className={cn("flex h-11 flex-shrink-0 items-center gap-2 border-b px-3 md:px-5", LINE)} data-testid="header-variation">
       <button type="button" onClick={onBack} aria-label="Back to variations" className="-ml-1 flex h-7 min-w-0 items-center gap-1.5 rounded-md pr-1.5 hover:bg-[hsl(var(--mdt-hover))]" data-testid="button-back">
         <ArrowLeft className="ml-1 h-4 w-4 flex-shrink-0" />
-        <span className="truncate text-[13px] font-semibold">{label}</span>
+        <span className="whitespace-nowrap text-[13px] font-semibold tabular-nums">{label}</span>
       </button>
       {status}
       <span className="flex-1" />

@@ -1,3 +1,4 @@
+import { NameFirstDialog } from "@/components/documents/NameFirstDialog";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useLocation } from "wouter";
@@ -35,9 +36,10 @@ export default function Assemblies() {
     queryFn: () => apiRequest(`/api/assemblies${showArchived ? "?includeArchived=true" : ""}`, "GET"),
   });
 
+  const [adding, setAdding] = useState(false);
   const create = useMutation({
     // No unit sent: the server starts it on the company's first estimate unit.
-    mutationFn: () => apiRequest("/api/assemblies", "POST", { name: "New assembly", components: [] }) as Promise<AssemblyWithComponents>,
+    mutationFn: (name: string) => apiRequest("/api/assemblies", "POST", { name, components: [] }) as Promise<AssemblyWithComponents>,
     onSuccess: (created) => {
       queryClient.invalidateQueries({ queryKey: ["/api/assemblies"] });
       navigate(`/assemblies/${created.id}?edit=1`);
@@ -136,7 +138,7 @@ export default function Assemblies() {
           </label>
         }
         action={
-          <ToolbarPrimaryButton icon={Plus} onClick={() => create.mutate()} disabled={create.isPending} data-testid="button-new-assembly">
+          <ToolbarPrimaryButton icon={Plus} onClick={() => setAdding(true)} data-testid="button-new-assembly">
             {isMobile ? "New" : "New assembly"}
           </ToolbarPrimaryButton>
         }
@@ -180,7 +182,7 @@ export default function Assemblies() {
                     : "Try a different search."}
                 </p>
                 {empty && !showArchived && (
-                  <ToolbarPrimaryButton icon={Plus} className="mt-4" onClick={() => create.mutate()} disabled={create.isPending} data-testid="button-new-assembly-empty">
+                  <ToolbarPrimaryButton icon={Plus} className="mt-4" onClick={() => setAdding(true)} data-testid="button-new-assembly-empty">
                     New assembly
                   </ToolbarPrimaryButton>
                 )}
@@ -189,6 +191,10 @@ export default function Assemblies() {
           />
         )}
       </div>
+      <NameFirstDialog
+        open={adding} onOpenChange={setAdding} title="New assembly" placeholder="e.g. 90mm stud wall"
+        pending={create.isPending} onCreate={(name) => create.mutate(name)} testId="new-assembly"
+      />
     </div>
   );
 }

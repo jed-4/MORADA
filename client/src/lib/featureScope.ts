@@ -109,7 +109,7 @@ export function useScopeCrumbs(scope: FeatureScope, feature: FeatureDef, title?:
     };
   }, [project]);
 
-  usePageCrumbs(crumbs);
+  usePageCrumbs(crumbs, project?.name);
   usePageCrumbMeta(meta);
   return project;
 }

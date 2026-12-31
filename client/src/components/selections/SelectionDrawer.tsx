@@ -2,6 +2,9 @@
 // the remaining options collapse under a small header. Replaces the old
 // inline expand panel.
 
+import { documentFileName } from "@shared/documentFileName";
+import { NumberText } from "@/components/documents/DocumentNumber";
+import type { Project } from "@shared/schema";
 import { ImageLightbox } from "@/components/ImageLightbox";
 import { CroppedImage } from "@/components/CroppedImage";
 import { useState } from "react";
@@ -60,6 +63,7 @@ export function SelectionDrawer({
 }) {
   const { toast } = useToast();
   const { exportPdf, isExporting } = useSelectionPdfExport();
+  const { data: projects } = useQuery<Project[]>({ queryKey: ["/api/projects"], enabled: open });
   const [commentText, setCommentText] = useState("");
   const [sendOpen, setSendOpen] = useState(false);
   const [sendTo, setSendTo] = useState("");
@@ -150,6 +154,7 @@ export function SelectionDrawer({
         <SheetHeader className="px-4 pt-4 pb-0 border-b border-border sticky top-0 bg-background z-10">
           <div className="flex items-start justify-between gap-2 pr-6">
             <div className="min-w-0">
+              {selection.selectionNumber && <NumberText className="block text-xs font-medium text-muted-foreground">{selection.selectionNumber}</NumberText>}
               <SheetTitle className="text-[15px] leading-snug truncate">{selection.name}</SheetTitle>
               <div className="mt-1 flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
                 {restricted ? <RestrictedPill /> : <><SelectionStatusPill derived={derived} /><ProcurementPill selection={selection} /></>}
@@ -180,7 +185,7 @@ export function SelectionDrawer({
             </button>
             <button
               className="h-7 px-2 rounded-md text-[11px] text-muted-foreground hover:text-foreground hover-elevate flex items-center gap-1.5 disabled:opacity-50"
-              onClick={() => exportPdf({ selectionId: selection.id, filename: `${selection.name}.pdf` })}
+              onClick={() => exportPdf({ selectionId: selection.id, filename: documentFileName({ project: projects?.find((p) => p.id === selection.projectId)?.name, number: selection.selectionNumber || selection.name.replace(/\s+/g, "-"), type: "SEL" }) })}
               disabled={isExporting}
             >
               {isExporting ? (

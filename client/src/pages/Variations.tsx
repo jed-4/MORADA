@@ -1,3 +1,4 @@
+import { NumberText } from "@/components/documents/DocumentNumber";
 import { useState, useMemo } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useLocation, useParams } from "wouter";
@@ -360,12 +361,10 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
         header: "Number",
         accessorFn: (v) => v.variationNumber || "",
         cell: ({ row }) => (
-          <span className="font-medium" data-testid={`cell-number-${row.original.id}`}>
-            {row.original.variationNumber}
-          </span>
+          <NumberText className="font-medium" data-testid={`cell-number-${row.original.id}`}>{row.original.variationNumber}</NumberText>
         ),
         size: 150,
-        meta: { defaultWidth: 150, headerLabel: "Number" },
+        meta: { defaultWidth: 150, minWidth: 128, headerLabel: "Number" },
       },
       {
         id: "name",
@@ -647,7 +646,7 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
         {activeKanbanVariation && (
           <Card className="p-3 shadow-lg opacity-90 w-56">
             <p className="font-medium text-sm truncate">{activeKanbanVariation.name}</p>
-            <p className="text-xs text-muted-foreground">{activeKanbanVariation.variationNumber}</p>
+            <p className="text-xs text-muted-foreground whitespace-nowrap tabular-nums">{activeKanbanVariation.variationNumber}</p>
             <p className="text-sm font-semibold mt-1.5">{formatCurrency(activeKanbanVariation.totalAmount)}</p>
           </Card>
         )}
@@ -810,7 +809,7 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
               title: (v) => (
                 <span className="flex flex-col gap-1">
                   <span className="flex items-start justify-between gap-3">
-                    <span className="min-w-0 break-words text-[13px] font-semibold leading-[18px]">{v.variationNumber} · {v.name}</span>
+                    <span className="min-w-0 break-words text-[13px] font-semibold leading-[18px]"><NumberText>{v.variationNumber}</NumberText> · {v.name}</span>
                     <span className={cn("flex-shrink-0 text-[13px] font-bold leading-[18px] tabular-nums", signTone(v.totalAmount))}>{formatCurrency(v.totalAmount)}</span>
                   </span>
                   <span className="flex items-center justify-between gap-3 text-[11px] text-muted-foreground">

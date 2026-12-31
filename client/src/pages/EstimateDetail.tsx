@@ -1,3 +1,5 @@
+import { NewDocumentNumber, NumberOverrideButton, NumberText } from "@/components/documents/DocumentNumber";
+import { numberWithRevision } from "@shared/documentNumbers";
 import { usePageTitle } from "@/components/layout/PageFrame";
 import { useAfterFirstPaint } from "@/hooks/useAfterFirstPaint";
 import { useViewScrollMemory } from "@/components/estimates/useViewScrollMemory";
@@ -589,7 +591,6 @@ export default function EstimateDetail() {
     queryKey: ["/api/estimates", effectiveEstimateId],
     enabled: !isNewEstimate,
   });
-  usePageTitle(estimate?.name ?? null);
   // Archived = read-only (round 2 §9). Separate from the padlock: an archived
   // estimate may or may not be locked, and either one stops edits.
   const isArchivedEstimate = estimateLifecycle(estimate?.status) === 'archived';
@@ -695,6 +696,7 @@ export default function EstimateDetail() {
     queryKey: ["/api/projects", projectId],
     enabled: !!projectId,
   });
+  usePageTitle(estimate ? numberWithRevision(estimate.estimateNumber, estimate.version) || estimate.name : null, project?.name);
   // Round 9b §1.4: Labour is warmed on hover of its tab, or just after the
   // estimate has painted — no longer alongside the estimate request (r9 fired
   // it at mount, where it competed with the request the whole page waits on).
@@ -1320,8 +1322,10 @@ export default function EstimateDetail() {
   const estimateStatuses = estimateStatusCategory?.options?.filter(o => o.isActive) ?? [];
 
   // Mutation for creating new estimate
+  // Null = the next number, given when the estimate is saved.
+  const [numberOverride, setNumberOverride] = useState<string | null>(null);
   const createEstimateMutation = useMutation({
-    mutationFn: async (data: { name: string; projectId: string }) => {
+    mutationFn: async (data: { name: string; projectId: string; numberOverride?: string }) => {
       return await apiRequest(`/api/estimates`, "POST", data);
     },
     onSuccess: async (newEstimate) => {
@@ -1362,7 +1366,8 @@ export default function EstimateDetail() {
     
     createEstimateMutation.mutate({
       name: newEstimateName.trim(),
-      projectId: effectiveProjectId
+      projectId: effectiveProjectId,
+      numberOverride: numberOverride?.trim() || undefined,
     });
   };
 
@@ -4730,6 +4735,11 @@ export default function EstimateDetail() {
                 />
               </div>
 
+              <div className="space-y-2">
+                <p className="text-sm font-medium">Number</p>
+                <NewDocumentNumber type="estimate" projectId={effectiveProjectId} override={numberOverride} onOverride={setNumberOverride} />
+              </div>
+
               <div className="flex space-x-3">
                 <Button
                   onClick={handleCreateEstimate}
@@ -4871,6 +4881,14 @@ export default function EstimateDetail() {
                   title="Click to rename"
                 >
                   {estimate.name || "Estimate"}
+                </span>
+              )}
+              {estimate.estimateNumber && (
+                <span className="inline-flex flex-shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground" data-testid="text-estimate-number">
+                  <NumberText>{estimate.estimateNumber}</NumberText>
+                  {life === "draft" && !estimate.parentEstimateId && (estimateVersions?.length ?? 1) <= 1 && (
+                    <NumberOverrideButton type="estimate" id={estimate.id} number={estimate.estimateNumber} invalidate={[["/api/estimates"]]} />
+                  )}
                 </span>
               )}
               <RevPicker
