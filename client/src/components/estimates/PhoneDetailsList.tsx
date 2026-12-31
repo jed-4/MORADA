@@ -38,7 +38,7 @@ export function PhoneTick({ checked, testId }: { checked: boolean; testId?: stri
       aria-label={checked ? "Required" : "Not required"}
       className={cn(
         "flex h-4 w-4 flex-shrink-0 items-center justify-center rounded-[4px] border",
-        checked ? "border-[#87749A] bg-[#87749A] text-white" : "border-[#C9C4BD] bg-card dark:border-[#5A5550]",
+        checked ? "border-[#76628A] bg-[#76628A] text-white" : "border-[#C9C4BD] bg-card dark:border-[#5A5550]",
       )}
       data-testid={testId}
       data-checked={checked ? "true" : "false"}

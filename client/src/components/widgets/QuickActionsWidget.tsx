@@ -157,7 +157,7 @@ export default function QuickActionsWidget({ widget, onUpdate, isConfiguring, on
           className="group flex flex-col items-center justify-center p-3 border border-border rounded-md hover-elevate active-elevate-2 transition-all"
           data-testid={`quick-action-${action.id}`}
         >
-          <action.icon className="h-5 w-5 mb-1 text-muted-foreground group-hover:text-[hsl(var(--primary))] transition-colors" />
+          <action.icon className="h-5 w-5 mb-1 text-muted-foreground group-hover:text-primary transition-colors" />
           <span className="text-xs text-center">{action.label}</span>
         </button>
       ))}

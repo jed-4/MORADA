@@ -220,7 +220,7 @@ export function StatusFilter({
 
 /** The small plum dot on the filter icon when anything is hidden. */
 export function FilterDot() {
-  return <span className="absolute right-0.5 top-0.5 h-[5px] w-[5px] rounded-full bg-[#87749A]" data-testid="filter-active-dot" />;
+  return <span className="absolute right-0.5 top-0.5 h-[5px] w-[5px] rounded-full bg-[#76628A]" data-testid="filter-active-dot" />;
 }
 
 /** "3 of 7 statuses ×" — shown in the toolbar while any status is hidden. */

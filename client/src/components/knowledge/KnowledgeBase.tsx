@@ -1,223 +1,193 @@
 import { useEffect, useMemo, useState } from "react";
-import { useLocation } from "wouter";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { BookOpen, ChevronRight, Lock, Plus, Search } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { apiRequest, queryClient } from "@/lib/queryClient";
-import { useToast } from "@/hooks/use-toast";
-import { usePermission } from "@/hooks/use-permission";
-import { cn } from "@/lib/utils";
+import { useLocation, useSearch } from "wouter";
+import { useMutation } from "@tanstack/react-query";
+import { Plus, Settings2, Sparkles, Trash2 } from "lucide-react";
+import { ToastAction } from "@/components/ui/toast";
+import { PageCrumbActions, usePageCrumbs } from "@/components/layout/PageFrame";
+import { apiRequest } from "@/lib/queryClient";
+import { useAuth } from "@/hooks/use-auth";
 import { useDebounce } from "@/hooks/use-debounce";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { useToast } from "@/hooks/use-toast";
+import { cn } from "@/lib/utils";
+import { TRASH_DAYS } from "@shared/knowledgeBase";
+import { AudienceDialog, RoleGroupsDialog } from "./KnowledgeAudience";
+import { ConfirmDialog, MoveDialog, NameDialog, TrashDialog } from "./KnowledgeDialogs";
+import { KnowledgeHome, SearchResults, ViewAsBanner, ViewAsMenu, useKnowledgeSearch } from "./KnowledgeHome";
 import { KnowledgePageView } from "./KnowledgePageView";
-import { PageList } from "./PageList";
-import { KB_PATH, PAGES_KEY, childrenOf, trail, type TreePage } from "./knowledge";
+import { KnowledgeTreeList, SearchBox, type OnRowAction, type RowAction } from "./KnowledgeSidebar";
+import { TemplateGallery, type NewPage } from "./TemplateGallery";
+import {
+  KB_PATH, childrenOf, count, errorText, insideOf, pageHref, refreshKnowledge, refreshTree, trail, useClosedPages, useKnowledgeTree, useLiveTree, usePageActions,
+  type FullPage,
+} from "./knowledge";
 
 /**
- * Company → Knowledge Base. No folders: every item is a page, and any page can
- * hold more pages. The list on the left, the page on the right; on a phone one
- * or the other. The Operations Library stays the place for SOPs with sign-off.
+ * Business → Knowledge Base: the team's wiki. The list on the left, a page (or
+ * the home screen, or search) on the right; on a phone one or the other.
+ * The Operations Library stays the place for SOPs with sign-off.
  */
-
-const CLOSED_KEY = "knowledge_closed_pages";
-
-function readClosed(): string[] {
-  try {
-    const v = JSON.parse(localStorage.getItem(CLOSED_KEY) || "[]");
-    return Array.isArray(v) ? v : [];
-  } catch {
-    return [];
-  }
-}
-
 export default function KnowledgeBase() {
   const [location, navigate] = useLocation();
+  const query = useSearch();
+  const { user } = useAuth();
   const { toast } = useToast();
-  const canAdd = usePermission("business.knowledge", "add");
+  const phone = useIsMobile();
   const selectedId = location.startsWith(`${KB_PATH}/`) ? decodeURIComponent(location.slice(KB_PATH.length + 1)) : null;
+  const { tree, pages, can, isLoading, isError, refetch } = useKnowledgeTree();
+  useLiveTree();
+  const { move, rename, duplicate, restore, copyLink, fail } = usePageActions();
+  const { closed, toggle, reveal } = useClosedPages();
+  const open = (id: string | null) => { setSearch(""); navigate(id ? pageHref(id) : KB_PATH); };
 
-  // Queries never go stale by default here; a lock code or a rule must be the
-  // current one, so this list and each page are re-read when opened.
-  const { data: pages = [], isLoading, isError, refetch } = useQuery<TreePage[]>({ queryKey: PAGES_KEY, refetchOnMount: "always" });
-
-  const [closed, setClosed] = useState<string[]>(readClosed);
-  useEffect(() => {
-    try { localStorage.setItem(CLOSED_KEY, JSON.stringify(closed)); } catch { /* a convenience only */ }
-  }, [closed]);
-  const toggle = (id: string) => setClosed((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
-
-  // Opening a page (from a link, a search or the page itself) opens the way to it.
+  // Opening a page from anywhere opens the way to it in the list.
   const above = useMemo(() => trail(pages, selectedId).slice(0, -1).map((p) => p.id), [pages, selectedId]);
-  useEffect(() => {
-    if (above.length) setClosed((c) => (c.some((x) => above.includes(x)) ? c.filter((x) => !above.includes(x)) : c));
-  }, [above.join()]);
+  useEffect(() => { if (above.length) reveal(above); }, [above.join(), reveal]);
 
   const [search, setSearch] = useState("");
   const q = useDebounce(search.trim(), 250);
-  const { data: hits, isFetching: searching, isError: searchFailed } = useQuery<string[]>({
-    queryKey: [`/api/knowledge/search?q=${encodeURIComponent(q)}`],
-    enabled: !!q,
-    staleTime: 0,
-  });
+  const found = useKnowledgeSearch(q);
+  // A page opened from anywhere (⌘K, a link, Back) is what you want to see, not the old search.
+  useEffect(() => setSearch(""), [selectedId]);
 
-  // A page just added opens ready to write in.
+  const [gallery, setGallery] = useState<{ parentId: string | null } | null>(null);
+  const [act, setAct] = useState<{ action: RowAction | "template"; id: string } | null>(null);
+  const [panel, setPanel] = useState<"trash" | "groups" | null>(null);
+  const target = act ? pages.find((p) => p.id === act.id) : undefined;
+  const [templateFrom, setTemplateFrom] = useState<FullPage | null>(null);
+
+  // "+ New → Knowledge Base page" in the header lands here.
+  useEffect(() => {
+    if (!new URLSearchParams(query).has("new") || !tree) return;
+    if (can.add) setGallery({ parentId: null });
+    navigate(location, { replace: true });
+  }, [query, !!tree, can.add]);
+
   const [newId, setNewId] = useState<string | null>(null);
-  const addPage = useMutation({
-    mutationFn: (parentId: string | null) => apiRequest("/api/knowledge/pages", "POST", { parentId }) as Promise<{ id: string }>,
-    onSuccess: async ({ id }, parentId) => {
-      if (parentId) setClosed((c) => c.filter((x) => x !== parentId));
-      setSearch("");
+  const create = useMutation({
+    mutationFn: (p: NewPage) => apiRequest("/api/knowledge/pages", "POST", p) as Promise<{ id: string }>,
+    onSuccess: async ({ id }, { parentId }) => {
+      if (parentId) reveal([parentId]);
+      await refreshTree();
+      setGallery(null);
       setNewId(id);
-      await queryClient.invalidateQueries({ queryKey: PAGES_KEY, exact: true });
-      navigate(`${KB_PATH}/${id}`);
+      open(id);
     },
-    onError: (e: any) => toast({ title: "Couldn't add the page", description: e?.payload?.error ?? e?.message, variant: "destructive" }),
+    onError: fail("Couldn't add the page"),
   });
-  const add = (parentId: string | null) => { if (!addPage.isPending) addPage.mutate(parentId); };
-  const open = (id: string | null) => navigate(id ? `${KB_PATH}/${id}` : KB_PATH);
+  const remove = useMutation({
+    mutationFn: (id: string) => apiRequest(`/api/knowledge/pages/${id}`, "DELETE"),
+    onSuccess: (_r, id) => {
+      const page = pages.find((p) => p.id === id);
+      if (selectedId && (selectedId === id || insideOf(pages, id).some((p) => p.id === selectedId))) open(page?.parentId ?? null);
+      refreshKnowledge();
+      toast({ title: `"${page?.title ?? "Page"}" moved to Trash`, action: <ToastAction altText="Undo" onClick={() => restore.mutate(id)}>Undo</ToastAction> });
+    },
+    onError: fail("Couldn't delete the page"),
+  });
+  const saveTemplate = useMutation({
+    mutationFn: ({ page, name }: { page: FullPage; name: string }) => apiRequest("/api/knowledge/templates", "POST", { name, icon: page.icon, contentHtml: page.contentHtml }),
+    onSuccess: () => { setTemplateFrom(null); refreshKnowledge(); toast({ title: "Template saved" }); },
+    onError: fail("Couldn't save the template"),
+  });
 
-  const row = (p: TreePage, depth: number, where?: string) => {
-    const hasKids = !where && childrenOf(pages, p.id).length > 0;
-    const isOpen = !closed.includes(p.id);
-    const active = p.id === selectedId;
-    return (
-      <div
-        key={p.id}
-        className={cn("group flex items-center rounded-md", active ? "bg-primary/10" : "hover:bg-black/[0.03] dark:hover:bg-white/[0.04]")}
-        style={{ paddingLeft: depth * 14 }}
-        data-testid={`knowledge-row-${p.id}`}
-      >
-        <button
-          type="button"
-          onClick={() => toggle(p.id)}
-          aria-label={`${isOpen ? "Close" : "Open"} ${p.title}`}
-          aria-expanded={isOpen}
-          className={cn("flex h-9 w-6 flex-shrink-0 items-center justify-center text-muted-foreground md:h-7", !hasKids && "invisible")}
-        >
-          <ChevronRight className={cn("h-3.5 w-3.5 transition-transform", isOpen && "rotate-90")} />
-        </button>
-        <button
-          type="button"
-          onClick={() => open(p.id)}
-          aria-current={active ? "page" : undefined}
-          className={cn("min-w-0 flex-1 py-1.5 text-left text-sm md:py-1 md:text-[13px]", active && "font-medium text-primary")}
-        >
-          <span className="block truncate">{p.title}</span>
-          {where && <span className="block truncate text-xs text-muted-foreground">{where}</span>}
-        </button>
-        {p.restricted && <Lock className="h-3 w-3 flex-shrink-0 text-muted-foreground" aria-label="Private page" />}
-        {canAdd && (
-          <button
-            type="button"
-            onClick={() => add(p.id)}
-            aria-label={`Add a page inside ${p.title}`}
-            title={`Add a page inside ${p.title}`}
-            className="flex h-9 w-8 flex-shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground md:h-7 md:w-7"
-          >
-            <Plus className="h-3.5 w-3.5" />
-          </button>
-        )}
-      </div>
-    );
+  const onAction: OnRowAction = (action, page) => {
+    if (action === "copy") copyLink(page.id);
+    else if (action === "duplicate") duplicate.mutate(page.id);
+    else setAct({ action, id: page.id });
   };
-  const branch = (parentId: string | null, depth: number): React.ReactNode[] =>
-    childrenOf(pages, parentId).flatMap((p) => [row(p, depth), ...(closed.includes(p.id) ? [] : branch(p.id, depth + 1))]);
 
-  const found = q && hits ? pages.filter((p) => hits.includes(p.id)) : [];
-  const selected = selectedId ? pages.find((p) => p.id === selectedId) : undefined;
-  const top = childrenOf(pages, null);
+  const company = (user as any)?.companyNickname || "Business";
+  const crumbs = trail(pages, selectedId);
+  usePageCrumbs(phone ? [{ label: "Knowledge Base" }] : [
+    { label: company, href: "/business" },
+    { label: "Business", href: "/business" },
+    { label: "Knowledge Base", ...((selectedId || q) && { href: KB_PATH }) },
+    ...(q ? [{ label: "Search" }] : crumbs.map((p, i) => ({ label: p.title, ...(i < crumbs.length - 1 && { href: pageHref(p.id) }) }))),
+  ]);
 
-  const list = isLoading ? (
-    <p className="px-2 py-3 text-xs text-muted-foreground">Loading…</p>
-  ) : isError ? (
-    <div className="px-2 py-3 text-xs text-muted-foreground">
-      The pages didn't load. <button type="button" className="text-primary underline" onClick={() => refetch()}>Try again</button>
-    </div>
-  ) : q ? (
-    found.length ? found.map((p) => row(p, 0, trail(pages, p.id).slice(0, -1).map((x) => x.title).join(" / ") || "Top level")) : (
-      <p className="px-2 py-3 text-xs text-muted-foreground">
-        {searchFailed ? "Search didn't work. Try again." : searching || !hits ? "Searching…" : `Nothing found for "${q}".`}
-      </p>
-    )
-  ) : (
-    branch(null, 0)
+  const loadError = (
+    <p className="px-3 py-3 text-xs text-muted-foreground">The pages didn't load. <button type="button" className="underline" onClick={() => refetch()}>Try again</button></p>
   );
+  const results = tree && q ? <SearchResults q={q} pages={pages} results={found.data} failed={found.isError} onOpen={open} onSearch={setSearch} /> : null;
 
   return (
-    <div className="flex h-full min-h-0" data-testid="knowledge-base">
-      <aside
-        aria-label="Knowledge Base pages"
-        className={cn(
-          "min-h-0 w-full flex-shrink-0 flex-col border-r border-[hsl(var(--sheet-border))] bg-sidebar md:flex md:w-64",
-          selectedId ? "hidden" : "flex",
-        )}
-      >
-        <div className="flex items-center justify-between gap-2 px-3 pb-2 pt-3">
-          <button type="button" onClick={() => open(null)} className="text-sm font-semibold" data-testid="knowledge-home">Knowledge Base</button>
-          {canAdd && (
-            <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => add(null)} disabled={addPage.isPending} data-testid="button-new-page">
-              New page
-            </Button>
-          )}
-        </div>
-        <div className="relative px-3 pb-2">
-          <Search className="pointer-events-none absolute left-5 top-2 h-3.5 w-3.5 text-muted-foreground" />
-          <Input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search pages"
-            aria-label="Search pages"
-            className="h-8 pl-7 text-base md:text-xs"
-            data-testid="input-search-knowledge"
-          />
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
-          {list}
-          {!isLoading && !isError && !q && top.length === 0 && (
-            <div className="px-2 py-3 text-xs text-muted-foreground md:hidden"><Empty canAdd={canAdd} onAdd={() => add(null)} /></div>
-          )}
-        </div>
-      </aside>
-
-      <section className={cn("min-h-0 min-w-0 flex-1 flex-col md:flex", selectedId ? "flex" : "hidden")}>
-        {selectedId ? (
-          <KnowledgePageView
-            key={selectedId}
-            id={selectedId}
-            node={selected}
-            pages={pages}
-            startEditing={newId === selectedId}
-            onAdd={add}
-            onOpen={open}
-          />
-        ) : (
-          <div className="flex-1 overflow-y-auto">
-            <div className="mx-auto w-full max-w-3xl px-6 py-8">
-              <h1 className="text-2xl font-bold tracking-tight">Knowledge Base</h1>
-              <p className="mt-1 text-sm text-muted-foreground">Everything the team needs to know, in one place.</p>
-              {!isLoading && !isError && top.length === 0 ? (
-                <div className="mt-8 text-sm"><Empty canAdd={canAdd} onAdd={() => add(null)} /></div>
-              ) : (
-                <div className="mt-6"><PageList pages={pages} parentId={null} onOpen={open} /></div>
-              )}
+    <div className="flex h-full min-h-0 flex-col" data-testid="knowledge-base">
+      {tree && <ViewAsBanner tree={tree} />}
+      <div className="flex min-h-0 flex-1">
+        <aside aria-label="Knowledge Base" className={cn("min-h-0 w-full flex-shrink-0 flex-col border-r border-[var(--kb-line)] md:flex md:w-[248px] md:bg-[var(--kb-tint)]", selectedId ? "hidden" : "flex")}>
+          <div className="flex flex-shrink-0 flex-col gap-2 px-3.5 py-3 max-md:border-b max-md:border-[var(--kb-line)] max-md:bg-[var(--kb-tint)] max-md:shadow-[0_2px_4px_rgba(0,0,0,0.04)] md:px-2.5 md:pb-2">
+            <div className="hidden items-center justify-between md:flex">
+              <button type="button" onClick={() => open(null)} className="px-1.5 text-[13px] font-semibold" data-testid="knowledge-home">Knowledge Base</button>
+              {can.add && <button type="button" onClick={() => setGallery({ parentId: null })} className="flex items-center gap-1 rounded-[5px] bg-[var(--kb-chip)] px-2 py-1 text-[11px] font-medium text-muted-foreground hover:text-foreground" data-testid="button-new-page"><Plus className="h-3 w-3" />New</button>}
             </div>
+            <div className="flex"><SearchBox big={phone} value={search} onChange={setSearch} placeholder={phone ? "Search pages & PDFs…" : "Search pages…"} testId="input-search-knowledge" /></div>
           </div>
-        )}
-      </section>
-    </div>
-  );
-}
+          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-3 pb-3 md:px-2.5">
+            {phone && q ? <div className="-mx-3">{results}</div>
+              : isLoading ? <p className="px-2 py-3 text-xs text-muted-foreground">Loading…</p>
+              : isError || !tree ? loadError
+              : (
+                <>
+                  <KnowledgeTreeList
+                    pages={pages} selectedId={selectedId} closed={closed} can={can} onToggle={toggle} onReveal={reveal} onOpen={open}
+                    onAdd={(parentId) => setGallery({ parentId })} onAction={onAction} onMove={(to) => move.mutate(to)}
+                  />
+                  {!pages.length && <p className="px-2 py-3 text-xs text-muted-foreground">{can.add ? "Nothing here yet. Press + New to add the first page." : "Nothing here yet."}</p>}
+                </>
+              )}
+          </div>
+          {(can.edit || can.manage_visibility) && !(phone && q) && (
+            <div className="flex flex-shrink-0 items-center border-t border-[var(--kb-line)] px-3 py-1.5 text-xs text-[var(--kb-faint)] md:px-2.5">
+              {can.edit && <button type="button" onClick={() => setPanel("trash")} className="flex min-h-[44px] flex-1 items-center gap-2 px-2 hover:text-foreground md:min-h-[28px]" data-testid="button-knowledge-trash"><Trash2 className="h-3 w-3" />Trash ({TRASH_DAYS} days)</button>}
+              {can.manage_visibility && <button type="button" aria-label="Office and site lead roles" title="Office and site lead roles" onClick={() => setPanel("groups")} className="ml-auto flex h-11 w-11 items-center justify-center hover:text-foreground md:h-7 md:w-7" data-testid="button-knowledge-settings"><Settings2 className="h-3.5 w-3.5" /></button>}
+            </div>
+          )}
+        </aside>
 
-function Empty({ canAdd, onAdd }: { canAdd: boolean; onAdd: () => void }) {
-  return (
-    <div className="flex flex-col items-start gap-3">
-      <BookOpen className="h-6 w-6 text-muted-foreground" />
-      <p>
-        {canAdd
-          ? "Nothing here yet. Start with a page like Vehicles or Site standards, then add pages inside it."
-          : "Nothing here yet. Pages will show up here once someone adds them."}
-      </p>
-      {canAdd && <Button size="sm" onClick={onAdd}>Add the first page</Button>}
+        <section className={cn("min-h-0 min-w-0 flex-1 flex-col md:flex", selectedId ? "flex" : "hidden")}>
+          {!tree ? <div className="px-6 py-6 text-sm text-muted-foreground">{isError ? loadError : "Loading…"}</div>
+            : selectedId && !q ? (
+              <KnowledgePageView
+                key={`${selectedId}-${tree.asRole?.id ?? ""}`} id={selectedId} tree={tree} can={can} startEditing={newId === selectedId}
+                onOpen={open} onAdd={(parentId) => setGallery({ parentId })} onAction={onAction} onSettings={() => setPanel("groups")} onSaveTemplate={setTemplateFrom}
+              />
+            ) : (
+              <>
+                <div className="flex min-h-12 flex-shrink-0 items-center gap-3 border-b border-[var(--kb-line)] bg-[var(--kb-tint)] px-6 py-2" data-testid="knowledge-toolbar">
+                  <div className="flex w-[340px] max-w-full"><SearchBox big value={search} onChange={setSearch} placeholder="Search pages, body text and file names…" testId="input-search-knowledge-main" /></div>
+                  {!q && <span className="hidden flex-shrink-0 rounded-full bg-[var(--kb-chip)] px-2.5 py-0.5 text-xs text-muted-foreground lg:block">{count(pages.length, "page")} · {count(childrenOf(pages, null).length, "section")}</span>}
+                  <div className="ml-auto flex items-center gap-2">
+                    <ViewAsMenu tree={tree} />
+                    {can.add && <button type="button" onClick={() => setGallery({ parentId: null })} className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--kb-line)] bg-card px-2.5 text-xs font-medium" data-testid="button-templates"><Sparkles className="h-3.5 w-3.5" />Templates</button>}
+                    {can.add && <button type="button" onClick={() => setGallery({ parentId: null })} className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:bg-primary/90" data-testid="button-new-page-main"><Plus className="h-3.5 w-3.5" />New page</button>}
+                  </div>
+                </div>
+                <div className="min-h-0 flex-1 overflow-y-auto">
+                  {results ?? <KnowledgeHome tree={tree} can={can} onOpen={open} onNew={(parentId) => setGallery({ parentId })} onTemplates={() => setGallery({ parentId: null })} />}
+                </div>
+              </>
+            )}
+        </section>
+      </div>
+
+      {phone && !selectedId && can.add && (
+        <PageCrumbActions><button type="button" onClick={() => setGallery({ parentId: null })} className="relative flex h-8 items-center gap-1 rounded-md bg-primary px-3 text-[13px] after:absolute after:-inset-1.5 font-medium text-primary-foreground" data-testid="button-new-page-phone"><Plus className="h-3.5 w-3.5" />New</button></PageCrumbActions>
+      )}
+      {gallery && <TemplateGallery pages={pages} parentId={gallery.parentId} can={can} pending={create.isPending} onCreate={(p) => create.mutate(p)} onClose={() => setGallery(null)} />}
+      {target && act?.action === "move" && <MoveDialog page={target} pages={pages} pending={move.isPending} onMove={(to) => { move.mutate({ id: target.id, ...to }); setAct(null); }} onClose={() => setAct(null)} />}
+      {target && act?.action === "rename" && <NameDialog title="Rename page" value={target.title} label="Page name" action="Rename" pending={rename.isPending} onSave={(title) => rename.mutate({ id: target.id, title }, { onSuccess: () => setAct(null) })} onClose={() => setAct(null)} />}
+      {target && tree && act?.action === "visibility" && <AudienceDialog page={target} tree={tree} onSettings={() => { setAct(null); setPanel("groups"); }} onClose={() => setAct(null)} />}
+      {target && act?.action === "delete" && (
+        <ConfirmDialog
+          title={`Move "${target.title}" to Trash?`} action="Move to Trash"
+          body={`${insideOf(pages, target.id).length ? `The ${count(insideOf(pages, target.id).length, "page")} inside it will go too. ` : ""}You can restore it for ${TRASH_DAYS} days.`}
+          onConfirm={() => { remove.mutate(target.id); setAct(null); }} onClose={() => setAct(null)}
+        />
+      )}
+      {templateFrom && <NameDialog title="Save as template" value={templateFrom.title} label="Template name" action="Save template" pending={saveTemplate.isPending} onSave={(name) => saveTemplate.mutate({ page: templateFrom, name })} onClose={() => setTemplateFrom(null)} />}
+      {panel === "trash" && <TrashDialog can={can} onClose={() => setPanel(null)} />}
+      {panel === "groups" && tree?.groups && <RoleGroupsDialog tree={tree} onClose={() => setPanel(null)} />}
     </div>
   );
 }

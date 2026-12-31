@@ -1,135 +1,183 @@
-import { useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { Lock, RotateCcw, Trash2 } from "lucide-react";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { apiRequest, queryClient } from "@/lib/queryClient";
+import { Input } from "@/components/ui/input";
+import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
-import { PAGES_KEY, audienceLabel, childrenOf, insideOf, type TreePage } from "./knowledge";
+import { TRASH_DAYS } from "@shared/knowledgeBase";
+import { SearchBox } from "./KnowledgeSidebar";
+import { auDate, childrenOf, count, errorText, insideOf, refreshKnowledge, trail, type Can, type TreePage } from "./knowledge";
 
-export interface Role { id: string; name: string; userCategory?: string; isActive?: boolean }
+const row = (on: boolean) => cn(
+  "flex min-h-[44px] w-full items-center gap-2 rounded-md px-2.5 text-left text-[13px] md:min-h-[32px]",
+  on ? "bg-[var(--kb-soft)] font-medium text-[var(--kb-soft-text)]" : "hover:bg-[var(--kb-hover)]",
+);
 
-const choice = (on: boolean) =>
-  cn("flex w-full cursor-pointer items-start gap-2 rounded-md border px-3 py-2 text-left text-sm", on ? "border-primary/40 bg-primary/5" : "border-border hover-elevate");
-
-/** Who can see a page (admins only). Editing rights are per role, in Roles &
- *  Permissions. Everything inside the page follows. */
-export function AccessDialog({ page, parent, roles, insideCount, onClose }: {
-  page: TreePage;
-  parent: TreePage | undefined;
-  roles: Role[];
-  insideCount: number;
-  onClose: () => void;
+/** Pick where a page goes, then where among the pages there. Works without dragging. */
+export function MoveDialog({ page, pages, pending, onMove, onClose }: {
+  page: TreePage; pages: TreePage[]; pending: boolean;
+  onMove: (to: { parentId: string | null; index?: number }) => void; onClose: () => void;
 }) {
-  const { toast } = useToast();
-  const own = page.viewRoleIds ?? null;
-  const [mode, setMode] = useState<"open" | "admins" | "roles">(own === null ? "open" : own.length === 0 ? "admins" : "roles");
-  const [picked, setPicked] = useState<string[]>(own ?? []);
-  const teamRoles = roles.filter((r) => (r.userCategory ?? "team") === "team" && r.isActive !== false);
-
-  const save = useMutation({
-    mutationFn: () => apiRequest(`/api/knowledge/pages/${page.id}/access`, "PUT", {
-      viewRoleIds: mode === "open" ? null : mode === "admins" ? [] : picked,
-    }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: PAGES_KEY });
-      toast({ title: "Saved who can see this page" });
-      onClose();
-    },
-    onError: (e: any) => toast({ title: "Couldn't save", description: e?.payload?.error ?? e?.message, variant: "destructive" }),
-  });
-
-  const option = (m: typeof mode, label: string, hint?: string) => (
-    <label className={choice(mode === m)}>
-      <input type="radio" name="knowledge-access" className="mt-0.5 accent-[hsl(var(--primary))]" checked={mode === m} onChange={() => setMode(m)} />
-      <span className="font-normal">{label}{hint && <span className="block text-xs text-muted-foreground">{hint}</span>}</span>
-    </label>
-  );
-
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-lg" data-testid="dialog-knowledge-access">
-        <DialogHeader>
-          <DialogTitle>Who can see "{page.title}"</DialogTitle>
-          <DialogDescription>
-            {insideCount > 0 ? `This also covers the ${insideCount === 1 ? "page" : `${insideCount} pages`} inside it. ` : ""}
-            Admins always see every page. Clients never do.
-          </DialogDescription>
-        </DialogHeader>
-        <div className="space-y-1.5">
-          {option("open", parent ? `Same as "${parent.title}"` : "The whole team", parent ? audienceLabel(parent, roles) : undefined)}
-          {option("admins", "Admins only", "Nobody else will see it in the list.")}
-          {option("roles", "Only these roles", parent?.restricted ? `Only roles that can already see "${parent.title}" will get in.` : undefined)}
-          {mode === "roles" && (
-            <div className="ml-6 max-h-48 space-y-1.5 overflow-y-auto rounded-md border p-2">
-              {teamRoles.length === 0 && <p className="text-xs text-muted-foreground">No roles found.</p>}
-              {teamRoles.map((r) => (
-                <label key={r.id} className="flex cursor-pointer items-center gap-2">
-                  <Checkbox checked={picked.includes(r.id)} onCheckedChange={() => setPicked((p) => (p.includes(r.id) ? p.filter((x) => x !== r.id) : [...p, r.id]))} />
-                  <span className="text-xs font-normal">{r.name}</span>
-                </label>
-              ))}
-            </div>
-          )}
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={() => save.mutate()} disabled={save.isPending || (mode === "roles" && picked.length === 0)} data-testid="button-save-knowledge-access">
-            {save.isPending ? "Saving…" : "Save"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-/** Pick the page this one should sit inside. */
-export function MoveDialog({ page, pages, roles, pending, onMove, onClose }: {
-  page: TreePage;
-  pages: TreePage[];
-  roles: Role[];
-  pending: boolean;
-  onMove: (parentId: string | null) => void;
-  onClose: () => void;
-}) {
+  const [q, setQ] = useState("");
   const [to, setTo] = useState<string | null>(page.parentId);
-  const off = new Set([page.id, ...insideOf(pages, page.id).map((p) => p.id)]);
+  const siblings = childrenOf(pages, to).filter((p) => p.id !== page.id);
+  const here = childrenOf(pages, page.parentId).indexOf(page);
+  const [at, setAt] = useState<number>(here);
+  const pick = (id: string | null) => {
+    setTo(id);
+    setAt(id === page.parentId ? here : childrenOf(pages, id).filter((p) => p.id !== page.id).length);
+  };
+  const off = useMemo(() => new Set([page.id, ...insideOf(pages, page.id).map((p) => p.id)]), [pages, page.id]);
+  const term = q.trim().toLowerCase();
 
-  // Moving out of a private page can open this one up, so say who'll see it.
-  const above = pages.find((p) => p.id === to)?.audience ?? null;
-  const own = page.viewRoleIds ?? null;
-  const after = above === null ? own : own === null ? above : own.filter((r) => above.includes(r));
-
-  const rows = (parentId: string | null, depth: number): React.ReactNode[] =>
-    childrenOf(pages, parentId).filter((p) => !off.has(p.id)).flatMap((p) => [
-      <button key={p.id} type="button" aria-pressed={to === p.id} onClick={() => setTo(p.id)} className={cn("block w-full truncate rounded px-2 py-1.5 text-left text-sm", to === p.id ? "bg-primary/10 font-medium text-primary" : "hover-elevate")} style={{ paddingLeft: 8 + depth * 16 }}>
-        {p.title}
-      </button>,
-      ...rows(p.id, depth + 1),
-    ]);
+  const rows: Array<{ p: TreePage; depth: number }> = [];
+  const walk = (parentId: string | null, depth: number) => childrenOf(pages, parentId).forEach((p) => {
+    if (off.has(p.id)) return;
+    if (!term || p.title.toLowerCase().includes(term)) rows.push({ p, depth: term ? 0 : depth });
+    walk(p.id, depth + 1);
+  });
+  walk(null, 0);
+  const same = to === page.parentId && at === here;
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-md" data-testid="dialog-knowledge-move">
         <DialogHeader>
           <DialogTitle>Move "{page.title}"</DialogTitle>
-          <DialogDescription>Choose the page it should sit inside. Any pages inside it move too.</DialogDescription>
+          <DialogDescription>Any pages inside it move too.</DialogDescription>
         </DialogHeader>
-        <div className="max-h-72 overflow-y-auto rounded-md border p-1">
-          <button type="button" aria-pressed={to === null} onClick={() => setTo(null)} className={cn("block w-full rounded px-2 py-1.5 text-left text-sm", to === null ? "bg-primary/10 font-medium text-primary" : "hover-elevate")}>
-            Top level
-          </button>
-          {rows(null, 1)}
+        <SearchBox big value={q} onChange={setQ} placeholder="Search sections and pages…" testId="input-move-search" />
+        <div className="max-h-[40vh] overflow-y-auto rounded-md border border-[var(--kb-line)] p-1">
+          {!term && <button type="button" aria-pressed={to === null} onClick={() => pick(null)} className={row(to === null)}>Top level (its own section)</button>}
+          {rows.map(({ p, depth }) => (
+            <button key={p.id} type="button" aria-pressed={to === p.id} onClick={() => pick(p.id)} className={row(to === p.id)} style={{ paddingLeft: 10 + depth * 16 }} data-testid={`move-to-${p.id}`}>
+              <span className="min-w-0 flex-1 truncate">
+                {p.title}
+                {term && p.parentId && <span className="ml-2 text-xs font-normal text-[var(--kb-faint)]">{trail(pages, p.parentId).map((x) => x.title).join(" / ")}</span>}
+              </span>
+              {p.restricted && <Lock className="h-3 w-3 flex-shrink-0" aria-label={p.audienceLabel} />}
+            </button>
+          ))}
+          {term && rows.length === 0 && <p className="px-2.5 py-3 text-xs text-muted-foreground">No page called "{q.trim()}".</p>}
         </div>
-        {page.audience !== undefined && to !== page.parentId && (
-          <p className="text-xs text-muted-foreground">After the move: {audienceLabel({ restricted: after !== null, audience: after }, roles)}.</p>
+        {siblings.length > 0 && (
+          <label className="flex items-center gap-2 text-[13px] font-normal">
+            <span className="flex-shrink-0">Place it</span>
+            <select value={at} onChange={(e) => setAt(Number(e.target.value))} className="h-11 min-w-0 flex-1 rounded-md border border-input bg-card px-2 text-base md:h-8 md:text-[13px]" data-testid="select-move-place">
+              <option value={0}>First</option>
+              {siblings.map((s, i) => <option key={s.id} value={i + 1}>{`After ${s.title}`}</option>)}
+            </select>
+          </label>
         )}
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={() => onMove(to)} disabled={pending || to === page.parentId} data-testid="button-confirm-move">{pending ? "Moving…" : "Move here"}</Button>
+          <Button disabled={pending || same} onClick={() => onMove({ parentId: to, index: at })} data-testid="button-confirm-move">Move here</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** One short line of text: a page's new name, or a template's. */
+export function NameDialog({ title, value, label, action, pending, onSave, onClose }: {
+  title: string; value: string; label: string; action: string; pending: boolean; onSave: (v: string) => void; onClose: () => void;
+}) {
+  const [v, setV] = useState(value);
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-sm" data-testid="dialog-knowledge-name">
+        <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); if (v.trim()) onSave(v.trim()); }}>
+          <DialogHeader>
+            <DialogTitle>{title}</DialogTitle>
+            <DialogDescription className="sr-only">{label}</DialogDescription>
+          </DialogHeader>
+          <Input value={v} onChange={(e) => setV(e.target.value)} onFocus={(e) => e.target.select()} autoFocus maxLength={120} aria-label={label} className="h-11 text-base md:h-9 md:text-sm" data-testid="input-knowledge-name" />
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
+            <Button type="submit" disabled={pending || !v.trim()} data-testid="button-save-knowledge-name">{action}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function ConfirmDialog({ title, body, action, onConfirm, onClose }: { title: string; body: string; action: string; onConfirm: () => void; onClose: () => void }) {
+  return (
+    <AlertDialog open onOpenChange={(o) => !o && onClose()}>
+      <AlertDialogContent>
+        <AlertDialogHeader><AlertDialogTitle>{title}</AlertDialogTitle><AlertDialogDescription>{body}</AlertDialogDescription></AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction className="bg-destructive text-destructive-foreground hover:bg-destructive/90" onClick={onConfirm} data-testid="button-knowledge-confirm">{action}</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
+interface TrashItem { id: string; title: string; icon: string | null; deletedAt: string; inside: number; from: string | null }
+
+export function TrashDialog({ can, onClose }: { can: Can; onClose: () => void }) {
+  const { toast } = useToast();
+  const { data = [], isLoading, isError, refetch } = useQuery<TrashItem[]>({ queryKey: ["/api/knowledge/trash"], refetchOnMount: "always" });
+  const [gone, setGone] = useState<TrashItem | null>(null);
+  const fail = (title: string) => (e: any) => toast({ title, description: errorText(e), variant: "destructive" });
+  const restore = useMutation({
+    mutationFn: (t: TrashItem) => apiRequest(`/api/knowledge/pages/${t.id}/restore`, "POST"),
+    onSuccess: (_r, t) => { refreshKnowledge(); toast({ title: `"${t.title}" is back` }); },
+    onError: fail("Couldn't restore the page"),
+  });
+  const destroy = useMutation({
+    mutationFn: (t: TrashItem) => apiRequest(`/api/knowledge/trash/${t.id}`, "DELETE"),
+    onSuccess: refreshKnowledge,
+    onError: fail("Couldn't delete the page"),
+  });
+  const leaves = (d: string) => auDate(new Date(new Date(d).getTime() + TRASH_DAYS * 86_400_000));
+
+  return (
+    <>
+      <Dialog open onOpenChange={(o) => !o && onClose()}>
+        <DialogContent className="max-w-lg" data-testid="dialog-knowledge-trash">
+          <DialogHeader>
+            <DialogTitle>Trash</DialogTitle>
+            <DialogDescription>Pages stay here for {TRASH_DAYS} days, then they're gone for good.</DialogDescription>
+          </DialogHeader>
+          <div className="max-h-[60vh] overflow-y-auto">
+            {isLoading ? <p className="py-4 text-sm text-muted-foreground">Loading…</p>
+              : isError ? <p className="py-4 text-sm text-muted-foreground">The Trash didn't load. <button type="button" className="underline" onClick={() => refetch()}>Try again</button></p>
+              : data.length === 0 ? <p className="py-4 text-sm text-muted-foreground">The Trash is empty.</p>
+              : data.map((t) => (
+                <div key={t.id} className="flex items-center gap-2 border-b border-[var(--kb-line)] py-2 last:border-0" data-testid={`trash-${t.id}`}>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium">{t.icon ? `${t.icon} ` : ""}{t.title}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {[t.from && `Was in ${t.from}`, t.inside > 0 && `${count(t.inside, "page")} inside`, `Gone for good ${leaves(t.deletedAt)}`].filter(Boolean).join(" · ")}
+                    </p>
+                  </div>
+                  <Button size="sm" variant="outline" className="h-11 text-xs md:h-7" disabled={restore.isPending} onClick={() => restore.mutate(t)} data-testid={`restore-${t.id}`}><RotateCcw className="mr-1.5 h-3 w-3" />Restore</Button>
+                  {can.delete && (
+                    <Button size="icon" variant="ghost" className="h-11 w-11 text-destructive md:h-7 md:w-7" aria-label={`Delete ${t.title} for good`} onClick={() => setGone(t)} data-testid={`destroy-${t.id}`}><Trash2 className="h-3.5 w-3.5" /></Button>
+                  )}
+                </div>
+              ))}
+          </div>
+        </DialogContent>
+      </Dialog>
+      {gone && (
+        <ConfirmDialog
+          title={`Delete "${gone.title}" for good?`}
+          body={`${gone.inside > 0 ? `The ${count(gone.inside, "page")} inside it will go too. ` : ""}This can't be undone.`}
+          action="Delete for good" onConfirm={() => { destroy.mutate(gone); setGone(null); }} onClose={() => setGone(null)}
+        />
+      )}
+    </>
   );
 }

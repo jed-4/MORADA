@@ -599,7 +599,7 @@ function Answer({ item }: { item: ItemRow }) {
       <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Type an answer" aria-label={`Answer to ${item.description}`}
         onBlur={() => { const t = text.trim(); if (t !== saved) void act.updateItem(item, { textResponse: t || null, status: t ? "completed" : "pending" }); }}
         onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
-        className={cn(box, "block h-7 w-full max-w-md bg-transparent px-2 text-[12px] outline-none focus:border-[#87749A] max-md:h-10 max-md:text-base", INK)} data-testid={`answer-${item.id}`} />
+        className={cn(box, "block h-7 w-full max-w-md bg-transparent px-2 text-[12px] outline-none focus:border-[#76628A] max-md:h-10 max-md:text-base", INK)} data-testid={`answer-${item.id}`} />
     );
   }
   if ((item.responseType !== "single_choice" && item.responseType !== "multiple_choice") || options.length === 0) return null;
@@ -608,7 +608,7 @@ function Answer({ item }: { item: ItemRow }) {
       {options.map((o) => {
         const on = picked.includes(o);
         return (
-          <button key={o} type="button" aria-pressed={on} className={cn(box, "mt-0 h-6 px-2 text-[11.5px] max-md:h-9", on ? "border-[#87749A] bg-[#F2EDF7] dark:border-[#87749A] dark:bg-white/10" : SOFT)}
+          <button key={o} type="button" aria-pressed={on} className={cn(box, "mt-0 h-6 px-2 text-[11.5px] max-md:h-9", on ? "border-[#76628A] bg-[#F2EDF7] dark:border-[#76628A] dark:bg-white/10" : SOFT)}
             onClick={() => {
               const next = item.responseType === "single_choice" ? (on ? [] : [o]) : on ? picked.filter((p) => p !== o) : [...picked, o];
               void act.updateItem(item, { selectedResponses: next, status: next.length > 0 ? "completed" : "pending" });
@@ -662,7 +662,7 @@ function PhoneChecklist({ checklist: c, group, shared, onBack }: { checklist: Ch
       <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden"><Items checklist={c} shared={shared} addRow={false} /></div>
       <form className={cn("flex shrink-0 gap-2 border-t bg-[hsl(var(--sheet))] p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]", ROW_LINE)} onSubmit={(e) => { e.preventDefault(); add(); }} data-testid="phone-add-bar">
         <input value={text} onChange={(e) => setText(e.target.value)} placeholder="+ Add item to checklist..." aria-label="Add item to checklist" enterKeyHint="next"
-          className="h-11 min-w-0 flex-1 rounded-lg border border-[#E5E2DC] bg-transparent px-3 text-base outline-none focus:border-[#87749A] placeholder:text-[#8C8680] dark:border-[hsl(var(--sheet-border))]" data-testid="phone-add-input" />
+          className="h-11 min-w-0 flex-1 rounded-lg border border-[#E5E2DC] bg-transparent px-3 text-base outline-none focus:border-[#76628A] placeholder:text-[#8C8680] dark:border-[hsl(var(--sheet-border))]" data-testid="phone-add-input" />
         <button type="submit" disabled={!text.trim()} className="h-11 shrink-0 rounded-lg bg-primary px-4 text-[14px] font-medium text-primary-foreground disabled:opacity-40" data-testid="phone-add-button">Add</button>
       </form>
     </div>

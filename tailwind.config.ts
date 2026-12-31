@@ -117,6 +117,12 @@ export default {
         },
       },
       textColor: {
+        // Purple words use --primary-text, not the button fill: the fill is
+        // unreadable as text on a dark page.
+        primary: {
+          DEFAULT: "hsl(var(--primary-text) / <alpha-value>)",
+          foreground: "hsl(var(--primary-foreground) / <alpha-value>)",
+        },
         // Override `text-secondary` / `text-muted` to point at the helper
         // text tokens, while preserving the `*-foreground` subkeys that
         // shadcn relies on (text-secondary-foreground, text-muted-foreground).

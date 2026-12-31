@@ -344,7 +344,7 @@ function TeamMemberCard({
               className="text-data px-1.5 py-0 h-4 rounded-full border no-default-hover-elevate no-default-active-elevate shrink-0"
               style={{
                 backgroundColor: 'hsl(var(--primary) / 0.08)',
-                color: 'hsl(var(--primary))',
+                color: 'hsl(var(--primary-text))',
                 borderColor: 'hsl(var(--primary) / 0.19)'
               }}
             >

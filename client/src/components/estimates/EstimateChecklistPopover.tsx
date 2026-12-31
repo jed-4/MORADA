@@ -298,7 +298,7 @@ function TemplateList({
                 <ListChecks className={cn("h-3.5 w-3.5 shrink-0", MUTED)} />
               )}
               <span className="min-w-0 flex-1 truncate text-[13px] text-foreground">{t.name}</span>
-              <span className="shrink-0 rounded px-1.5 py-[1px] text-[11px] font-medium bg-[#F2EEF7] text-[#87749A] dark:bg-[#87749A]/20 dark:text-[#C4B5D3]">
+              <span className="shrink-0 rounded px-1.5 py-[1px] text-[11px] font-medium bg-[#F2EDF7] text-primary dark:bg-[#76628A]/20 dark:text-[#C4B5D3]">
                 Estimation
               </span>
             </button>
@@ -423,8 +423,8 @@ export function EstimateChecklistPopover({ estimateId: _estimateId, projectId, r
           ) : isEmpty ? (
             <>
               <div className="flex flex-col items-center px-6 pb-4 pt-6 text-center">
-                <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-[#F2EEF7] dark:bg-[#87749A]/20">
-                  <ListChecks className="h-5 w-5 text-[#87749A]" />
+                <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-[#F2EDF7] dark:bg-[#76628A]/20">
+                  <ListChecks className="h-5 w-5 text-primary" />
                 </div>
                 <p className="text-[14px] font-medium text-foreground">No estimation checklist on this project</p>
                 <p className={cn("mt-1 text-[13px] leading-[18px]", MUTED)}>
@@ -471,7 +471,7 @@ export function EstimateChecklistPopover({ estimateId: _estimateId, projectId, r
                     type="button"
                     onClick={togglePicker}
                     aria-expanded={pickerOpen}
-                    className="inline-flex h-9 items-center gap-1 px-3 text-[13px] font-medium text-[#87749A] hover:underline"
+                    className="inline-flex h-9 items-center gap-1 px-3 text-[13px] font-medium text-primary hover:underline"
                     data-testid="button-estimate-checklist-add"
                   >
                     <Plus className="h-3.5 w-3.5" />

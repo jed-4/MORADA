@@ -1729,7 +1729,7 @@ export default function AllowanceDetail() {
                     <div className="flex justify-between items-center pt-2">
                       <span
                         className="text-xs font-medium cursor-pointer"
-                        style={{ color: "hsl(var(--primary))" }}
+                        style={{ color: "hsl(var(--primary-text))" }}
                         onClick={() => setIsPsBillModalOpen(true)}
                       >
                         + Add more

@@ -511,6 +511,7 @@ export function SidebarNav() {
   // Minutes are internal and often commercial. Until projects.minutes existed,
   // anyone with a login could read every one of them.
   const canViewMinutes = usePermission("projects.minutes", "view");
+  const canViewKnowledge = usePermission("business.knowledge", "view") && !isClient;
   const teamCanSee = (title: string) => {
     if (isClient) return true;
     if (title === "Client Invoices") return canViewInvoices;
@@ -985,7 +986,9 @@ export function SidebarNav() {
                   setActiveSection("business");
                   setIsDrawerOpen(true);
                   setIsFavoritesOpen(false);
-                  if (!location.startsWith('/business')) {
+                  // On a phone, moving page closes the menu, so this only
+                  // shows the Business list and the tap after it picks a page.
+                  if (!narrow && !location.startsWith('/business')) {
                     navigate('/business');
                   }
                 }}
@@ -1136,7 +1139,7 @@ export function SidebarNav() {
             // Above page content, below dialogs and popovers at z-50.
             "bg-background shadow-xl z-40 transition-all duration-200 ease-out",
             narrow
-              ? "fixed inset-y-0 left-12 z-50 w-[min(300px,calc(100vw-96px))]"
+              ? "fixed inset-y-0 left-12 z-50 flex w-[min(300px,calc(100vw-96px))] flex-col [&>div]:min-h-0"
               : isPinned
                 ? "relative h-full w-48 flex-shrink-0 rounded-lg border border-border"
                 : "absolute left-14 top-0 h-full w-48 rounded-lg border border-border translate-x-0"
@@ -1144,6 +1147,18 @@ export function SidebarNav() {
           onMouseLeave={isMobile ? undefined : handleMouseLeaveDrawer}
           onMouseEnter={isMobile ? undefined : handleMouseEnterDrawer}
         >
+        {/* One tap from the phone menu, whichever list is open under it. */}
+        {narrow && canViewKnowledge && (
+          <button
+            type="button"
+            onClick={() => handleNavClick("/business/knowledge")}
+            className="flex min-h-[48px] w-full flex-shrink-0 items-center gap-3 border-b border-border px-4 text-left text-sm font-medium"
+            data-testid="nav-phone-knowledge"
+          >
+            <BookOpen className="h-5 w-5 flex-shrink-0 text-primary" />
+            Knowledge Base
+          </button>
+        )}
         {activeSection === "business" && (() => {
           // Resolve which business tab is active by URL (longest path wins).
           const sorted = [...BUSINESS_TABS].sort((a, b) => b.path.length - a.path.length);
@@ -1193,7 +1208,7 @@ export function SidebarNav() {
               </div>
               <ScrollArea className="flex-1">
                 <div className={isMobile ? "p-2" : "p-1.5"}>
-                  {BUSINESS_TABS.map((tab) => {
+                  {BUSINESS_TABS.filter((tab) => tab.id !== "knowledge" || canViewKnowledge).map((tab) => {
                     const Icon = tab.icon;
                     const isActive = activeBizId === tab.id;
                     return (

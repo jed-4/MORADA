@@ -3,6 +3,7 @@ import { Server as HttpServer } from "http";
 import { storage } from "./storage";
 import { mobileSessionMiddleware } from "./auth";
 import type { Task } from "@shared/schema";
+import { attachKnowledgeSocket } from "./knowledgeLive";
 
 let io: SocketIOServer | null = null;
 
@@ -126,6 +127,7 @@ export function initializeSocketManager(httpServer: HttpServer, sessionMiddlewar
       socket.join(`company:${socket.data.companyId}`);
     }
     socket.join(`user:${socket.data.userId}`);
+    attachKnowledgeSocket(io!, socket);
     console.log(`User ${socket.data.userId} joined company room: company:${socket.data.companyId}`);
     const cameOnline = addConnectedUser(socket.data.companyId, socket.data.userId, socket.id);
     // Presence: only announce real online/offline transitions, not every extra

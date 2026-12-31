@@ -23,7 +23,7 @@ export function nextAllowance(current: string | null | undefined): AllowanceValu
 
 const LOOK: Record<AllowanceValue, { label: string; cls: string; name: string }> = {
   None: { label: "—", name: "none", cls: "bg-transparent text-[#C9C5BF] dark:text-[#6B6561] border-[#E5E2DC] dark:border-[#4A4641] hover:text-[#6B6561] hover:border-[#C9C5BF]" },
-  "Prime Cost": { label: "PC", name: "Prime cost", cls: "bg-[#87749A]/15 text-[#5E4479] dark:text-[#C9B8DB] border-[#87749A]/40" },
+  "Prime Cost": { label: "PC", name: "Prime cost", cls: "bg-[#76628A]/15 text-[#5E4479] dark:text-[#C9B8DB] border-[#76628A]/40" },
   "Provisional Sum": { label: "PS", name: "Provisional sum", cls: "bg-[#3B8160]/15 text-[#2F6B4F] dark:text-[#8FD1AE] border-[#3B8160]/40" },
 };
 

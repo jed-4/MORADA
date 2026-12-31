@@ -589,7 +589,7 @@ export function LineItemsTable({
               onClick={startAdd}
               data-testid="button-add-line-item"
             >
-              <span className="text-xs font-medium col-span-full flex items-center gap-1.5" style={{ color: "hsl(var(--primary))", gridColumn: `1 / span ${columns.length + 1}` }}>
+              <span className="text-xs font-medium col-span-full flex items-center gap-1.5" style={{ color: "hsl(var(--primary-text))", gridColumn: `1 / span ${columns.length + 1}` }}>
                 <Plus className="h-3.5 w-3.5" /> {addLabel}
               </span>
             </div>

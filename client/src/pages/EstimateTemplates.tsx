@@ -1887,7 +1887,7 @@ export default function EstimateTemplates() {
         <span className="flex items-center gap-1.5 text-xs font-semibold" data-testid={`details-template-${row.original.id ?? 'unsaved'}`}>
           {row.original.name}
           {row.original.isDefault && (
-            <span className="rounded bg-[#F2EEF7] px-1.5 py-0.5 text-[10px] font-medium text-[#87749A]" data-testid={`details-template-default-${row.original.id}`}>Default</span>
+            <span className="rounded bg-[#F2EDF7] px-1.5 py-0.5 text-[10px] font-medium text-primary" data-testid={`details-template-default-${row.original.id}`}>Default</span>
           )}
         </span>
       ),

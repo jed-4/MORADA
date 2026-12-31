@@ -22,9 +22,8 @@
 // There is no amber mismatch to fix.
 //
 // Lavender #A890D4 is likewise a swatch, not the brand colour. --primary ships
-// #87749A deep plum and stays that way (decided 2026-08-26): the April 2026
-// palette pass moved it deliberately, so Figma and the docs are what get
-// corrected, not the ~1,600 usages across ~220 files. See CLAUDE.md.
+// #76628A plum (Knowledge Base Revamp, 2026-12-31), a step darker than the
+// #87749A before it so white text on it passes AA. See CLAUDE.md.
 // ---------------------------------------------------------------------------
 
 export type MoradaSwatch = { name: string; hex: string };

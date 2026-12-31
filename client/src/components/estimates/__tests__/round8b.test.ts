@@ -64,7 +64,7 @@ test("ghost row: blanks never saved; pasting 5 lines gives 5 rows", () => {
 // ── 3. Insert row below ──────────────────────────────────────────────────────
 test("hover + sits in the row, tooltip 'Insert row below', hidden when read-only or on phone", () => {
   assert.ok(labour.includes('aria-label="Insert row below"') && labour.includes(">Insert row below<"));
-  assert.ok(labour.includes("text-[#6B6561] hover:text-[#87749A]"));
+  assert.ok(labour.includes("text-[#6B6561] hover:text-primary"));
   assert.ok(labour.includes("onInsertBelow={mode === 'project' && !rowReadOnly && !isMobile"));
 });
 test("Cmd/Ctrl+Enter inserts below; Alt/Shift+Enter still add a line", () => {

@@ -150,7 +150,7 @@ export default function ProjectTeam() {
             className="text-data px-1.5 py-0 h-5 rounded-full border no-default-hover-elevate no-default-active-elevate"
             style={{
               backgroundColor: "hsl(var(--primary) / 0.08)",
-              color: "hsl(var(--primary))",
+              color: "hsl(var(--primary-text))",
               borderColor: "hsl(var(--primary) / 0.19)",
             }}
             data-testid={`cell-role-${row.original.id}`}

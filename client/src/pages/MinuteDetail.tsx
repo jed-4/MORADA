@@ -413,7 +413,7 @@ export default function MinuteDetail() {
         <button
           type="button"
           onClick={async () => { await flush(); setSendOpen(true); }}
-          className="inline-flex items-center gap-1 h-6 px-2 rounded-md border border-[hsl(var(--primary)/0.35)] bg-[hsl(var(--primary)/0.10)] text-[hsl(var(--primary))] dark:text-[hsl(270_30%_80%)] text-xs font-medium hover:bg-[hsl(var(--primary)/0.16)]"
+          className="inline-flex items-center gap-1 h-6 px-2 rounded-md border border-[hsl(var(--primary)/0.35)] bg-[hsl(var(--primary)/0.10)] text-primary dark:text-[hsl(270_30%_80%)] text-xs font-medium hover:bg-[hsl(var(--primary)/0.16)]"
           data-testid="button-email-client"
         >
           <Mail className="h-3.5 w-3.5" />
@@ -471,7 +471,7 @@ export default function MinuteDetail() {
             {/* AI summary strip */}
             <div className="mt-4 rounded-md border border-[hsl(var(--sheet-border))] bg-[#FAF8F5] dark:bg-[hsl(30_6%_14%)] px-3 py-2" data-testid="section-ai-summary">
               <div className="flex items-center gap-1.5">
-                <Sparkles className="h-3.5 w-3.5 text-[hsl(var(--primary))]" />
+                <Sparkles className="h-3.5 w-3.5 text-primary" />
                 <span className="text-[12px] font-semibold">AI Summary</span>
                 <div className="flex-1" />
                 {canEdit && (
@@ -504,7 +504,7 @@ export default function MinuteDetail() {
 
             <h2 className="mt-6 mb-1 text-[15px] font-semibold">Notes</h2>
             <div
-              className="minute-notes text-[14px] leading-[24px] [&_a]:text-[hsl(var(--primary))] [&_a]:underline [&_a]:underline-offset-2 [&_a]:cursor-pointer"
+              className="minute-notes text-[14px] leading-[24px] [&_a]:text-primary [&_a]:underline [&_a]:underline-offset-2 [&_a]:cursor-pointer"
               onKeyDownCapture={() => { editorTouched.current = true; }}
               onPasteCapture={() => { editorTouched.current = true; }}
               onDropCapture={() => { editorTouched.current = true; }}
@@ -567,7 +567,7 @@ export default function MinuteDetail() {
                     href={source.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 h-[22px] px-1.5 rounded bg-[hsl(var(--primary)/0.10)] text-[12px] text-[hsl(var(--primary))] dark:text-[hsl(270_30%_80%)] underline underline-offset-2"
+                    className="inline-flex items-center gap-1 h-[22px] px-1.5 rounded bg-[hsl(var(--primary)/0.10)] text-[12px] text-primary dark:text-[hsl(270_30%_80%)] underline underline-offset-2"
                     data-testid="link-source"
                   >
                     {source.label}<ExternalLink className="h-3 w-3" />

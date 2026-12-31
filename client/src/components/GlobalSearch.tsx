@@ -23,9 +23,15 @@ import {
   Calendar,
   Settings,
   User,
-  Home
+  Home,
+  BookOpen
 } from "lucide-react";
 import { DialogTitle } from "@/components/ui/dialog";
+import { usePermission } from "@/hooks/use-permission";
+import { useDebounce } from "@/hooks/use-debounce";
+import { useClientPortal } from "@/hooks/use-client-portal";
+import { Marked, useKnowledgeSearch } from "@/components/knowledge/KnowledgeHome";
+import { pageHref, trail, useKnowledgeTree } from "@/components/knowledge/knowledge";
 import type { Project, Contact, Task } from "@shared/schema";
 
 interface GlobalSearchProps {
@@ -52,6 +58,15 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
     queryKey: ["/api/tasks"],
     enabled: open,
   });
+
+  // Knowledge Base pages come from the server: it searches the words inside
+  // them and leaves out any page this person can't see.
+  const { isClient } = useClientPortal();
+  const seesKnowledge = usePermission("business.knowledge", "view") && !isClient;
+  const knowledgeQuery = useDebounce(search.trim(), 200);
+  const knowledge = useKnowledgeSearch(knowledgeQuery, open && seesKnowledge);
+  const { pages: knowledgePages } = useKnowledgeTree(open && seesKnowledge);
+  const knowledgeHits = search.trim() ? (knowledge.data?.hits ?? []).slice(0, 6) : [];
 
   // Filter results based on search
   const filteredProjects = useMemo(() => {
@@ -138,6 +153,33 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
       />
       <CommandList>
         <CommandEmpty>No results found.</CommandEmpty>
+
+        {knowledgeHits.length > 0 && (
+          <CommandGroup heading="Knowledge Base">
+            {knowledgeHits.map((hit) => {
+              const page = knowledgePages.find((p) => p.id === hit.id);
+              const where = trail(knowledgePages, page?.parentId ?? null).map((p) => p.title).join(" / ");
+              return (
+                <CommandItem
+                  key={hit.id}
+                  // Already matched on the server, typos and all: carrying the
+                  // typed words keeps this list from filtering it out again.
+                  value={`${search} ${hit.id}`}
+                  onSelect={() => handleSelect(pageHref(hit.id))}
+                  data-testid={`search-knowledge-${hit.id}`}
+                >
+                  <BookOpen className="h-4 w-4 mr-2 flex-shrink-0 opacity-70" />
+                  <span className="min-w-0">
+                    <span className="block truncate font-medium"><Marked text={hit.title} /></span>
+                    <span className="block truncate text-xs opacity-75">
+                      {where}{where && hit.snippet.length > 0 && " · "}<Marked text={hit.snippet} />
+                    </span>
+                  </span>
+                </CommandItem>
+              );
+            })}
+          </CommandGroup>
+        )}
         
         {/* Quick Navigation */}
         {filteredNavItems.length > 0 && (

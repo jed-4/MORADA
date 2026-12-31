@@ -248,7 +248,7 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
           }
           return (
             <span
-              className="inline-flex items-center gap-1 h-5 px-1.5 rounded text-[11px] font-medium bg-[hsl(var(--primary)/0.12)] text-[hsl(var(--primary))] dark:text-[hsl(270_30%_78%)]"
+              className="inline-flex items-center gap-1 h-5 px-1.5 rounded text-[11px] font-medium bg-[hsl(var(--primary)/0.12)] text-primary dark:text-[hsl(270_30%_78%)]"
               data-testid={`cell-actions-${m.id}`}
             >
               <span className="h-1.5 w-1.5 rounded-full bg-current" />

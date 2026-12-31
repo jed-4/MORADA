@@ -1730,7 +1730,7 @@ export function ProposalBuilder({
   };
   // The one filled button, plum in every state.
   const primaryButton =
-    'h-[30px] min-h-0 gap-1.5 rounded-md border-0 bg-[#87749A] px-3 text-[13px] font-medium text-white hover:bg-[#756288]';
+    'h-[30px] min-h-0 gap-1.5 rounded-md border-0 bg-[#76628A] px-3 text-[13px] font-medium text-white hover:bg-[#655377]';
   const toolbarContent = (
     <div
       className={toolbarSlot ? 'flex items-center gap-1.5' : 'rounded-md border p-2 flex items-center gap-1.5'}

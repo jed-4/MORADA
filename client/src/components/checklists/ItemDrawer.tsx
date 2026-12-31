@@ -242,7 +242,7 @@ export function ItemDrawer({ item, items, checklist, projectId, people, userName
               </div>
             )))}
           </div>
-          <div className={cn("mt-2 flex items-end gap-1.5 rounded-lg border p-1.5 focus-within:border-[#87749A]", LINE)}>
+          <div className={cn("mt-2 flex items-end gap-1.5 rounded-lg border p-1.5 focus-within:border-[#76628A]", LINE)}>
             <textarea
               value={note}
               onChange={(e) => setNote(e.target.value)}

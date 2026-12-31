@@ -677,7 +677,7 @@ function SortableTaskRow({
               <button
                 type="button"
                 onClick={onInsertBelow}
-                className="h-5 w-5 flex items-center justify-center rounded text-[#6B6561] hover:text-[#87749A] dark:text-[#A39E98] dark:hover:text-[#B7A6CA]"
+                className="h-5 w-5 flex items-center justify-center rounded text-[#6B6561] hover:text-primary dark:text-[#A39E98] dark:hover:text-[#B7A6CA]"
                 aria-label="Insert row below"
                 data-testid={`labour-insert-below-${task.id}`}
               >

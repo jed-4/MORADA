@@ -10,7 +10,7 @@ import { PO_STATUS_LABELS } from "@shared/poStatus";
 
 export const PO_STATUS_PILL_CLASSES: Record<string, string> = {
   draft: "border border-border bg-transparent text-muted-foreground",
-  approved: "bg-[#87749A] text-white dark:bg-[#9C8AB0] dark:text-[#1E1A22]",
+  approved: "bg-[#76628A] text-white",
   sent: "bg-[#E3E8EE] text-[#3E4C5C] dark:bg-[#2B3440] dark:text-[#C9D3DE]",
   accepted: "bg-[#3B8160] text-white dark:bg-[#4E9A76] dark:text-[#0F1F17]",
   invoiced: "bg-[#ECEFEA] text-[#4A5A50] dark:bg-[#2A302C] dark:text-[#C3CEC6]",

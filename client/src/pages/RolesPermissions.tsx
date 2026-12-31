@@ -65,12 +65,14 @@ import {
   verticalListSortingStrategy,
   useSortable,
 } from "@dnd-kit/sortable";
+import { cn } from "@/lib/utils";
 import { CSS } from "@dnd-kit/utilities";
 import { ClientPortalPermissions } from "@/components/roles/ClientPortalPermissions";
 import { COST_CATEGORY_SCOPE, LABOUR_HOURS_PERMISSION_KEY } from "@shared/labourHoursScope";
+import { KNOWLEDGE_KEY } from "@shared/knowledgeBase";
 import { isPortalPermissionKey } from "@shared/clientPortalPermissions";
 
-type PermissionAction = "view" | "add" | "edit" | "delete" | "approve" | "send" | "convert" | "summary_only" | "close";
+type PermissionAction = "view" | "add" | "edit" | "delete" | "approve" | "send" | "convert" | "summary_only" | "close" | "manage_templates" | "manage_visibility";
 
 interface PermissionMatrix {
   [roleId: string]: {
@@ -675,7 +677,7 @@ export default function RolesPermissions() {
                             const allActions = categoryPermissions.flatMap(p => p.actions as string[]);
                             const ALL_COLS: { key: PermissionAction; label: string }[] = [
                               { key: "view", label: "View" },
-                              { key: "add", label: "Add" },
+                              { key: "add", label: tab.id === "business" ? "Create" : "Add" },
                               { key: "edit", label: "Edit" },
                               { key: "close", label: "Close" },
                               { key: "delete", label: "Delete" },
@@ -683,15 +685,17 @@ export default function RolesPermissions() {
                               { key: "send", label: "Send" },
                               { key: "convert", label: "Convert" },
                               { key: "summary_only", label: "Summary Only" },
+                              { key: "manage_templates", label: "Manage templates" },
+                              { key: "manage_visibility", label: "Manage visibility" },
                             ];
                             const actionColumns = ALL_COLS.filter(c => allActions.includes(c.key));
                             const gridStyle: React.CSSProperties = {
                               display: 'grid',
-                              gridTemplateColumns: `1fr ${actionColumns.map(() => '72px').join(' ')}`,
+                              gridTemplateColumns: `1fr ${actionColumns.map((c) => (c.key.startsWith('manage_') ? '110px' : '72px')).join(' ')}`,
                               gap: '12px',
                             };
                             return (
-                              <div className="space-y-3">
+                              <div className="space-y-3 overflow-x-auto px-3">
                                 <div style={gridStyle} className="pb-2 border-b">
                                   <div></div>
                                   {actionColumns.map(col => (
@@ -707,10 +711,19 @@ export default function RolesPermissions() {
                                   return (
                                     <div
                                       key={permission.id}
-                                      className={isLastRow ? "py-2" : "py-2 border-b border-border/50"}
+                                      className={cn(
+                                        "py-2",
+                                        !isLastRow && "border-b border-border/50",
+                                        permission.key === KNOWLEDGE_KEY && "-mx-3 rounded-md bg-[var(--kb-soft)] px-3",
+                                      )}
                                     >
                                       <div style={{ ...gridStyle, alignItems: 'center' }}>
-                                        <div className="text-sm">{permission.name}</div>
+                                        {permission.key === KNOWLEDGE_KEY ? (
+                                          <div>
+                                            <div className="text-sm font-semibold text-[var(--kb-soft-text)]">{permission.name}</div>
+                                            <div className="text-xs text-muted-foreground">{permission.description}</div>
+                                          </div>
+                                        ) : <div className="text-sm">{permission.name}</div>}
                                         {actionColumns.map(({ key: action }) => {
                                           const isAvailable = (permission.actions as string[]).includes(action);
                                           return (
@@ -849,6 +862,11 @@ export default function RolesPermissions() {
                                     </div>
                                   );
                                 })}
+                                {tab.id === "business" && (
+                                  <p className="rounded-md border border-border bg-muted/40 px-3 py-2.5 text-xs text-muted-foreground">
+                                    Knowledge Base: these ticks decide what a role can do. Who can see each section or page is set on the page itself. Both have to allow it.
+                                  </p>
+                                )}
                               </div>
                             );
                           })()}

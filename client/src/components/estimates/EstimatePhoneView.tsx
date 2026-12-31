@@ -135,7 +135,7 @@ export function EstimatePhoneView({
               role="tab"
               aria-selected={tab === t.key}
               onClick={() => selectTab(t.key)}
-              className={`-mb-px flex-shrink-0 whitespace-nowrap border-b-2 pb-2 pt-1.5 text-[13px] ${tab === t.key ? "border-[#87749A] font-medium text-[#2C2825] dark:text-foreground" : "border-transparent text-[#6B6561] dark:text-[#A39E98]"}`}
+              className={`-mb-px flex-shrink-0 whitespace-nowrap border-b-2 pb-2 pt-1.5 text-[13px] ${tab === t.key ? "border-[#76628A] font-medium text-[#2C2825] dark:text-foreground" : "border-transparent text-[#6B6561] dark:text-[#A39E98]"}`}
               data-testid={`phone-tab-${t.key}`}
             >
               {t.label}
